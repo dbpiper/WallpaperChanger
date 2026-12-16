@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -298,6 +299,19 @@ namespace WallpaperChanger
             if (args.Length > 0 && args[0].Equals("/ordertest", StringComparison.OrdinalIgnoreCase))
             {
                 Environment.Exit(RunOrderTest());
+                return;
+            }
+
+            // Diagnostic:  WallpaperChanger.exe /cfgtest
+            // The two bounds that keep a hostile or corrupt input from crashing
+            // the app: the interval read back from the ini (it is multiplied by
+            // 60000 into an int, so an unchecked value threw inside the timer
+            // constructor and the app died before its window existed) and the
+            // source-image size the thumbnail decoder may allocate for. Runs
+            // headless against a throwaway config directory.
+            if (args.Length > 0 && args[0].Equals("/cfgtest", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.Exit(RunConfigTest());
                 return;
             }
 
@@ -1541,6 +1555,160 @@ namespace WallpaperChanger
             Log.Write("ordertest: pass=" + pass + " fail=" + fail);
             Console.WriteLine("RESULT ordertest pass=" + pass + " fail=" + fail);
             return fail == 0 ? 0 : 1;
+        }
+
+        // Diagnostic:  WallpaperChanger.exe /cfgtest
+        //
+        // The two ceilings that stand between a hostile or corrupt input and a
+        // dead process, asserted as data instead of "it starts on this machine":
+        //
+        //  1. interval_minutes= is multiplied by 60000 into an int by the
+        //     rotation timer, and Timer.Interval throws on a negative value. The
+        //     loader used to clamp to a year, which is itself far past that
+        //     overflow, so an ini holding 40000 killed the app before its window
+        //     appeared. The clamp is now the overflow threshold.
+        //  2. The thumbnail decoder used to hand every scanned picture to GDI+ at
+        //     native resolution and then copy it to a second 32bpp bitmap, so a
+        //     file of a few KB that declares 40000x40000 allocated gigabytes per
+        //     tile. The size is now read from the header first and capped.
+        //
+        // Runs against a throwaway config directory, opens no window, applies no
+        // wallpaper.
+        private static int RunConfigTest()
+        {
+            int pass = 0, fail = 0;
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "wc-cfgtest-" + System.Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                System.IO.Directory.CreateDirectory(dir);
+                AppPaths.DataDirOverride = dir;
+                Config.Folders = new List<string>();
+
+                // ---- the threshold itself has to be safe to multiply
+                CheckCfg(ref pass, ref fail, "MaxIntervalMinutes times 60000 stays positive",
+                    (long)Config.MaxIntervalMinutes * 60000 <= int.MaxValue
+                        && Config.MaxIntervalMinutes * 60000 > 0,
+                    "MaxIntervalMinutes=" + Config.MaxIntervalMinutes);
+
+                // ---- what the loader accepts
+                int[] accepted = { 1, 30, 1440 };
+                foreach (int m in accepted)
+                {
+                    Config.IntervalMinutes = m;
+                    Config.Save();
+                    Config.IntervalMinutes = -1;
+                    Config.Load();
+                    CheckCfg(ref pass, ref fail, "interval_minutes=" + m + " survives a save/load",
+                        Config.IntervalMinutes == m, "got " + Config.IntervalMinutes);
+                }
+
+                // The two values that used to reach the timer: both are past the
+                // int overflow threshold, one of them is inside the old
+                // one-year ceiling.
+                int[] tooBig = { Config.MaxIntervalMinutes + 1, 40000, 525600 };
+                foreach (int m in tooBig)
+                {
+                    Config.IntervalMinutes = m;
+                    Config.Save();
+                    Config.IntervalMinutes = -1;
+                    Config.Load();
+                    CheckCfg(ref pass, ref fail, "interval_minutes=" + m + " is clamped, not kept",
+                        Config.IntervalMinutes == Config.MaxIntervalMinutes,
+                        "got " + Config.IntervalMinutes);
+                    CheckCfg(ref pass, ref fail, "interval_minutes=" + m + " yields a usable timer value",
+                        Config.IntervalMinutes * 60000 > 0,
+                        "product " + Config.IntervalMinutes * 60000);
+                }
+
+                // Junk is ignored rather than stored: the field keeps the value it
+                // already had, which is the compiled-in default on a fresh launch.
+                // int.TryParse also rejects the values that would overflow it.
+                foreach (string junk in new string[] { "abc", "99999999999999" })
+                {
+                    System.IO.File.WriteAllText(
+                        System.IO.Path.Combine(dir, "WallpaperChanger.ini"),
+                        "interval_minutes=" + junk + "\r\n", new System.Text.UTF8Encoding(false));
+                    Config.IntervalMinutes = 10;
+                    Config.Load();
+                    CheckCfg(ref pass, ref fail, "interval_minutes=" + junk + " does not reach the timer",
+                        Config.IntervalMinutes == 10 && Config.IntervalMinutes * 60000 > 0,
+                        "got " + Config.IntervalMinutes);
+                }
+
+                // ---- the decode ceiling
+                CheckCfg(ref pass, ref fail, "a 40000x40000 source is refused",
+                    !ThumbCache.SourceSizeAllowed(40000, 40000), "allowed");
+                CheckCfg(ref pass, ref fail, "a 50000x2000 panorama is refused",
+                    !ThumbCache.SourceSizeAllowed(50000, 2000), "allowed");
+                CheckCfg(ref pass, ref fail, "an 8000x5000 photo is accepted",
+                    ThumbCache.SourceSizeAllowed(8000, 5000), "refused");
+                CheckCfg(ref pass, ref fail, "a 4K frame is accepted",
+                    ThumbCache.SourceSizeAllowed(3840, 2160), "refused");
+                CheckCfg(ref pass, ref fail, "a 7x7 stub is refused",
+                    !ThumbCache.SourceSizeAllowed(7, 7), "allowed");
+                CheckCfg(ref pass, ref fail, "a zero-size source is refused",
+                    !ThumbCache.SourceSizeAllowed(0, 0), "allowed");
+
+                // The cap must not have broken the normal path: a real picture
+                // still has to come out as a thumbnail of the requested size.
+                // Every format the source whitelist accepts goes through the
+                // header probe first, so one picture per encoder double-checks
+                // that the probe does not reject a format the decoder handles.
+                // (WebP has no GDI+ encoder to write a fixture with; WIC reads
+                // its header through the same decoder it decodes with.)
+                string[] exts = { ".png", ".jpg", ".bmp", ".gif", ".tif" };
+                foreach (string ext in exts)
+                {
+                    string shot = System.IO.Path.Combine(dir, "normal" + ext);
+                    using (Bitmap src = new Bitmap(320, 180))
+                    {
+                        using (Graphics g = Graphics.FromImage(src)) g.Clear(Color.SteelBlue);
+                        if (ext == ".png") src.Save(shot, System.Drawing.Imaging.ImageFormat.Png);
+                        else if (ext == ".jpg") src.Save(shot, System.Drawing.Imaging.ImageFormat.Jpeg);
+                        else if (ext == ".bmp") src.Save(shot, System.Drawing.Imaging.ImageFormat.Bmp);
+                        else if (ext == ".gif") src.Save(shot, System.Drawing.Imaging.ImageFormat.Gif);
+                        else src.Save(shot, System.Drawing.Imaging.ImageFormat.Tiff);
+                    }
+                    ThumbCache.Generate(shot, 160, 90);
+                    using (Bitmap got = ThumbCache.Get(shot, 160, 90))
+                    {
+                        CheckCfg(ref pass, ref fail, "a normal " + ext + " picture still gets its thumbnail",
+                            got != null && got.Width == 160 && got.Height == 90,
+                            got == null ? "null" : got.Width + "x" + got.Height);
+                    }
+                }
+
+                AppPaths.DataDirOverride = null;
+                Config.IntervalMinutes = 10;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("cfgtest error: " + ex);
+                fail++;
+            }
+            finally
+            {
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
+            Log.Write("cfgtest: pass=" + pass + " fail=" + fail);
+            Console.WriteLine("RESULT cfgtest pass=" + pass + " fail=" + fail);
+            return fail == 0 ? 0 : 1;
+        }
+
+        private static void CheckCfg(ref int pass, ref int fail, string what, bool ok, string got)
+        {
+            if (ok)
+            {
+                pass++;
+                Log.Write("cfgtest PASS " + what);
+            }
+            else
+            {
+                fail++;
+                Log.Write("cfgtest FAIL " + what + " [got: " + got + "]");
+                Console.WriteLine("FAIL " + what + " [got: " + got + "]");
+            }
         }
 
         // Diagnostic:  WallpaperChanger.exe /langtest

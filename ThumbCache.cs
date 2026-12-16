@@ -35,6 +35,17 @@ namespace WallpaperChanger
         private const long MaxCacheBytes = 400L * 1024 * 1024;
         private const string StampName = ".prune";
 
+        // A thumbnail is a few hundred pixels wide, but both decode routes start
+        // from the whole picture: GDI+ decoded at native size and then copied to
+        // a second 32bpp bitmap. That made a crafted file - tens of KB that
+        // declares 40000x40000, a "decompression bomb" - allocate gigabytes per
+        // tile, and the picker queues every visible tile at once. Nothing in the
+        // product needs a full-resolution copy, so cap the source: the size is
+        // read from the header before any pixel is decoded, and anything above
+        // the cap falls through to the WIC route, which downscales while it
+        // decodes. 50 MP (~200 MB at 32bpp) covers any real wallpaper.
+        internal const long MaxSourcePixels = 50L * 1000 * 1000;
+
         static ThumbCache()
         {
             try { Directory.CreateDirectory(CacheDir); } catch { }
@@ -232,15 +243,52 @@ namespace WallpaperChanger
             return bmp;
         }
 
+        // True when a source of this size may be decoded at full resolution.
+        // Below 8x8 there is nothing worth a thumbnail (and CoverCrop divides by
+        // it); above MaxSourcePixels the full-size decode is what has to be
+        // avoided. Both callers of DecodeAny go through here first.
+        internal static bool SourceSizeAllowed(int w, int h)
+        {
+            if (w < 8 || h < 8) return false;
+            return (long)w * h <= MaxSourcePixels;
+        }
+
+        // Reads the frame size from the header, without decoding pixels: with
+        // DelayCreation + None WIC parses the metadata only. Returns false when
+        // no decoder knows the format - the caller must then not hand the file
+        // to GDI+, because its size is unknown and GDI+ decodes at native size.
+        private static bool TryGetSourceSize(string path, out int w, out int h)
+        {
+            w = 0;
+            h = 0;
+            try
+            {
+                BitmapDecoder dec = BitmapDecoder.Create(new Uri(path),
+                    BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                if (dec.Frames.Count == 0) return false;
+                BitmapFrame frame = dec.Frames[0];
+                w = frame.PixelWidth;
+                h = frame.PixelHeight;
+                return w > 0 && h > 0;
+            }
+            catch { return false; }
+        }
+
         private static Image DecodeAny(string path)
         {
+            int pw, ph;
+            if (!TryGetSourceSize(path, out pw, out ph)) return null;
+            if (!SourceSizeAllowed(pw, ph)) return null;
             try
             {
                 using (FileStream fs = new FileStream(path, FileMode.Open,
                     FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (Image tmp = Image.FromStream(fs))
                 {
-                    if (tmp.Width < 8 || tmp.Height < 8) return null;
+                    // The header and the decoded frame could disagree (a
+                    // truncated or hand-edited file); the decoded size is the
+                    // one that was actually allocated, so check it too.
+                    if (!SourceSizeAllowed(tmp.Width, tmp.Height)) return null;
                     return CopyToArgb(tmp);
                 }
             }
@@ -301,6 +349,7 @@ namespace WallpaperChanger
         private static Bitmap ToBitmap(BitmapSource frame)
         {
             if (frame == null) return null;
+            if (!SourceSizeAllowed(frame.PixelWidth, frame.PixelHeight)) return null;
             try
             {
                 FormatConvertedBitmap bgra = frame.Format == System.Windows.Media.PixelFormats.Bgra32
@@ -333,6 +382,10 @@ namespace WallpaperChanger
 
         private static Bitmap CopyToArgb(Image img)
         {
+            if (img == null) return null;
+            // The allocation this method makes is the one a bomb aims at, so the
+            // bound is enforced here and not only at the caller.
+            if (!SourceSizeAllowed(img.Width, img.Height)) return null;
             Bitmap copy = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(copy))
             {

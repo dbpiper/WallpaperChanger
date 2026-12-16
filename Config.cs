@@ -111,6 +111,13 @@ namespace WallpaperChanger
     {
         public static List<string> Folders = new List<string>();
         public static int IntervalMinutes = 10;   // 1,5,10,30,60,360,720,1440
+
+        // Largest interval the rotation timer can actually be given: it stores
+        // IntervalMinutes * 60000 in an int, and Timer.Interval rejects a
+        // negative value by throwing. Everything that reads the interval from
+        // outside (the ini today, anything else tomorrow) clamps to this.
+        public const int MaxIntervalMinutes = int.MaxValue / 60000;   // 35791
+
         public static WallpaperStyle Style = WallpaperStyle.Fill;
         // Rotation order: 0 random (shuffled, no repeats), 1 newest modified
         // first, 2 oldest modified first. Stored as rotate_order=; configs
@@ -297,8 +304,11 @@ namespace WallpaperChanger
                     // in an int, so anything above 35791 minutes overflows to a
                     // negative value and Timer.Interval throws in the
                     // constructor - the app died on launch with no window and no
-                    // explanation. One year is a generous ceiling.
-                    if (int.TryParse(v, out n) && n > 0) IntervalMinutes = Math.Min(n, 525600);
+                    // explanation. The ceiling below IS that threshold:
+                    // 2147483647 / 60000 = 35791. A year (525600) was written
+                    // here once and still overflowed, i.e. the comment described
+                    // the crash the line next to it caused.
+                    if (int.TryParse(v, out n) && n > 0) IntervalMinutes = Math.Min(n, MaxIntervalMinutes);
                 }
                 if (single.TryGetValue("style", out v))
                 {
