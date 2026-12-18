@@ -2,7 +2,7 @@
 ; Build:  "C:\Users\Administrator\InnoSetup6\ISCC.exe" WallpaperChanger.iss
 
 #define MyAppName "WallpaperChanger"
-#define MyAppVersion "2.1.2"
+#define MyAppVersion "3.0.0"
 #define MyAppExe "WallpaperChanger.exe"
 
 [Setup]
@@ -17,6 +17,11 @@ Compression=lzma2/ultra
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
+; The tray app treats WM_CLOSE as "hide to tray", so Restart Manager's polite
+; close request never ends the process. Force-terminate it during an upgrade;
+; [Run] below (not Restart Manager) is responsible for starting it again.
+CloseApplications=force
+RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
@@ -51,8 +56,6 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: deskto
 ; 2.1.1 that meant it read/created a config next to the exe in Program Files
 ; instead of the real one in %LocalAppData%.
 Filename: "{app}\{#MyAppExe}"; Description: "启动 {#MyAppName}"; Tasks: runnow; Flags: nowait postinstall runasoriginaluser
-
-
 
 
 

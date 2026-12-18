@@ -2,7 +2,7 @@
 
 一款常驻系统托盘的 Windows 桌面壁纸轮换小工具。选择一个或多个文件夹作为壁纸源，设定铺放样式和切换间隔，自动轮换——或使用全局快捷键随时切换。
 
-技术栈：C# / .NET 8（WinForms），自包含单文件，无需安装 .NET 运行库。支持 Windows 8 及以上系统（推荐 Windows 10/11 x64）。
+技术栈：C# / .NET 8 NativeAOT，自包含单文件，无需安装 .NET 运行库。支持 Windows 8 及以上系统（推荐 Windows 10/11 x64）。
 
 ![WallpaperChanger 概览页](docs/screenshot-overview.png)
 
@@ -44,7 +44,7 @@
 
 应用为自包含发布，**无需安装 .NET 运行库**。
 
-> 当前版本：**v2.1.2**
+> 当前版本：**v3.0.0**
 
 ## 使用说明
 
@@ -58,14 +58,10 @@
 
 ## 从源码构建
 
-需要 .NET 8 SDK：
+需要 .NET 8 SDK 和 MSVC C++ 生成工具（NativeAOT 链接器需要）：
 
 ```bash
-dotnet publish -c Release -r win-x64 --self-contained true \
-  -p:PublishSingleFile=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true \
-  -p:EnableCompressionInSingleFile=true \
-  -o dist_standalone
+dotnet publish native/WallpaperChanger/WallpaperChanger.csproj -c Release -r win-x64 -o dist_standalone
 ```
 
 安装包由 Inno Setup 生成（`installer/WallpaperChanger.iss`），需要先完成上面的发布。
@@ -73,7 +69,6 @@ dotnet publish -c Release -r win-x64 --self-contained true \
 ## 开源协议
 
 MIT
-
 
 
 

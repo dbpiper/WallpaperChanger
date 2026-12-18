@@ -4,7 +4,7 @@
 
 A lightweight Windows desktop wallpaper rotation tool that lives in the system tray. Pick one or more folders as your wallpaper source, choose a fit style and an interval, and let it cycle — or flip wallpapers on demand with global hotkeys.
 
-Built with C# / .NET 8 (WinForms), self-contained, no runtime needed. Designed for Windows 8 and later.
+Built with C# / .NET 8 NativeAOT as a single self-contained executable, no runtime needed. Designed for Windows 8 and later.
 
 ![WallpaperChanger overview](docs/screenshot-overview.png)
 
@@ -46,7 +46,7 @@ Grab the latest installer from the [Releases](https://github.com/tiny-andr/Wallp
 
 No .NET runtime needed — the app is self-contained.
 
-> Current version: **v2.1.2**
+> Current version: **v3.0.0**
 
 ## Usage
 
@@ -60,14 +60,10 @@ Config and logs live next to the exe when the directory is writable, otherwise i
 
 ## Build from source
 
-Requires the .NET 8 SDK:
+Requires the .NET 8 SDK and the MSVC C++ build tools (for the NativeAOT linker):
 
 ```bash
-dotnet publish -c Release -r win-x64 --self-contained true \
-  -p:PublishSingleFile=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true \
-  -p:EnableCompressionInSingleFile=true \
-  -o dist_standalone
+dotnet publish native/WallpaperChanger/WallpaperChanger.csproj -c Release -r win-x64 -o dist_standalone
 ```
 
 The installer is produced with Inno Setup (`installer/WallpaperChanger.iss`) after that publish.
@@ -75,7 +71,6 @@ The installer is produced with Inno Setup (`installer/WallpaperChanger.iss`) aft
 ## License
 
 MIT
-
 
 
 
