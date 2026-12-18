@@ -972,9 +972,32 @@ namespace System.Windows.Forms
             if (dpi > 0) deviceDpi = dpi;
         }
 
+        // True only once some control on this ancestry has a real DPI
+        // measurement (from GetDpiForWindow or a DPI message). DeviceDpi's
+        // 96 fallback before that is not a measurement and must not be cached
+        // on children: the MainForm constructor adds every control before the
+        // form has an HWND, and at 150% / 200% the form then resolves to
+        // 144 / 192 while children that had cached the 96 fallback kept it
+        // for their whole life (tiny text in a full-size window on a fresh
+        // launch at non-96 system DPI).
+        internal bool HasResolvedDpi
+        {
+            get
+            {
+                Control p = this;
+                while (p != null)
+                {
+                    if (p.deviceDpi > 0) return true;
+                    p = p.parent;
+                }
+                return false;
+            }
+        }
+
         internal void InheritDpiFromParent()
         {
-            if (parent != null && deviceDpi == 0) deviceDpi = parent.DeviceDpi;
+            if (parent != null && deviceDpi == 0 && parent.HasResolvedDpi)
+                deviceDpi = parent.DeviceDpi;
         }
 
         // ---- tree / z-order ---------------------------------------------
@@ -1224,12 +1247,17 @@ namespace System.Windows.Forms
                     oldWndProc = Win32.SetWindowLongPtrW(hwnd, Win32.GWLP_WNDPROC, ShimWindowProc.Pointer);
                 }
 
-                if (deviceDpi <= 0)
-                {
-                    int d = (int)Win32.GetDpiForWindow(hwnd);
-                    if (d > 0) deviceDpi = d;
-                }
-                if (deviceDpi <= 0 && parent != null) deviceDpi = parent.DeviceDpi;
+                // A handle's own DPI is authoritative. Do not keep a value
+                // cached earlier in the control's life: before the first
+                // handle exists DeviceDpi can only fall back to 96, and a
+                // fresh launch on a 150% / 200% primary monitor would then
+                // leave every child frozen at 100% inside a form that sized
+                // itself from the real DPI. InheritDpiFromParent no longer
+                // caches that fallback, and this refresh fixes any stale
+                // value a recreated handle or reparenting could leave behind.
+                int d = (int)Win32.GetDpiForWindow(hwnd);
+                if (d > 0) deviceDpi = d;
+                else if (deviceDpi <= 0 && parent != null) deviceDpi = parent.DeviceDpi;
 
                 OnHandleCreated(EventArgs.Empty);
 
