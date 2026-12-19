@@ -115,7 +115,7 @@ namespace WallpaperChanger
                      ControlStyles.UserPaint |
                      ControlStyles.Opaque, true);
             AutoScroll = true;
-            BackColor = Theme.IsDark ? Color.FromArgb(28, 28, 28) : SystemColors.Control;
+            BackColor = Theme.FormBack;
             TabStop = false;
             labelFont = new Font("Microsoft YaHei UI", 9F);
             placeholderFont = new Font(labelFont, FontStyle.Regular);

@@ -22,6 +22,8 @@ namespace WallpaperChanger
         private PreviewBox nowPreview;
         private FlatButton btnPrev;
         private FlatButton btnNext;
+        private KitLabel lblNowSource;
+        private KitLabel lblKeyHint;
         // The overview settings row: the three rotation knobs as editable
         // dropdowns, so changing them needs no separate page.
         private KitDropdown cmbStyle;
@@ -61,8 +63,6 @@ namespace WallpaperChanger
         private ToggleSwitch swAutoStart;
         private SegmentedControl segTheme;
         private KitDropdown cmbLang;
-        private KitLabel lblAppTitle;
-        private KitLabel lblAppNote;
         private KitLabel lblCfgPath;
         private KitLabel lblAbout;
         private FlatButton btnOpenFolder;
@@ -317,7 +317,9 @@ namespace WallpaperChanger
 
             // If the current desktop wallpaper is already one from the configured
             // sources, don't immediately swap it - just start the timer.
-            if (HasValidFolders() && !CurrentWallpaperInSource())
+            // Diagnostic runs never swap the live wallpaper: a seeded sandbox
+            // form is for layout inspection only.
+            if (!Program.DiagnosticRun && HasValidFolders() && !CurrentWallpaperInSource())
             {
                 NextWallpaper();
             }
@@ -487,66 +489,55 @@ namespace WallpaperChanger
         {
             PageStack page = NewPage(null, null);
 
-            // "正在显示": preview on the left, facts and actions on the right.
-            // The card body is 684px wide (a 720px card minus 18px padding on
-            // each side), so this right column starts at 356 and has 328 of room
-            // left: 356 + 328 = 684, the body's right edge. It used to say 292,
-            // which stops at 648 - a value from back when the body was measured
-            // as 648 - and left the column 36px short of the card's edge. The
-            // 「下一张壁纸」 button then happened to end exactly on the body edge,
-            // so the generic "this placement reaches the right edge, stretch it"
-            // rule in CardPanel.ApplyPlacements blew that one button up to the
-            // full body width while 「上一张」 stayed 141: the two-button pair was
-            // visibly uneven. Sizing the column correctly and splitting it into
-            // two equal halves fixes the pair at the source instead.
-            CardPanel hero = page.AddCard(Theme.CardPad * 2 + 210);
-            nowPreview = hero.AddChild(new PreviewBox(), 0, 9, 340, 191);
+            // Hero: the print on the left (384x216 = 16:9), the facts and the
+            // two switching actions on the right. Card height 258 leaves a
+            // 222px body: the preview runs nearly edge to edge so the picture
+            // is the first thing the eye lands on.
+            CardPanel hero = page.AddCard(258);
+            nowPreview = hero.AddChild(new PreviewBox(), 0, 3, 384, 216);
             nowPreview.EmptyText = Loc.T("ov.preview.none");
 
-            const int rx = 356, rw = 684 - 356;
-            // The wallpaper's own name and path are deliberately NOT shown:
-            // the preview beside them answers "what is showing", and a file
-            // name and its full path belong in Explorer, not on this card. The
-            // hint line that used to sit under the buttons went with them.
+            const int rx = 408, rw = 276;
+            // Three facts across the top of the right column. The mode is a
+            // word ("All sources" / "Manual pick"), so it uses the 13px
+            // semibold body face while the two counts use the larger stat
+            // face; both sit centred in the same 30px box.
             string[] factKeys = { "ov.fact.pool", "ov.fact.total", "ov.fact.mode" };
-            int[] factX = { 0, 74, 168 };
-            int[] factW = { 74, 94, 124 };
+            int[] factX = { 0, 86, 178 };
+            int[] factW = { 86, 92, 98 };
             for (int i = 0; i < 3; i++)
             {
-                // The mode is a word ("Manual pick" / "手动选择" /
-                // "すべてのソース"), not a number, so it is set in the 13px
-                // semibold body face rather than the 16px stat face: 78 / 72 /
-                // 120px instead of 109 / 78 / 129, which is what lets all three
-                // languages fit the 124px column.
                 LabelStyle vStyle = i == 2 ? LabelStyle.BodyBold : LabelStyle.StatNum;
-                factVal[i] = hero.AddChild(Txt(vStyle), rx + factX[i], 58, factW[i], 22);
+                factVal[i] = hero.AddChild(Txt(vStyle), rx + factX[i], 4, factW[i], 30);
                 factVal[i].Text = "0";
-                factLab[i] = hero.AddChild(Txt(LabelStyle.Cap, true), rx + factX[i], 80, factW[i], 16);
+                factLab[i] = hero.AddChild(Txt(LabelStyle.Cap, true), rx + factX[i], 36, factW[i], 16);
                 factLab[i].Text = Loc.T(factKeys[i]);
             }
 
-            hero.AddChild(new Rule(), rx, 108, rw, 1);
+            hero.AddChild(new Rule(), rx, 62, rw, 1);
 
-            // Two equal buttons: "上一张" used to be a fixed 110px while
-            // "下一张" took whatever was left, so the pair was visibly uneven.
+            // Two equal switching buttons; Next is the single filled primary
+            // action of the page, 44px tall so it reads as the main gesture.
             int btnW = (rw - Theme.GapCtl) / 2;
-            btnPrev = hero.AddChild(new FlatButton(), rx, 126, btnW, Theme.BtnH);
+            btnPrev = hero.AddChild(new FlatButton(), rx, 82, btnW, 44);
             btnPrev.Kind = BtnKind.Secondary;
             btnPrev.Icon = IconKind.ArrowLeft;
             btnPrev.Click += delegate { PrevWallpaper(); };
 
-            btnNext = hero.AddChild(new FlatButton(), rx + btnW + Theme.GapCtl, 126, btnW, Theme.BtnH);
+            btnNext = hero.AddChild(new FlatButton(), rx + btnW + Theme.GapCtl, 82, btnW, 44);
             btnNext.Kind = BtnKind.Primary;
             btnNext.Icon = IconKind.ArrowRight;
             btnNext.IconTrailing = true;
             btnNext.Click += delegate { NextWallpaper(); };
 
-            // Settings row: the three rotation knobs as editable dropdowns.
-            // They used to be a read-only echo plus an "adjust" button that
-            // jumped to a dedicated rotate page - one page for three choices
-            // nobody needs to stare at. Changing them here writes straight to
-            // the config, exactly like every other control in this window.
-            stripRow = page.AddCard(74);
+            // Which source the current picture comes from, then the two
+            // hotkeys as a quiet reminder under the buttons.
+            lblNowSource = hero.AddChild(Txt(LabelStyle.Cap, true), rx, 142, rw, 18);
+            lblKeyHint = hero.AddChild(Txt(LabelStyle.Cap, true), rx, 180, rw, 20);
+
+            // Rotation rules: the three knobs that decide what "Next" and the
+            // timer do. Editing one writes the config immediately.
+            stripRow = page.AddCard(86);
             stripRow.Pad = 13;
             stripRow.PadX = 16;
             BuildStripCombo(out cmbStyle, "ov.strip.style");
@@ -554,9 +545,7 @@ namespace WallpaperChanger
             cmbStyle.SelectedIndexChanged += delegate
             {
                 if (loadingUi) return;
-                ApplyFromUi();
-                dirty = true;
-                RefreshDirty();
+                ApplyLive(false);
             };
 
             BuildStripCombo(out cmbInterval, "ov.strip.interval");
@@ -564,10 +553,7 @@ namespace WallpaperChanger
             cmbInterval.SelectedIndexChanged += delegate
             {
                 if (loadingUi) return;
-                ApplyFromUi();
-                dirty = true;
-                RefreshDirty();
-                RestartTimer();
+                ApplyLive(true);
             };
 
             BuildStripCombo(out cmbOrder, "ov.strip.order");
@@ -575,19 +561,15 @@ namespace WallpaperChanger
             cmbOrder.SelectedIndexChanged += delegate
             {
                 if (loadingUi) return;
-                ApplyFromUi();
-                dirty = true;
-                RefreshDirty();
+                ApplyLive(false);
             };
             stripRow.LaidOut += delegate { LayoutStrip(); };
 
-            // Switch history: a horizontal filmstrip of up to five 16:9
-            // thumbnails, the current wallpaper ringed in accent. The rows come
-            // from the history + forward model, not from a log of this run, and
-            // the card is resized to the strip's own height (SizeHistoryCard).
-            histCard = page.AddCard(Theme.CardPad * 2 + Gfx.S(this, 150));
+            // History: the last five prints in a filmstrip. The current one
+            // carries the safelight ring; clicking any tile walks the timeline.
+            histCard = CardText(page.AddCard(172), "hist.title", null);
             histPage = page;
-            histList = histCard.AddChild(new HistoryList(), 0, 0, 684, Gfx.S(this, 150));
+            histList = histCard.AddChild(new HistoryList(), 0, 0, 684, 106);
             histList.EmptyText = Loc.T("hist.empty");
             histList.Caption = Loc.F("hist.recent", 5);
             histList.ItemClicked += delegate { OnHistoryRowClicked(); };
@@ -612,10 +594,10 @@ namespace WallpaperChanger
 
         private void BuildStripCombo(out KitDropdown box, string captionKey)
         {
-            KitLabel k = stripRow.AddChild(Txt(LabelStyle.Cap, true), 0, 1, 180, 17);
+            KitLabel k = stripRow.AddChild(Txt(LabelStyle.Cap, true), 0, 2, 180, 17);
             k.Text = Loc.T(captionKey);
             stripKeys.Add(k);
-            box = stripRow.AddChild(new KitDropdown(), 0, 18, 180, Theme.InputH);
+            box = stripRow.AddChild(new KitDropdown(), 0, 21, 180, Theme.InputH);
             stripCombos.Add(box);
         }
 
@@ -708,31 +690,24 @@ namespace WallpaperChanger
         {
             PageStack page = NewPage("nav.general", "gen.page.note");
 
-            CardPanel cardStart = CardText(page.AddCard(126), "gen.startup.title", "gen.startup.note");
-
+            // Each concern gets its own card: startup, appearance, language,
+            // hotkeys, config & logs, updates. Appearance used to live inside
+            // the startup card, which made two unrelated switches read as one.
+            CardPanel cardStart = CardText(page.AddCard(84), "gen.startup.title", "gen.startup.note");
+            cardStart.HeaderReservedWidth = 64;
             swAutoStart = cardStart.AddHeaderControl(new ToggleSwitch(), Theme.SwitchW, Theme.SwitchH);
             swAutoStart.CheckedChanged += delegate
             {
                 if (loadingUi) return;
-                ApplyFromUi();
-                dirty = true;
-                RefreshDirty();
+                ApplyLive(false);
                 AutoStartHelper.SetAutoStart(Config.AutoStart);
             };
 
-            cardStart.AddChild(new Rule(), 0, 0, 684, 1);
-
-            lblAppTitle = cardStart.AddChild(Txt(LabelStyle.BodyBold), 0, 16, 440, 20);
-            lblAppNote = cardStart.AddChild(Txt(LabelStyle.CardNote, true), 0, 38, 440, 36);
-            lblAppNote.Wrap = true;
-
+            CardPanel cardLook = CardText(page.AddCard(84), "gen.appearance", "gen.appearance.note");
+            cardLook.HeaderReservedWidth = LangColW + 16;
             SegmentedControl segTh = new SegmentedControl();
             segTh.Items = new string[] { Loc.T("gen.light"), Loc.T("gen.dark") };
-            // Pinned right at the same width and x as the language dropdown
-            // below it, so the card's right-hand controls line up in one
-            // column instead of the segmented pill ending where the dropdown
-            // starts.
-            segTheme = cardStart.AddRightChild(segTh, 24, LangColW, 34);
+            segTheme = cardLook.AddHeaderControl(segTh, LangColW, 34);
             segTheme.SelectedIndexChanged += delegate
             {
                 if (loadingUi) return;
@@ -742,6 +717,7 @@ namespace WallpaperChanger
             };
 
             CardPanel cardLang = CardText(page.AddCard(84), "gen.language.title", "gen.language.note");
+            cardLang.HeaderReservedWidth = LangColW + 16;
 
             cmbLang = cardLang.AddHeaderControl(new KitDropdown(), LangColW, Theme.InputH);
             cmbLang.Items = Loc.LanguageDisplayNames;
@@ -828,9 +804,7 @@ namespace WallpaperChanger
             swUpdateCheck.CheckedChanged += delegate
             {
                 if (loadingUi) return;
-                ApplyFromUi();
-                dirty = true;
-                RefreshDirty();
+                ApplyLive(false);
             };
 
             cardUpdate.AddChild(new Rule(), 0, 30, 684, 1);
@@ -1220,21 +1194,17 @@ namespace WallpaperChanger
                 Loc.T("nav.general") };
             rail.Icons = new IconKind[] {
                 IconKind.Grid, IconKind.Folder, IconKind.Gear };
-            rail.PauseText = rotateTimer != null && !rotateTimer.Enabled
-                ? Loc.T("rail.resume") : Loc.T("rail.pause");
-            rail.DotCaption = rotateTimer != null && rotateTimer.Enabled
-                ? Loc.T("rail.rotating") : Loc.T("rail.paused");
-            // The caption is NOT decided here. ApplyTexts runs before the
-            // rotate timer exists, so a local "is the timer enabled" test
-            // answers false and stamps the paused caption onto a card that
-            // SyncRailState had already marked rotating - the card then read
-            // "已暂停" while showing a countdown. SyncRailState owns it.
+            // Captions on the rotation card are not decided here:
+            // ApplyTexts runs before the rotate timer exists, so a local
+            // "is the timer enabled" test answers false and would stamp the
+            // paused caption onto the card. SyncRailState owns the card.
             SyncRailState();
             bar.TitleText = Loc.T("app.name");
             bar.VersionText = "v" + Application.ProductVersion;
             bar.HelpText = Loc.T("win.help");
             footer.DirtyText = Loc.T("sb.dirty");
             footer.SaveText = Loc.T("main.btn.save");
+            footer.AutoSavedText = Loc.T("sb.autosaved");
 
             // ---- page headers and card captions
             // These are resolved from Loc once, when the page is built, so
@@ -1268,6 +1238,7 @@ namespace WallpaperChanger
             histList.EmptyText = Loc.T("hist.empty");
             histList.Caption = Loc.F("hist.recent", 5);
             RebuildHistory();
+            RefreshNowLabels();
             RefreshStrip();
 
             // ---- sources
@@ -1301,8 +1272,6 @@ namespace WallpaperChanger
             keyPrev.CaptureText = Loc.T("rot.keycap.capture");
 
             // ---- general
-            lblAppTitle.Text = Loc.T("gen.appearance");
-            lblAppNote.Text = Loc.T("gen.appearance.note");
             SetSegItems(segTheme, new string[] { Loc.T("gen.light"), Loc.T("gen.dark") });
             btnOpenFolder.Text = Loc.T("gen.open.folder");
             lblCfgPath.Text = ConfigPathText();
@@ -1513,9 +1482,8 @@ namespace WallpaperChanger
             }
         }
 
-        // "Add folder" straight from the sources page. The list on that page is
-        // the editor now, so this only appends a row; the footer's save button
-        // is what writes it to disk, like every other setting.
+        // "Add folder" straight from the sources page. Adding writes the list
+        // straight away (ApplyLive) and starts counting the new folder.
         private void AddSourceFolder()
         {
             using (FolderBrowserDialog dlg = new FolderBrowserDialog())
@@ -1539,14 +1507,13 @@ namespace WallpaperChanger
             }
         }
 
-        // A row was toggled or removed. The list is the working copy, so there
-        // is nothing to read back yet - only something to save.
+        // A row was toggled, removed or added. Sources apply immediately like
+        // every other setting: collect the working list into Config, write it,
+        // and restart the timer if the enabled pool changed.
         private void OnSourcesEdited()
         {
             if (loadingUi) return;
-            dirty = true;
-            RefreshDirty();
-            RefreshSourceSummary();
+            ApplyLive(true);
         }
 
         // Count the wallpapers in every source that does not have a count yet,
@@ -1653,8 +1620,32 @@ namespace WallpaperChanger
             }
         }
 
-        // Save from the status bar. The status bar is the only place the save
-        // action lives now, so it also owns clearing the dirty flag.
+        // Every setting applies the moment its control changes: collect the
+        // controls into Config, write the ini, and tell the user only when the
+        // write failed (then the footer's Save button appears as a retry).
+        // restartTimer is true for changes that alter which picture comes next
+        // or when: interval and the source list.
+        private bool ApplyLive(bool restartTimer)
+        {
+            if (loadingUi) return false;
+            ApplyFromUi();
+            bool ok = Config.Save();
+            dirty = !ok;
+            RefreshDirty();
+            if (!ok)
+            {
+                SetStatus(delegate { return Loc.T("status.savefail"); }, true);
+                return false;
+            }
+            if (restartTimer) RestartTimer();
+            RefreshSourceSummary();
+            SyncOverviewFacts();
+            RefreshNowCard();
+            return true;
+        }
+
+        // Save from the status bar. Settings save themselves now, so this is
+        // the retry after a failed write and the tray's exit path.
         private void SaveFromFooter()
         {
             bool hadValid = HasValidFolders();
@@ -1682,9 +1673,9 @@ namespace WallpaperChanger
             notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.saved"), ToolTipIcon.Info);
         }
 
-        // Primary-action mutex: while there is nothing to save, the save
-        // button steps back and the page's own primary action (下一张壁纸)
-        // stays the visual anchor. Once something is dirty the two swap.
+        // With settings saving themselves, the footer's save button is only a
+        // retry affordance after a write failure; it stays hidden otherwise and
+        // "changes save automatically" is printed in its place.
         private void RefreshDirty()
         {
             if (footer != null)
@@ -1692,10 +1683,6 @@ namespace WallpaperChanger
                 footer.DirtyText = Loc.T("sb.dirty");
                 footer.SaveText = Loc.T("main.btn.save");
                 footer.Dirty = dirty;
-            }
-            if (btnNext != null)
-            {
-                btnNext.Kind = dirty ? BtnKind.Secondary : BtnKind.Primary;
             }
         }
 
@@ -1750,22 +1737,13 @@ namespace WallpaperChanger
 
             string cur = history.Count > 0 ? history[history.Count - 1] : null;
             bool has = !string.IsNullOrEmpty(cur);
-            bool manual = Config.ManualPicked.Count > 0;
 
-            // "In rotation" is how many wallpapers can actually be shown, which
-            // is the last scanned pool - not the number of stored checks. Those
-            // two drift apart as soon as a file is deleted, a source is disabled
-            // or a drive is unplugged: 80 checks against 68 scanned files made
-            // the card read "80 in rotation / 68 images scanned", i.e. a subset
-            // larger than its superset. The checked count is only a fallback for
-            // the window between launch and the first scan, where lastTotal is
-            // still 0 and saying "0" would be worse than saying the stored
-            // count.
-            int pool = lastTotal > 0 ? lastTotal : Config.ManualPicked.Count;
-
-            factVal[0].Text = pool.ToString();
-            factVal[1].Text = lastTotal.ToString();
-            factVal[2].Text = manual ? Loc.T("ov.mode.manual") : Loc.T("ov.mode.all");
+            // The numbers on the hero come from the source list through
+            // SyncOverviewFacts; this used to overwrite them with the last
+            // switch's scan count, so "Images scanned" dropped back to 0 right
+            // after a source count had reported the real total.
+            SyncOverviewFacts();
+            RefreshNowLabels();
 
             if (!has)
             {
@@ -1776,6 +1754,29 @@ namespace WallpaperChanger
             if (string.Equals(cur, lastPreviewPath, StringComparison.OrdinalIgnoreCase)) return;
             lastPreviewPath = cur;
             nowPreview.Image = PreviewThumb(cur);
+        }
+
+        // Text around the preview: the file name over the picture, the source
+        // line under the buttons, and the hotkey reminder. Kept apart from the
+        // thumbnail lookup because it changes on language / hotkey switches
+        // where the picture itself stays the same.
+        private void RefreshNowLabels()
+        {
+            if (nowPreview == null) return;
+            string cur = history.Count > 0 ? history[history.Count - 1] : null;
+            bool has = !string.IsNullOrEmpty(cur);
+            nowPreview.Caption = has ? Path.GetFileName(cur) : "";
+            if (lblNowSource != null)
+            {
+                lblNowSource.Text = has
+                    ? Loc.T("ov.source") + " · " + SourceOf(cur)
+                    : "";
+            }
+            if (lblKeyHint != null)
+            {
+                lblKeyHint.Text = Loc.F("ov.kbd.compact",
+                    KeyName(Config.Hotkey, 9), KeyName(Config.HotkeyPrev, 8));
+            }
         }
 
         // The preview needs a 16:9-ish thumbnail at the box's own size.
@@ -1813,9 +1814,20 @@ namespace WallpaperChanger
         {
             if (cardSrc == null || srcList == null) return;
             int total = srcList.SourceCount;
+            // Bulk actions act on rows, so they only exist while there are
+            // rows; an empty list shows no dead buttons in its header.
+            bool any = total > 0;
+            if (btnAllOn != null) btnAllOn.Visible = any;
+            if (btnAllOff != null) btnAllOff.Visible = any;
+            if (btnRecount != null) btnRecount.Visible = any;
+            int reserve = any ? 404 : 0;
+            if (cardSrc.HeaderReservedWidth != reserve) cardSrc.HeaderReservedWidth = reserve;
             if (total == 0)
             {
-                cardSrc.Note = Loc.T("main.source.summary.none");
+                // The list body already carries the "no source yet" empty
+                // state; repeating it as the card note said the same thing
+                // twice in a row.
+                cardSrc.Note = "";
                 SyncOverviewFacts();
                 return;
             }
@@ -2036,6 +2048,7 @@ namespace WallpaperChanger
             {
                 Config.Save();
                 RefreshHotkeyButtons();
+                RefreshNowLabels();
                 return;
             }
             Config.Hotkey = oldNext;
@@ -2043,6 +2056,7 @@ namespace WallpaperChanger
             hotkeyManager.Set(oldNext, oldPrev);
             Config.Save();
             RefreshHotkeyButtons();
+            RefreshNowLabels();
             SetStatus(problem, true);
         }
 
@@ -2095,7 +2109,7 @@ namespace WallpaperChanger
                 SetStatus(delegate { return Loc.T("status.rotate.resumed"); });
                 notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.rotate.resumed"), ToolTipIcon.Info);
             }
-            SyncRailState();
+            RenderStatus();
         }
 
         // The rail's status card mirrors the rotate timer: dot colour, the
@@ -2112,10 +2126,10 @@ namespace WallpaperChanger
             rail.Rotating = on;
             rail.Countdown = on ? CountdownText() : "";
             rail.DotCaption = on ? Loc.T("rail.rotating") : Loc.T("rail.paused");
-            // The label names the state the rotation is in, which is what the
-            // user asked to see on the one big button.
+            // The card's second line names what a click will do; the state
+            // itself is the first line next to the dot.
             rail.PauseText = on ? Loc.T("rail.rotating") : Loc.T("rail.paused");
-            rail.CountdownCaption = on ? Loc.T("rail.next") : Loc.T("rail.paused.hint");
+            rail.CountdownCaption = on ? Loc.T("rail.click.pause") : Loc.T("rail.click.resume");
             rail.ButtonKind = on ? BtnKind.Primary : BtnKind.Secondary;
             rail.Invalidate();
         }
@@ -2235,6 +2249,7 @@ namespace WallpaperChanger
                         if (ok)
                         {
                             PushHistory(path);
+                            RefreshNowCard();
                             Log.Write("next(redo): " + path);
                             string n1 = name; int t1 = total;
                             SetStatus(delegate { return Loc.F("status.current", n1, t1); });
@@ -2378,6 +2393,10 @@ namespace WallpaperChanger
                     lastApplied = path;
                     RememberApplied(path);
                     lastTotal = total;
+                    // The overview's picture and caption must follow the switch
+                    // that just landed; before this the preview kept showing
+                    // the previous wallpaper until some unrelated status event.
+                    RefreshNowCard();
                     string n3 = Path.GetFileName(path); int t3 = total;
                     SetStatus(delegate { return Loc.F("status.current", n3, t3); });
                 }
@@ -2670,9 +2689,10 @@ namespace WallpaperChanger
         private void SizeHistoryCard(int tiles)
         {
             if (histCard == null || histPage == null) return;
-            int h = tiles > 0 ? histList.PreferredHeight : Gfx.S(this, 34);
-            histList.Height = h;
-            histPage.SetCardHeight(histCard, Theme.CardPad * 2 + h);
+            // Design pixels throughout: the strip reports its design height and
+            // PageStack scales card heights by Gfx.S a second time.
+            int listH = tiles > 0 ? histList.PreferredHeight : 34;
+            histPage.SetCardHeight(histCard, Theme.CardPad * 2 + 30 + listH);
         }
 
         // Thumbnails are generated on a background thread; when one lands the
@@ -2768,6 +2788,7 @@ namespace WallpaperChanger
                             lastApplied = path;
                             RememberApplied(path);
                             RebuildHistory();
+                            RefreshNowCard();
                             SetStatus(delegate { return Loc.F("status.current", name, lastTotal); });
                         }
                         else
@@ -2834,6 +2855,7 @@ namespace WallpaperChanger
                             // restarting landed three positions ahead.
                             lastApplied = target;
                             RememberApplied(target);
+                            RefreshNowCard();
                             Log.Write("previous: " + target);
                             string n5 = name;
                             SetStatus(delegate { return Loc.F("status.current.prev", n5); });
@@ -2998,7 +3020,7 @@ namespace WallpaperChanger
             lblManualBadge.Text = n > 0
                 ? Loc.F("src.manual.badge.on", n)
                 : Loc.T("src.manual.badge.off");
-            lblManualBadge.Ink = n > 0 ? Theme.Ok : Theme.MutedStrong;
+            lblManualBadge.Ink = n > 0 ? Theme.AccentText : Theme.MutedStrong;
             lblManualBadge.Invalidate();
         }
 

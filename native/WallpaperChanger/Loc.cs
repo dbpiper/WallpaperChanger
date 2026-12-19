@@ -252,6 +252,11 @@ namespace WallpaperChanger
             m["ov.fact.mode"] = "切换模式";
             m["ov.mode.manual"] = "手动选择";
             m["ov.mode.all"] = "全部源";
+            m["ov.source"] = "来源";
+            m["ov.kbd.compact"] = "{0} 下一张 · {1} 上一张";
+            m["rail.click.pause"] = "点击暂停";
+            m["rail.click.resume"] = "点击继续";
+            m["sb.autosaved"] = "更改自动保存";
             m["src.add.folder"] = "添加文件夹";
             m["src.row.open"] = "打开";
             m["src.row.remove"] = "移除";
@@ -491,6 +496,11 @@ namespace WallpaperChanger
             m["ov.fact.mode"] = "Mode";
             m["ov.mode.manual"] = "Manual pick";
             m["ov.mode.all"] = "All sources";
+            m["ov.source"] = "From";
+            m["ov.kbd.compact"] = "{0} next · {1} previous";
+            m["rail.click.pause"] = "Click to pause";
+            m["rail.click.resume"] = "Click to resume";
+            m["sb.autosaved"] = "Changes save automatically";
             m["src.add.folder"] = "Add folder";
             m["src.row.open"] = "Open";
             m["src.row.remove"] = "Remove";
@@ -705,7 +715,7 @@ namespace WallpaperChanger
             m["nav.sources"] = "壁紙ソース";
             m["nav.rotate"] = "ローテーション";
             m["nav.general"] = "一般";
-            m["rail.rotating"] = "ローテーション中";
+            m["rail.rotating"] = "切り替え中";
             m["rail.paused"] = "一時停止中";
             m["rail.paused.hint"] = "自動切り替えなし";
             m["rail.next"] = "次回切り替えまで";
@@ -733,6 +743,11 @@ namespace WallpaperChanger
             m["ov.fact.mode"] = "切り替えモード";
             m["ov.mode.manual"] = "手動選択";
             m["ov.mode.all"] = "すべてのソース";
+            m["ov.source"] = "ソース";
+            m["ov.kbd.compact"] = "{0} 次へ · {1} 前へ";
+            m["rail.click.pause"] = "クリックで一時停止";
+            m["rail.click.resume"] = "クリックで再開";
+            m["sb.autosaved"] = "変更は自動保存";
             m["src.add.folder"] = "フォルダーを追加";
             m["src.row.open"] = "開く";
             m["src.row.remove"] = "削除";

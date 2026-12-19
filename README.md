@@ -14,11 +14,13 @@ One window, three pages in the left rail:
 
 | Page | What is on it |
 |---|---|
-| **Overview** | Preview of the current wallpaper with its counts; three drop-downs for fit style / interval / order (edit them right there); a strip of the most recent wallpapers along the bottom |
+| **Overview** | A large preview of the current wallpaper (file name over the picture, source noted beside it); three facts (in rotation / images scanned / mode); the Previous and Next buttons with the hotkey hint; three drop-downs for fit style / interval / order (changes save themselves); a strip of the last five wallpapers below |
 | **Sources** | The source list (enable switch / name / path / image count / remove), add-folder, and the manual picker |
-| **General** | Start with Windows, light / dark theme, interface language, global hotkeys, config and log location |
+| **General** | Start with Windows, light / dark theme, interface language, global hotkeys, config and log location, software update |
 
-The big button at the bottom of the rail shows the rotation state (**Rotating** / **Paused**) and toggles it.
+The card at the bottom of the rail is the **rotation status card**: it shows the state (**Rotating** / **Paused**) and what a click will do (**Click to pause** / **Click to resume**); click anywhere on it to toggle automatic rotation.
+
+The palette is a "print room": neutral plaster walls and warm-white mounts, with one safelight-orange accent doing every job that needs colour (primary action, current-print ring, switches), so the wallpaper stays the brightest thing on screen.
 
 ## Features
 
@@ -37,8 +39,8 @@ The big button at the bottom of the rail shows the rotation state (**Rotating** 
 - **Auto start with Windows** (optional) — boots straight into the tray with no window; launching the app again just brings the existing window to the front
 - **Built-in auto-update** — checks the GitHub release feed at startup (can be switched off on the General page), downloads the new installer through a fallback list of public GitHub mirrors with SHA256 verification, then upgrades silently after one UAC prompt. Portable copies open the download page instead
 - **Supported formats** — jpg / png / jfif / bmp / webp / gif / tiff; `Thumbs.db` and corrupt images are skipped automatically
-- Chinese, English and Japanese interface. Fit style, interval and order are written when you press **Save settings**; language and theme apply and save on the spot
-- The window is a fixed 980x668: it neither maximizes nor resizes, because the layout follows the design's fixed coordinates
+- Chinese, English and Japanese interface. **Every setting applies and saves itself the moment you change it** — drop-downs, switches, source edits, theme, language and hotkeys alike; there is no separate save step. Only if writing the config fails does a **Save settings** retry button appear at the right of the footer
+- The window is a fixed 948x668: it neither maximizes nor resizes, because the layout follows the design's fixed coordinates
 
 ## Install
 
@@ -46,13 +48,13 @@ Grab the latest installer from the [Releases](https://github.com/tiny-andr/Wallp
 
 No .NET runtime needed — the app is self-contained.
 
-> Current version: **v3.0.1**
+> Current version: **v3.0.2**
 
 ## Usage
 
 1. Launch WallpaperChanger (starts minimized to the tray by default; click the tray icon to bring the window up).
 2. On the **Sources** page, press **Add folder** and pick an image folder; each row can be toggled or removed.
-3. Back on **Overview**, set fit style, interval and order with the three drop-downs, then press **Save settings**.
+3. Back on **Overview**, press **Next wallpaper** beside the big preview to switch right away; the three drop-downs below it set fit style, interval and order, and save themselves.
 
 New images added to a source folder are picked up on the next switch — every rotation re-scans the folders, so you never have to restart the app.
 

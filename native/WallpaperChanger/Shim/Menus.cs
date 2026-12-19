@@ -326,7 +326,12 @@ namespace System.Windows.Forms
                     int dpi = (int)Win32.GetDpiForWindow(hwnd);
                     if (dpi <= 0) dpi = 96;
                     scalePct = dpi;
-                    font = new Font("Microsoft YaHei UI", 9f);
+                    // The popup is a raw PerMonitorV2 window: rows are measured
+                    // in physical pixels, so the type must be scaled here too.
+                    // A point-sized Font stays at 96 DPI under TextRenderer,
+                    // which left the text tiny inside 2x-tall rows at 200%.
+                    font = new Font("Microsoft YaHei UI", 12f * dpi / 96f,
+                        FontStyle.Regular, GraphicsUnit.Pixel);
                     MeasureRows();
 
                     Rectangle wa = Screen.FromPoint(screenLocation).WorkingArea;

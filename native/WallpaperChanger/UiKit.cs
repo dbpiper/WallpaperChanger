@@ -1549,10 +1549,11 @@ namespace WallpaperChanger
             g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
 
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            // The same three-state recipe as the secondary button: transparent
-            // at rest, --hover on hover, --subtle while the list is open.
+            // A field reads as a field at rest: a slightly recessed input
+            // plane on the card, Hover on hover, Subtle while the list is up.
             if (open != null) Gfx.FillRound(g, r, Gfx.S(this, Theme.RadInput), Theme.Subtle);
-            else if (hover && Enabled) Gfx.FillRound(g, r, Gfx.S(this, Theme.RadInput), Theme.Hover);
+            else Gfx.FillRound(g, r, Gfx.S(this, Theme.RadInput),
+                (hover && Enabled) ? Theme.Hover : Theme.InputBack);
             Gfx.StrokeRound(g, r, Gfx.S(this, Theme.RadInput),
                 hover && Enabled ? Theme.ForeMuted : Theme.Border, 1f);
 
@@ -1608,7 +1609,13 @@ namespace WallpaperChanger
             {
                 g.FillEllipse(shadow, kx, ky + 1f, knob, knob);
             }
-            using (SolidBrush b = new SolidBrush(enabled ? Color.White : Color.FromArgb(200, 255, 255, 255)))
+            // On a lit track the knob takes the ink colour the button label
+            // uses (white on the light theme's deep rust, dark ink on the dark
+            // theme's amber); off, it stays paper white on the grey track.
+            Color knobInk = !enabled
+                ? Color.FromArgb(200, 255, 255, 255)
+                : (on ? Theme.AccentFore : Color.White);
+            using (SolidBrush b = new SolidBrush(knobInk))
             {
                 g.FillEllipse(b, kx, ky, knob, knob);
             }
@@ -1752,33 +1759,34 @@ namespace WallpaperChanger
 
     internal class NavRail : Control, IThemed
     {
-        // The status card is one big button and nothing else. It used to carry
-        // a dot + caption ("轮换中" / "已暂停"), a 19px countdown and a caption
-        // under it, with the button last - and the state read from three
-        // places at once. The button IS the state now: its label says which
-        // state the rotation is in and pressing it changes that state.
-        public const int CardH = 76;
-
-        // 12px padding, a 48px button, 12px padding, plus the two 1px borders.
-        public const int ButtonY = 14;
-        public const int ButtonH = 48;
+        // The bottom card is the rotation switch: state on the first line
+        // (dot + "Rotating" / "Paused"), the action it performs on the second
+        // ("Click to pause" / "Click to resume"). Clicking anywhere on the card
+        // toggles rotation, so the state and the control that changes it are
+        // one object, and the overview's two big buttons stay the page's only
+        // primary actions.
+        public const int CardH = 56;
+        public const int ButtonY = 10;
+        public const int ButtonH = 38;
 
         private string[] items = new string[0];
         private IconKind[] icons = new IconKind[0];
         private int selected;
         private int hotIndex = -1;
+        private bool hotCard;
+        private bool cardDown;
         private Rectangle cardRect;
         private readonly System.Collections.Generic.List<Rectangle> itemRects =
             new System.Collections.Generic.List<Rectangle>();
 
-        private readonly FlatButton pauseBtn;
         private bool rotating = true;
+        private string pauseText = "";
+        private BtnKind buttonKind = BtnKind.Secondary;
 
         public event EventHandler SelectedIndexChanged;
         public event EventHandler PauseClicked;
 
-        // Kept so the host can still report the next switch time; the rail
-        // itself does not draw them any more (the footer carries the time).
+        // Kept in step by the host for diagnostics and future captions.
         public string DotCaption = "";
         public string Countdown = "";
         public string CountdownCaption = "";
@@ -1788,36 +1796,25 @@ namespace WallpaperChanger
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Width = Theme.RailW;
-
-            pauseBtn = new FlatButton();
-            // Primary while rotating, secondary while paused: the one control
-            // on the card is also the one thing to look at when the state
-            // changes.
-            pauseBtn.Kind = BtnKind.Primary;
-            pauseBtn.Height = ButtonH;
-            pauseBtn.Click += delegate { EventHandler h = PauseClicked; if (h != null) h(this, EventArgs.Empty); };
-            Controls.Add(pauseBtn);
+            Height = 400;
         }
 
         public bool Rotating
         {
             get { return rotating; }
-            set { rotating = value; Invalidate(); }
+            set { if (rotating == value) return; rotating = value; Invalidate(); }
         }
 
         public string PauseText
         {
-            get { return pauseBtn.Text; }
-            set { pauseBtn.Text = value ?? ""; Invalidate(); }
+            get { return pauseText; }
+            set { pauseText = value ?? ""; Invalidate(); }
         }
 
-        // Primary while rotating, secondary while paused: the single control
-        // on the card doubles as the state indicator, so its weight follows
-        // the state.
         public BtnKind ButtonKind
         {
-            get { return pauseBtn.Kind; }
-            set { pauseBtn.Kind = value; pauseBtn.Invalidate(); Invalidate(); }
+            get { return buttonKind; }
+            set { buttonKind = value; }
         }
 
         public string[] Items
@@ -1861,48 +1858,71 @@ namespace WallpaperChanger
 
         public void LayoutChildren()
         {
-            // OnSizeChanged can fire while the constructor is still setting
-            // the initial Width, before the pause button exists.
-            if (pauseBtn == null) return;
-            int top = Gfx.S(this, 12);
+            int top = Gfx.S(this, 16);
             int itemH = Gfx.S(this, Theme.RailItemH);
-            int gap = Gfx.S(this, 2);
+            int gap = Gfx.S(this, 3);
+            int side = Gfx.S(this, 12);
             itemRects.Clear();
             for (int i = 0; i < items.Length; i++)
             {
-                itemRects.Add(new Rectangle(Gfx.S(this, 12), top + i * (itemH + gap),
-                    Math.Max(0, Width - Gfx.S(this, 24)), itemH));
+                itemRects.Add(new Rectangle(side, top + i * (itemH + gap),
+                    Math.Max(0, Width - side * 2), itemH));
             }
 
-            // The card is one button: 12px of padding, the button, 12px.
             int cardH = Gfx.S(this, CardH);
-            cardRect = new Rectangle(Gfx.S(this, 12), Math.Max(0, Height - Gfx.S(this, 12) - cardH),
-                Math.Max(0, Width - Gfx.S(this, 24)), cardH);
-
-            int bx = cardRect.X + Gfx.S(this, 12);
-            int bw = Math.Max(0, cardRect.Width - Gfx.S(this, 24));
-            pauseBtn.SetBounds(bx, cardRect.Y + Gfx.S(this, ButtonY), bw, Gfx.S(this, ButtonH));
+            cardRect = new Rectangle(side, Math.Max(0, Height - Gfx.S(this, 12) - cardH),
+                Math.Max(0, Width - side * 2), cardH);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
             int idx = Hit(e.Location);
-            if (idx != hotIndex) { hotIndex = idx; Invalidate(); }
+            bool card = cardRect.Contains(e.Location);
+            if (idx != hotIndex || card != hotCard)
+            {
+                hotIndex = idx;
+                hotCard = card;
+                Cursor = (idx >= 0 || card) ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             hotIndex = -1;
+            hotCard = false;
+            cardDown = false;
+            Cursor = Cursors.Default;
             Invalidate();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (cardRect.Contains(e.Location))
+            {
+                cardDown = true;
+                Invalidate();
+                return;
+            }
             int idx = Hit(e.Location);
             if (idx >= 0) SelectedIndex = idx;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (!cardDown) return;
+            cardDown = false;
+            Invalidate();
+            if (cardRect.Contains(e.Location))
+            {
+                EventHandler h = PauseClicked;
+                if (h != null) h(this, EventArgs.Empty);
+            }
         }
 
         private int Hit(Point p)
@@ -1928,47 +1948,63 @@ namespace WallpaperChanger
             {
                 Rectangle rc = itemRects[i];
                 bool sel = i == selected;
-                // .rail-item.on is a --selected plane and a 600 label, nothing
-                // else. The accent bar that used to be drawn down its left edge
-                // was an invention - the prototype has no such element.
-                if (sel)
-                {
-                    Gfx.FillRound(g, rc, rad, Theme.Selected);
-                }
-                else if (i == hotIndex)
-                {
-                    Gfx.FillRound(g, rc, rad, Theme.Hover);
-                }
+                bool hot = i == hotIndex;
+                if (sel) Gfx.FillRound(g, rc, rad, Theme.AccentSoft);
+                else if (hot) Gfx.FillRound(g, rc, rad, Theme.Hover);
 
-                // .rail-item:hover swaps the fill only - the label colour is
-                // deliberately left alone (handoff 2.2).
-                Color ink = sel ? Theme.Fore : Theme.ForeMuted;
+                Color ink = sel ? Theme.Fore : (hot ? Theme.Fore : Theme.ForeMuted);
+                Color iconInk = sel ? Theme.AccentText : ink;
                 int iconS = Gfx.S(this, 17);
                 if (i < icons.Length)
                 {
                     IconPainter.Draw(g, icons[i],
-                        new RectangleF(rc.X + Gfx.S(this, 10), rc.Y + (rc.Height - iconS) / 2f, iconS, iconS),
-                        ink, Math.Max(1f, Gfx.Scale(this) * 1.5f));
+                        new RectangleF(rc.X + Gfx.S(this, 12), rc.Y + (rc.Height - iconS) / 2f, iconS, iconS),
+                        iconInk, Math.Max(1f, Gfx.Scale(this) * 1.5f));
                 }
                 Gfx.Text(g, i < items.Length ? items[i] : "", sel ? fBold : f, ink,
-                    new Rectangle(rc.X + Gfx.S(this, 10) + iconS + Gfx.S(this, 10), rc.Y,
-                        Math.Max(0, rc.Width - iconS - Gfx.S(this, 30)), rc.Height),
+                    new Rectangle(rc.X + Gfx.S(this, 12) + iconS + Gfx.S(this, 10), rc.Y,
+                        Math.Max(0, rc.Width - iconS - Gfx.S(this, 34)), rc.Height),
                     Gfx.Ellipsis(Gfx.LeftMid));
             }
 
-            // .rail-sep: a 1px --border rule 10px under the last item, inset
-            // 10px on both sides. It was missing altogether.
-            int sepY = Gfx.S(this, 12) + items.Length * (Gfx.S(this, Theme.RailItemH) + Gfx.S(this, 2))
-                + Gfx.S(this, 10);
-            if (items.Length > 0 && sepY < cardRect.Y - Gfx.S(this, 8))
-            {
-                Gfx.Line(g, Gfx.S(this, 22), sepY, Width - Gfx.S(this, 22), sepY, Theme.Border, 1f);
-            }
+            // Rotation card at the foot of the rail: state, action hint and the
+            // glyph of the action a click performs.
+            float cRad = Gfx.S(this, Theme.RadRailCard);
+            RectangleF cr = new RectangleF(cardRect.X + 0.5f, cardRect.Y + 0.5f,
+                Math.Max(0, cardRect.Width - 1f), Math.Max(0, cardRect.Height - 1f));
+            // Live rotation reads green, paused reads red. The safelight accent
+            // stays on actions and selection; state is its own semantic pair.
+            Color stateColor = rotating ? Theme.Ok : Theme.Warn;
+            Gfx.FillRound(g, cr, cRad, (hotCard || cardDown) ? Theme.Hover : Theme.Surface);
+            Gfx.FillRound(g, cr, cRad, Color.FromArgb(22, stateColor));
+            Gfx.StrokeRound(g, cr, cRad, stateColor, 1f);
 
-            // status card: .rail-status sits on --surface at radius 10. It
-            // holds one control - the state button - and no text of its own.
-            Gfx.FillRound(g, cardRect, Gfx.S(this, Theme.RadRailCard), Theme.Surface);
-            Gfx.StrokeRound(g, cardRect, Gfx.S(this, Theme.RadRailCard), Theme.Border, 1f);
+            int px = cardRect.X + Gfx.S(this, 13);
+            int dot = Gfx.S(this, 8);
+            int line1Y = cardRect.Y + Gfx.S(this, 9);
+            using (SolidBrush b = new SolidBrush(stateColor))
+            {
+                g.FillEllipse(b, px, line1Y + (Gfx.S(this, 20) - dot) / 2f, dot, dot);
+            }
+            string state = DotCaption.Length > 0 ? DotCaption : pauseText;
+            int iconW = Gfx.S(this, 14);
+            int iconX = cardRect.Right - Gfx.S(this, 13) - iconW;
+            Font fs = Theme.UiFont(Theme.FsBodySm, Theme.WeightSemiBold, DeviceDpi);
+            Gfx.Text(g, state, fs, stateColor,
+                new Rectangle(px + dot + Gfx.S(this, 8), line1Y,
+                    Math.Max(0, iconX - Gfx.S(this, 8) - (px + dot + Gfx.S(this, 8))), Gfx.S(this, 20)),
+                Gfx.Ellipsis(Gfx.LeftMid));
+            IconPainter.Draw(g, rotating ? IconKind.Pause : IconKind.Play,
+                new RectangleF(iconX, line1Y + (Gfx.S(this, 20) - iconW) / 2f, iconW, iconW),
+                stateColor, Math.Max(1f, Gfx.Scale(this) * 1.5f));
+
+            if (CountdownCaption.Length > 0)
+            {
+                Gfx.Text(g, CountdownCaption, Theme.UiFont(this, Theme.FsCap), Theme.ForeMuted,
+                    new Rectangle(px, cardRect.Y + Gfx.S(this, 29),
+                        Math.Max(0, cardRect.Width - Gfx.S(this, 24)), Gfx.S(this, 18)),
+                    Gfx.Ellipsis(Gfx.LeftMid));
+            }
 
             // separator on the right edge
             Gfx.Line(g, Width - 0.5f, 0, Width - 0.5f, Height, Theme.Border, 1f);
@@ -1982,6 +2018,7 @@ namespace WallpaperChanger
         private readonly FlatButton saveBtn;
         private string mainText = "";
         private string subText = "";
+        private string autoSavedText = "";
         private string dirtyText = "";
         private string notice = "";
         private bool noticeError;
@@ -1997,8 +2034,12 @@ namespace WallpaperChanger
             Height = Theme.StatusBarH;
 
             saveBtn = new FlatButton();
-            saveBtn.Kind = BtnKind.Secondary;
-            saveBtn.Height = Theme.BtnH;
+            saveBtn.Kind = BtnKind.Primary;
+            saveBtn.Compact = true;
+            saveBtn.Height = Theme.BtnSmallH;
+            // Settings save themselves now; the button only surfaces when a
+            // write failed and the user needs a retry.
+            saveBtn.Visible = false;
             saveBtn.Click += delegate { EventHandler h = SaveClicked; if (h != null) h(this, EventArgs.Empty); };
             Controls.Add(saveBtn);
         }
@@ -2015,11 +2056,15 @@ namespace WallpaperChanger
             set { subText = value ?? ""; Invalidate(); }
         }
 
-        // A transient message ("no pictures in any folder", "hotkey taken").
-        // It used to be written into MainText, which meant one failed rotation
-        // replaced the current-wallpaper line for the rest of the session -
-        // the status bar's whole job. It now has its own slot next to the save
-        // button and is cleared by the host after a few seconds.
+        // Shown at the right when everything is written to disk. It replaces
+        // the old always-visible Save button and tells the user that changing
+        // a control is itself the commit.
+        public string AutoSavedText
+        {
+            get { return autoSavedText; }
+            set { autoSavedText = value ?? ""; LayoutChildren(); Invalidate(); }
+        }
+
         public string Notice
         {
             get { return notice; }
@@ -2057,10 +2102,8 @@ namespace WallpaperChanger
             {
                 if (dirty == value) return;
                 dirty = value;
-                // Primary-button mutex: while there is nothing to save the
-                // button steps back and the page's own primary action stays
-                // the visual anchor.
-                saveBtn.Kind = dirty ? BtnKind.Primary : BtnKind.Secondary;
+                saveBtn.Visible = dirty;
+                saveBtn.Kind = BtnKind.Primary;
                 LayoutChildren();
                 Invalidate();
             }
@@ -2082,20 +2125,19 @@ namespace WallpaperChanger
         public void LayoutChildren()
         {
             if (saveBtn == null) return;
-            int padRight = Gfx.S(this, 20);
+            int padRight = Gfx.S(this, 18);
             int bw = TextRenderer.MeasureText(saveBtn.Text,
-                Theme.UiFont(this, Theme.FsBodySm)).Width + Gfx.S(this, 28);
-            bw = Math.Max(bw, Gfx.S(this, 92));
-            saveBtn.SetBounds(Width - padRight - bw, (Height - Gfx.S(this, Theme.BtnH)) / 2,
-                bw, Gfx.S(this, Theme.BtnH));
+                Theme.UiFont(this, Theme.FsSub)).Width + Gfx.S(this, 30);
+            bw = Math.Max(bw, Gfx.S(this, 96));
+            int bh = Gfx.S(this, Theme.BtnSmallH);
+            saveBtn.SetBounds(Width - padRight - bw, (Height - bh) / 2, bw, bh);
         }
 
-        // Width the dirty chip wants, in device px (0 when clean).
         private int ChipWidth()
         {
             if (!dirty || dirtyText.Length == 0) return 0;
             Font f = Theme.UiFont(this, Theme.FsCap);
-            return TextRenderer.MeasureText(dirtyText, f).Width + Gfx.S(this, 20);
+            return TextRenderer.MeasureText(dirtyText, f).Width + Gfx.S(this, 22);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -2105,80 +2147,97 @@ namespace WallpaperChanger
             g.Clear(Theme.FormBack);
             Gfx.Line(g, 0, 0.5f, Width, 0.5f, Theme.Border, 1f);
 
-            int padLeft = Gfx.S(this, 20);
+            int padLeft = Gfx.S(this, 18);
+            int padRight = Gfx.S(this, 18);
             int cy = Height / 2;
+            Font fm = Theme.UiFont(Theme.FsSub, Theme.WeightSemiBold, DeviceDpi);
+            Font fs = Theme.UiFont(this, Theme.FsCap);
+            Font fn = Theme.UiFont(this, Theme.FsCap);
+            Font fc = Theme.UiFont(this, Theme.FsCap);
+
+            // ---- right-hand rail: save button (only when dirty) + autosave
+            int rightStop = Width - padRight;
+            int chipW = ChipWidth();
+            if (dirty)
+            {
+                rightStop = Math.Min(rightStop, saveBtn.Left - Gfx.S(this, 12));
+                if (chipW > 0) rightStop -= chipW + Gfx.S(this, 12);
+            }
+            else if (autoSavedText.Length > 0)
+            {
+                int aw = TextRenderer.MeasureText(autoSavedText, fs).Width;
+                Gfx.Text(g, autoSavedText, fs, Theme.ForeMuted,
+                    new Rectangle(Width - padRight - aw - 2, 0, aw + 2, Height),
+                    Gfx.RightMid);
+                rightStop = Width - padRight - aw - Gfx.S(this, 14);
+            }
+
+            // ---- transient notice, right-aligned before whatever is on the right
+            int noticeX = int.MaxValue;
+            int need = notice.Length > 0 ? TextRenderer.MeasureText(notice, fn).Width + Gfx.S(this, 18) : 0;
+            if (notice.Length > 0)
+            {
+                int avail = rightStop - padLeft - Gfx.S(this, 120);
+                int show = Math.Min(need, Math.Max(0, avail));
+                if (show >= Gfx.S(this, 48))
+                {
+                    noticeX = rightStop - show;
+                    int nd = Gfx.S(this, 6);
+                    Color ink = noticeError ? Theme.Warn : Theme.Ok;
+                    using (SolidBrush b = new SolidBrush(ink))
+                    {
+                        g.FillEllipse(b, noticeX, cy - nd / 2f, nd, nd);
+                    }
+                    Gfx.Text(g, notice, fn, ink,
+                        new Rectangle(noticeX + nd + Gfx.S(this, 7), 0,
+                            Math.Max(0, show - nd - Gfx.S(this, 7)), Height),
+                        Gfx.Ellipsis(Gfx.LeftMid));
+                    rightStop = noticeX - Gfx.S(this, 12);
+                }
+            }
+
+            // ---- left-hand status: dot + main line + pool caption
             int dot = Gfx.S(this, 8);
             using (SolidBrush b = new SolidBrush(healthy ? Theme.Ok : Theme.Warn))
             {
                 g.FillEllipse(b, padLeft, cy - dot / 2f, dot, dot);
             }
             int x = padLeft + dot + Gfx.S(this, 9);
-
-            Font fm = Theme.UiFont(this, Theme.FsSub);
+            int leftMax = Math.Max(x, rightStop);
             Size ms = TextRenderer.MeasureText(mainText, fm);
-            Gfx.Text(g, mainText, fm, Theme.Fore,
-                new Rectangle(x, 0, Math.Max(0, Width - x), Height),
-                Gfx.Ellipsis(Gfx.LeftMid));
-            x += ms.Width + Gfx.S(this, 14);
-
-            if (subText.Length > 0)
+            int mainW = Math.Min(ms.Width, Math.Max(0, leftMax - x));
+            if (mainW > 0)
             {
-                // .sb-sub is a plain muted mono run - no pill behind it.
-                Font fs = Theme.MonoFont(this, Theme.FsMonoSm);
-                Size ss = TextRenderer.MeasureText(subText, fs);
-                int sw = Math.Min(ss.Width + Gfx.S(this, 4), Math.Max(0, Width - x - Gfx.S(this, 20)));
-                if (sw > Gfx.S(this, 30))
-                {
-                    Gfx.Text(g, subText, fs, Theme.ForeMuted,
-                        new Rectangle(x, 0, sw, Height), Gfx.Ellipsis(Gfx.LeftMid));
-                }
+                Gfx.Text(g, mainText, fm, Theme.Fore,
+                    new Rectangle(x, 0, mainW + 2, Height), Gfx.Ellipsis(Gfx.LeftMid));
+            }
+            x += mainW + Gfx.S(this, 12);
+            if (subText.Length > 0 && x < leftMax - Gfx.S(this, 30))
+            {
+                // a quiet middle dot separates the timed status from the pool
+                Size ds = TextRenderer.MeasureText("\u00B7", fs);
+                Gfx.Text(g, "\u00B7", fs, Theme.ForeMuted,
+                    new Rectangle(x, 0, ds.Width + 2, Height), Gfx.LeftMid);
+                x += ds.Width + Gfx.S(this, 8);
+                int sw = Math.Max(0, leftMax - x);
+                Gfx.Text(g, subText, fs, Theme.ForeMuted,
+                    new Rectangle(x, 0, sw, Height), Gfx.Ellipsis(Gfx.LeftMid));
             }
 
-            int chipW = ChipWidth();
-            if (chipW > 0)
+            // ---- dirty chip sits immediately left of the Save button
+            if (dirty && chipW > 0)
             {
-                // .dirty-chip is an accent dot plus muted text, not a chip
-                // with its own fill and border.
-                Font fc = Theme.UiFont(this, Theme.FsCap);
-                int cx = saveBtn.Left - Gfx.S(this, 14) - chipW;
-                if (cx > x)
+                int cx = saveBtn.Left - Gfx.S(this, 12) - chipW + Gfx.S(this, 4);
+                int cd = Gfx.S(this, 6);
+                int cyy = cy - Gfx.S(this, 12);
+                using (SolidBrush b = new SolidBrush(Theme.AccentText))
                 {
-                    int cd = Gfx.S(this, 6);
-                    int cyy = cy - Gfx.S(this, 12);
-                    using (SolidBrush b = new SolidBrush(Theme.AccentText))
-                    {
-                        g.FillEllipse(b, cx, cyy + (Gfx.S(this, 24) - cd) / 2f, cd, cd);
-                    }
-                    Gfx.Text(g, dirtyText, fc, Theme.ForeMuted,
-                        new Rectangle(cx + cd + Gfx.S(this, 7), cyy,
-                            Math.Max(0, chipW - cd - Gfx.S(this, 7)), Gfx.S(this, 24)),
-                        Gfx.Ellipsis(Gfx.LeftMid));
+                    g.FillEllipse(b, cx, cyy + (Gfx.S(this, 24) - cd) / 2f, cd, cd);
                 }
-            }
-
-            // The transient notice sits between the status text and the dirty
-            // chip, right-aligned so it never shifts the line that carries the
-            // current wallpaper.
-            if (notice.Length > 0)
-            {
-                Font fn = Theme.UiFont(this, Theme.FsCap);
-                int need = TextRenderer.MeasureText(notice, fn).Width + Gfx.S(this, 18);
-                int stop = saveBtn.Left - Gfx.S(this, 14);
-                if (chipW > 0) stop -= chipW + Gfx.S(this, 14);
-                int nx = stop - need;
-                if (nx > x)
-                {
-                    int nd = Gfx.S(this, 6);
-                    Color ink = noticeError ? Theme.Warn : Theme.Ok;
-                    using (SolidBrush b = new SolidBrush(ink))
-                    {
-                        g.FillEllipse(b, nx, cy - nd / 2f, nd, nd);
-                    }
-                    Gfx.Text(g, notice, fn, ink,
-                        new Rectangle(nx + nd + Gfx.S(this, 7), 0,
-                            Math.Max(0, need - nd - Gfx.S(this, 7)), Height),
-                        Gfx.Ellipsis(Gfx.LeftMid));
-                }
+                Gfx.Text(g, dirtyText, fc, Theme.ForeMuted,
+                    new Rectangle(cx + cd + Gfx.S(this, 7), cyy,
+                        Math.Max(0, chipW - cd - Gfx.S(this, 7)), Gfx.S(this, 24)),
+                    Gfx.Ellipsis(Gfx.LeftMid));
             }
         }
     }
@@ -2700,16 +2759,21 @@ namespace WallpaperChanger
             g.Clear(Parent != null ? Parent.BackColor : Theme.FormBack);
 
             int y = Gfx.S(this, 2);
+            int actionReserve = action != null ? Gfx.S(this, actionW) + Gfx.S(this, 18) : 0;
+            int textW = Math.Max(0, Width - actionReserve);
             Font ft = Theme.UiFont(Theme.FsPageTitle, Theme.WeightSemiBold, DeviceDpi);
             Size ts = TextRenderer.MeasureText(title, ft);
             Gfx.Text(g, title, ft, Theme.Fore,
-                new Rectangle(0, y, Math.Max(0, Width), ts.Height + Gfx.S(this, 6)), Gfx.LeftTop);
+                new Rectangle(0, y, textW, ts.Height + Gfx.S(this, 6)), Gfx.LeftTop);
             y += ts.Height + Gfx.S(this, 6);
 
             if (note.Length > 0)
             {
+                // The page action (Add folder) sits on the title line; the
+                // note has to stop before it instead of running underneath
+                // (the Japanese Sources note did).
                 Gfx.Text(g, note, Theme.UiFont(this, Theme.FsSub), Theme.ForeMuted,
-                    new Rectangle(0, y, Math.Max(0, Width), Gfx.S(this, 20)), Gfx.LeftTop);
+                    new Rectangle(0, y, textW, Gfx.S(this, 20)), Gfx.Ellipsis(Gfx.LeftMid));
             }
         }
     }
@@ -2967,10 +3031,8 @@ namespace WallpaperChanger
         // strip kept 8px gaps and 6px padding at 150% while everything around it
         // grew, which left the tiles crowded together and the row hugging the
         // card's left edge.
-        private const int GapPxDesign = 8;
-        private const int PadPxDesign = 6;
+        private const int PadPxDesign = 0;
 
-        private int GapPx { get { return Gfx.S(this, GapPxDesign); } }
         private int PadPx { get { return Gfx.S(this, PadPxDesign); } }
 
         private Image[] thumbs = new Image[0];
@@ -3039,16 +3101,28 @@ namespace WallpaperChanger
             Invalidate();
         }
 
-        // Height one row of tiles needs at this width, plus the strip's padding
-        // and the caption line under it.
+        // Height one row of tiles needs, plus the strip's padding and caption,
+        // in DESIGN pixels. The caller scales it through Gfx.S like every other
+        // card height. It is computed from the 684px card body rather than from
+        // the live Width because ApplyPlacements asks for it before the control
+        // has been given its new bounds - and because using device pixels here
+        // made the host multiply by the DPI a second time (a 25% too-tall card
+        // at 120%, double at 200%).
         public int PreferredHeight
         {
-            get { return TileH() + PadPx * 2 + CaptionH(); }
-        }
-
-        private int CaptionH()
-        {
-            return caption.Length == 0 ? 0 : Gfx.S(this, 22);
+            get
+            {
+                if (Count == 0) return 34;
+                // Five 128px tiles and their gaps fill the 684px body exactly,
+                // and the tile size is fixed so the filmstrip keeps the same
+                // height whether it holds one print or five - a one-entry
+                // history used to make its single tile grow to 168px and push
+                // the card 22px taller than the overview window.
+                int w = 128;
+                int h = (int)Math.Round(w * 9.0 / 16.0);
+                int cap = caption.Length == 0 ? 0 : 22;
+                return h + cap;
+            }
         }
 
         private int TileH()
@@ -3073,16 +3147,14 @@ namespace WallpaperChanger
 
         private int Count { get { return Math.Min(MaxTiles, thumbs.Length); } }
 
-        // A tile never grows past this. Without a cap a one-entry history made
-        // its single tile as wide as the card, which is a 380px-tall picture in
-        // a 668px window.
-        private const int MaxTileW = 168;
+        // Fixed 128px-wide prints (16:9 → 72 high): five of them plus the 8px
+        // gaps and 6px side padding fill the 684px body exactly, and the strip
+        // never changes height as history fills up.
+        private const int TileWDesign = 128;
 
         private int TileW()
         {
-            int n = Math.Max(1, Count);
-            int inner = Math.Max(0, Width - PadPx * 2 - GapPx * (n - 1));
-            return Math.Max(Gfx.S(this, 24), Math.Min(Gfx.S(this, MaxTileW), inner / n));
+            return Gfx.S(this, TileWDesign);
         }
 
         private void Relayout()
@@ -3092,9 +3164,13 @@ namespace WallpaperChanger
             if (n == 0) return;
             int w = TileW();
             int h = TileH();
+            // The gaps absorb DPI rounding so five tiles always stay inside
+            // the body instead of spilling one or two pixels into the padding
+            // at 125% / 150%.
+            int gap = n > 1 ? Math.Max(Gfx.S(this, 4), (Width - PadPx * 2 - n * w) / (n - 1)) : 0;
             for (int i = 0; i < n; i++)
             {
-                tiles.Add(new Rectangle(PadPx + i * (w + GapPx), PadPx, w, h));
+                tiles.Add(new Rectangle(PadPx + i * (w + gap), PadPx, w, h));
             }
         }
 
@@ -3204,25 +3280,25 @@ namespace WallpaperChanger
                     Gfx.FillRound(g, rr, rad, Theme.TilePlaceholder);
                 }
 
-                // The current wallpaper keeps a plane and an accent ring, which
-                // is what the old list's "selected" row did.
+                // The print currently on the wall carries a safelight ring and
+                // a light wash; hovering another tile lifts it quietly.
                 if (cur)
                 {
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(46, Theme.AccentText)))
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(34, Theme.Accent)))
                     {
                         using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
                     }
                 }
                 else if (i == hotIndex)
                 {
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(30, Theme.Fore)))
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(26, Theme.Fore)))
                     {
                         using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
                     }
                 }
 
                 Gfx.StrokeRound(g, rr, rad,
-                    cur ? Theme.AccentText : Theme.Border, cur ? 2f : 1f);
+                    cur ? Theme.Accent : Theme.Border, cur ? 2f : 1f);
             }
         }
     }
@@ -3237,6 +3313,7 @@ namespace WallpaperChanger
     {
         private Image image;
         private string pill = "";
+        private string caption = "";
         private string emptyText = "";
 
         public PreviewBox()
@@ -3272,6 +3349,13 @@ namespace WallpaperChanger
             set { pill = value ?? ""; Invalidate(); }
         }
 
+        // File name printed over the bottom scrim, like a caption on a print.
+        public string Caption
+        {
+            get { return caption; }
+            set { caption = value ?? ""; Invalidate(); }
+        }
+
         public string EmptyText
         {
             get { return emptyText; }
@@ -3290,11 +3374,12 @@ namespace WallpaperChanger
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
 
-            float rad = Gfx.S(this, 9);
+            float rad = Gfx.S(this, 10);
             RectangleF rr = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            bool hasImage = image != null && Width > 2 && Height > 2;
             Gfx.FillRound(g, rr, rad, Theme.Subtle);
 
-            if (image != null && Width > 2 && Height > 2)
+            if (hasImage)
             {
                 // Cover, not fit: the frame keeps its 16:9 shape and the
                 // image is trimmed on the loose axis.
@@ -3324,6 +3409,38 @@ namespace WallpaperChanger
                     g.DrawImage(image, new Rectangle(0, 0, Width, Height), src, GraphicsUnit.Pixel);
                 }
                 g.Restore(st);
+
+                // Bottom scrim so the file name stays readable over any
+                // picture. Painted as stepped bands: the shim has no gradient
+                // brush, and 14 bands at this size read as a smooth fade.
+                if (caption.Length > 0)
+                {
+                    int gh = (int)Math.Min(Height * 0.52f, Gfx.S(this, 66));
+                    GraphicsState st2 = g.Save();
+                    using (GraphicsPath clip = Gfx.Round(rr, rad))
+                    {
+                        g.SetClip(clip);
+                        // One 1px row per alpha step: overlapping translucent
+                        // bands compounded at the seams and showed as stripes.
+                        for (int row = 0; row < gh; row++)
+                        {
+                            float t = (row + 1) / (float)gh;
+                            int a = (int)(Theme.ThumbGradient.A * t * t);
+                            using (SolidBrush b = new SolidBrush(Color.FromArgb(a, Theme.ThumbGradient)))
+                            {
+                                g.FillRectangle(b, 0, Height - gh + row, Width, 1);
+                            }
+                        }
+                    }
+                    g.Restore(st2);
+                    Font fcap = Theme.UiFont(Theme.FsBodySm, Theme.WeightSemiBold, DeviceDpi);
+                    int pad = Gfx.S(this, 12);
+                    int capH = Gfx.S(this, 20);
+                    Gfx.Text(g, caption, fcap, Color.White,
+                        new Rectangle(pad, Height - Gfx.S(this, 10) - capH,
+                            Math.Max(0, Width - pad * 2), capH),
+                        Gfx.Ellipsis(Gfx.LeftMid));
+                }
             }
             else if (emptyText.Length > 0)
             {
@@ -3333,16 +3450,17 @@ namespace WallpaperChanger
 
             Gfx.StrokeRound(g, rr, rad, Theme.Border, 1f);
 
-            if (pill.Length > 0 && Width > Gfx.S(this, 40))
+            if (hasImage && pill.Length > 0 && Width > Gfx.S(this, 40))
             {
                 Font fp = Theme.UiFont(Theme.FsCap, Theme.WeightSemiBold, DeviceDpi);
                 int dot = Gfx.S(this, 6);
                 int padX = Gfx.S(this, 9);
                 int w = TextRenderer.MeasureText(pill, fp).Width + dot + padX * 2 + Gfx.S(this, 6);
-                int h = Gfx.S(this, 21);
+                int h = Gfx.S(this, 22);
                 RectangleF pr = new RectangleF(Gfx.S(this, 10), Gfx.S(this, 10), w, h);
                 Gfx.FillRound(g, pr, h / 2f, Theme.NowPill);
-                using (SolidBrush b = new SolidBrush(Color.White))
+                Color dotInk = Theme.IsDark ? Theme.Accent : Color.FromArgb(0xFF, 0xB3, 0x7E);
+                using (SolidBrush b = new SolidBrush(dotInk))
                 {
                     g.FillEllipse(b, pr.X + padX, pr.Y + (h - dot) / 2f, dot, dot);
                 }
@@ -3631,7 +3749,9 @@ namespace WallpaperChanger
                 case LabelStyle.MonoSm:
                     return Theme.MonoFont(this, Theme.FsMonoSm);
                 case LabelStyle.StatNum:
-                    return Theme.MonoFont(this, Theme.FsStatNum);
+                    // Numerals in the UI face, not monospace: they are facts
+                    // about the collection, not code.
+                    return Theme.UiFont(Theme.FsStatNum, Theme.WeightSemiBold, DeviceDpi);
                 default:
                     return Theme.UiFont(this, Theme.FsBodySm);
             }

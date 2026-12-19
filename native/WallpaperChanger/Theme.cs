@@ -40,61 +40,51 @@ namespace WallpaperChanger
 
         // ---- geometry (logical px at 96 DPI, scale by DpiScale) ----------
 
-        // 980x668 is what the prototype declares (.win), and every child in it
-        // is placed on fixed coordinates measured against that window, so the
-        // window has to be that size or the whole layout slides.
-        //
-        // This used to be 1016, derived from "the design body needs 684". That
-        // number was measured while the form still carried Padding = 6, which
-        // quietly ate 12px of the client; the "missing" width was the padding,
-        // not the design. measure.py reads the real prototype in a browser:
-        //   window 980 = rail 212 + card 718 + 2x24 page margin
-        //   card 718   = 2x18 padding + 2x1 border + 680 content
-        // so 680 is the width the body actually has to fit inside.
-        public const int WindowW = 980;
+        // Window: 948 = rail 184 + content 764, and the content is
+        // 22px page margins around a 720px card whose 18px padding leaves
+        // the 684px body every page is laid out against. Smaller rail, same
+        // body geometry, so every card placement still lands exactly.
+        public const int WindowW = 948;
         public const int WindowH = 668;
-        // The prototype's own minimum. The layout is fixed-coordinate, so this
-        // is the narrowest window the probe could prove nothing collapses in -
-        // narrower than this and the third fact column and the "adjust" button
-        // get squeezed to nothing.
-        // The prototype does not narrow below its own width; fixed-coordinate
-        // content (the overview's right-hand column starts at body x=370) is
-        // laid out against a 680px body and would be clipped narrower than that.
-        public const int WindowMinW = 980;
+        // Narrower than the design width the fixed-coordinate body is built
+        // for, so the window cannot be shrunk any further.
+        public const int WindowMinW = 948;
         public const int WindowMinH = 620;
 
         public const int TitleBarH = 46;
-        public const int RailW = 212;
-        public const int StatusBarH = 50;
+        public const int RailW = 184;
+        public const int StatusBarH = 46;
 
         public const int PadTop = 22;
-        public const int PadX = 24;
-        public const int PadBottom = 26;
-        public const int GapCard = 16;
+        public const int PadX = 22;
+        public const int PadBottom = 16;
+        public const int GapCard = 12;
         public const int CardPad = 18;
+        // The overview's rotation strip is a deliberately lighter rail: one
+        // caption + one field per column, 13px top/bottom and 16px sides.
         public const int GapCtl = 10;
 
         public const int RadWindow = 12;
-        public const int RadCard = 11;
-        public const int RadRailCard = 10;
-        public const int RadBtn = 8;
-        public const int RadBtnSm = 7;
-        public const int RadInput = 8;
-        public const int RadSeg = 9;
-        public const int RadSegItem = 6;
-        public const int RadRailItem = 8;
-        public const int RadMenu = 7;
-        public const int RadTile = 9;
+        public const int RadCard = 14;
+        public const int RadRailCard = 12;
+        public const int RadBtn = 10;
+        public const int RadBtnSm = 8;
+        public const int RadInput = 10;
+        public const int RadSeg = 10;
+        public const int RadSegItem = 7;
+        public const int RadRailItem = 9;
+        public const int RadMenu = 8;
+        public const int RadTile = 10;
         public const int RadBadge = 6;
-        public const int RadKbd = 5;
+        public const int RadKbd = 6;
 
-        public const int BtnH = 36;
+        public const int BtnH = 38;
         public const int BtnSmallH = 30;
-        public const int InputH = 36;
+        public const int InputH = 38;
         public const int SwitchW = 40;
         public const int SwitchH = 22;
         public const int SwitchKnob = 16;
-        public const int RailItemH = 44;
+        public const int RailItemH = 42;
         public const int SegItemH = 28;
         public const int KbdH = 34;
 
@@ -112,7 +102,7 @@ namespace WallpaperChanger
         // ---- font sizes (points at 96 DPI) -------------------------------
 
         public const float FsPreviewName = 20f;
-        public const float FsPageTitle = 19f;
+        public const float FsPageTitle = 20f;
         public const float FsRailCount = 19f;
         public const float FsCardTitle = 13.5f;
         public const float FsBody = 13.5f;
@@ -127,7 +117,7 @@ namespace WallpaperChanger
         public const float FsMono = 11f;
         public const float FsMonoSm = 11.5f;
         public const float FsTileName = 10.5f;
-        public const float FsStatNum = 16f;
+        public const float FsStatNum = 18f;
         public const float FsHelpH3 = 16f;
 
         // ---- palette -----------------------------------------------------
@@ -218,99 +208,99 @@ namespace WallpaperChanger
         public static void Set(AppTheme t)
         {
             Current = t;
+            // Visual world: "The Print Room" - a gallery wall / darkroom.
+            // The wallpaper is the print; the window is its mat. The palette
+            // is neutral plaster and ink so nothing competes with the picture,
+            // and one warm "safelight" orange does every job that needs colour:
+            // primary action, live state, current-print ring, switches, focus.
             if (t == AppTheme.Dark)
             {
-                FormBack = Rgb(0x0D, 0x10, 0x13);
-                Surface = Rgb(0x15, 0x19, 0x1D);
-                Fore = Rgb(0xE6, 0xE8, 0xEA);
-                ForeMuted = Rgb(0x8D, 0x93, 0x99);
-                MutedStrong = Rgb(0xAC, 0xB1, 0xB6);
-                Warn = Rgb(0xF9, 0x77, 0x70);
-                Ok = Rgb(0x47, 0xB8, 0x77);
-                AccentText = Rgb(0x46, 0x93, 0xF1);
-                // Dark solid is mixed 86% (not the prototype's 88%): at 88%
-                // white label text lands on 4.30:1, just under the 4.5:1 AA
-                // line. 86% gives 4.55:1 and is visually identical.
-                Solid = Rgb(0x38, 0x77, 0xC5);
-                SolidHover = Rgb(0x30, 0x68, 0xAD);
-                SolidActive = Rgb(0x28, 0x59, 0x95);
+                FormBack = Rgb(0x0F, 0x11, 0x13);       // darkroom wall
+                Surface = Rgb(0x17, 0x1A, 0x1D);        // mount board
+                Fore = Rgb(0xEC, 0xED, 0xEE);
+                ForeMuted = Rgb(0x8F, 0x96, 0x9D);
+                MutedStrong = Rgb(0xB6, 0xBC, 0xC2);
+                Warn = Rgb(0xF2, 0x7A, 0x72);
+                Ok = Rgb(0x5B, 0xBF, 0x8A);
+                AccentText = Rgb(0xF2, 0xA6, 0x5A);
+                // Safelight amber as a solid fill carries dark ink text
+                // (9.1:1); white on amber would fall below 3:1.
+                Solid = Rgb(0xF2, 0xA6, 0x5A);
+                SolidHover = Rgb(0xFF, 0xB8, 0x6C);
+                SolidActive = Rgb(0xD9, 0x8C, 0x42);
                 Accent = Solid;
-                AccentFore = Color.White;
-                // Subtle is mixed from the *surface* in the dark theme
-                // (surface 88% + fg 12%). Mixing it from bg, the way the
-                // light theme does, leaves it only 2/255 away from Surface -
-                // i.e. invisible on the very fills it is meant to tint.
-                Subtle = Rgb(0x29, 0x2D, 0x31);
-                Hover = Rgb(0x22, 0x25, 0x28);
-                Selected = Rgb(0x31, 0x34, 0x37);
-                SegOn = Rgb(0x40, 0x44, 0x48);
-                SwitchHover = Rgb(0x5D, 0x61, 0x65);
-                WarnSoft = Rgb(0x30, 0x24, 0x27);
-                AccentSoft = Rgb(0x1B, 0x27, 0x36);
-                AccentRing = Rgb(0x28, 0x4A, 0x71);
-                DisabledText = Rgb(0x6B, 0x71, 0x76);
-                DisabledBorder = Rgb(0x23, 0x28, 0x2D);
-                CloseHover = Rgb(0xC2, 0x17, 0x25);
-                FocusRing = Rgb(0x28, 0x4A, 0x71);
+                AccentFore = Rgb(0x1E, 0x14, 0x08);
+                Subtle = Rgb(0x1E, 0x22, 0x26);
+                Hover = Rgb(0x23, 0x28, 0x2D);
+                Selected = Rgb(0x29, 0x2E, 0x34);
+                SegOn = Rgb(0x2E, 0x34, 0x3A);
+                SwitchHover = Rgb(0x62, 0x6A, 0x72);
+                WarnSoft = Rgb(0x35, 0x20, 0x1F);
+                AccentSoft = Rgb(0x33, 0x25, 0x1A);
+                AccentRing = Rgb(0x7A, 0x53, 0x27);
+                DisabledText = Rgb(0x6D, 0x74, 0x7B);
+                DisabledBorder = Rgb(0x22, 0x26, 0x2A);
+                CloseHover = Rgb(0xC4, 0x2B, 0x1C);
+                FocusRing = Rgb(0xF2, 0xA6, 0x5A);
 
-                InputBack = Surface;
+                InputBack = Rgb(0x1E, 0x22, 0x26);
                 InputFore = Fore;
                 GridBack = Surface;
-                GridLine = Rgb(0x2A, 0x2E, 0x33);
-                Border = Rgb(0x2A, 0x2E, 0x33);
+                GridLine = Rgb(0x2B, 0x30, 0x36);
+                Border = Rgb(0x2B, 0x30, 0x36);
                 ButtonBack = Surface;
                 ButtonFore = Fore;
                 ButtonHover = Hover;
                 MenuBack = Surface;
                 MenuFore = Fore;
-                MenuHover = Subtle;
+                MenuHover = Hover;
                 MenuSeparator = Border;
-                TilePlaceholder = Rgb(0x1B, 0x1F, 0x24);
+                TilePlaceholder = Rgb(0x1D, 0x21, 0x25);
                 TileLabelBack = Surface;
                 TileLabelFore = Fore;
                 TileBorder = Border;
-                TileCheckBack = Color.FromArgb(107, 0x02, 0x06, 0x0D);
+                TileCheckBack = Color.FromArgb(112, 0x0B, 0x0D, 0x10);
                 TileCheckBorder = Color.FromArgb(232, 255, 255, 255);
-                TileCheckTick = Color.White;
+                TileCheckTick = AccentFore;
 
-                ThumbGradient = Color.FromArgb(209, 0x01, 0x03, 0x09);
-                CheckScrim = Color.FromArgb(107, 0x02, 0x06, 0x0D);
-                NowPill = Color.FromArgb(158, 0x02, 0x06, 0x0D);
-                Glass = Color.FromArgb(158, 0x08, 0x0E, 0x16);
+                ThumbGradient = Color.FromArgb(214, 0x08, 0x0A, 0x0C);
+                CheckScrim = Color.FromArgb(112, 0x0B, 0x0D, 0x10);
+                NowPill = Color.FromArgb(170, 0x0B, 0x0D, 0x10);
+                Glass = Color.FromArgb(168, 0x10, 0x12, 0x14);
             }
             else
             {
-                FormBack = Rgb(0xFA, 0xFC, 0xFD);
-                Surface = Color.White;
-                Fore = Rgb(0x0E, 0x12, 0x17);
-                ForeMuted = Rgb(0x6A, 0x6F, 0x76);
-                MutedStrong = Rgb(0x46, 0x4B, 0x51);
-                Warn = Rgb(0xBE, 0x22, 0x2A);
-                Ok = Rgb(0x00, 0x8B, 0x4E);
-                AccentText = Rgb(0x17, 0x79, 0xE1);
-                Solid = Rgb(0x11, 0x65, 0xBE);
-                SolidHover = Rgb(0x0D, 0x55, 0xA1);
-                SolidActive = Rgb(0x09, 0x48, 0x8B);
+                FormBack = Rgb(0xF0, 0xF1, 0xEE);       // plaster wall
+                Surface = Rgb(0xFB, 0xFB, 0xF9);        // warm white mount
+                Fore = Rgb(0x17, 0x19, 0x1B);
+                ForeMuted = Rgb(0x5F, 0x64, 0x69);
+                MutedStrong = Rgb(0x45, 0x4A, 0x50);
+                Warn = Rgb(0xB4, 0x23, 0x18);
+                Ok = Rgb(0x1E, 0x7A, 0x4B);
+                AccentText = Rgb(0xB5, 0x3D, 0x12);
+                Solid = Rgb(0xB5, 0x3D, 0x12);
+                SolidHover = Rgb(0x9C, 0x34, 0x10);
+                SolidActive = Rgb(0x83, 0x2B, 0x0D);
                 Accent = Solid;
                 AccentFore = Color.White;
-                Subtle = Rgb(0xEA, 0xEC, 0xED);
-                Hover = Rgb(0xE5, 0xE6, 0xE8);
-                Selected = Rgb(0xC4, 0xC7, 0xC9);
+                Subtle = Rgb(0xE8, 0xE8, 0xE3);
+                Hover = Rgb(0xE1, 0xE2, 0xDD);
+                Selected = Rgb(0xD3, 0xD5, 0xCF);
                 SegOn = Color.White;
-                SwitchHover = Rgb(0x9B, 0x9E, 0xA2);
-                WarnSoft = Rgb(0xF7, 0xE4, 0xE5);
-                AccentSoft = Rgb(0xE3, 0xEE, 0xFB);
-                AccentRing = Rgb(0xA2, 0xC9, 0xF3);
-                DisabledText = Rgb(0x93, 0x97, 0x9C);
-                DisabledBorder = Rgb(0xEA, 0xEC, 0xEE);
-                CloseHover = Rgb(0xC2, 0x17, 0x25);
-                FocusRing = Rgb(0xA2, 0xC9, 0xF3);
+                SwitchHover = Rgb(0x99, 0x9C, 0x98);
+                WarnSoft = Rgb(0xFB, 0xE7, 0xE5);
+                AccentSoft = Rgb(0xFB, 0xE9, 0xDF);
+                AccentRing = Rgb(0xF0, 0xB4, 0x95);
+                DisabledText = Rgb(0x98, 0x9B, 0x9C);
+                DisabledBorder = Rgb(0xE6, 0xE6, 0xE2);
+                CloseHover = Rgb(0xC4, 0x2B, 0x1C);
+                FocusRing = Rgb(0xB5, 0x3D, 0x12);
 
-                InputBack = Surface;
+                InputBack = Rgb(0xF4, 0xF4, 0xF1);
                 InputFore = Fore;
                 GridBack = Surface;
-                GridLine = Rgb(0xE2, 0xE5, 0xE8);
-                Border = Rgb(0xE2, 0xE5, 0xE8);
+                GridLine = Rgb(0xDD, 0xDD, 0xD7);
+                Border = Rgb(0xDD, 0xDD, 0xD7);
                 ButtonBack = Surface;
                 ButtonFore = Fore;
                 ButtonHover = Hover;
@@ -318,18 +308,18 @@ namespace WallpaperChanger
                 MenuFore = Fore;
                 MenuHover = Subtle;
                 MenuSeparator = Border;
-                TilePlaceholder = Rgb(0xF1, 0xF3, 0xF5);
+                TilePlaceholder = Rgb(0xEB, 0xEB, 0xE6);
                 TileLabelBack = Surface;
                 TileLabelFore = Fore;
                 TileBorder = Border;
-                TileCheckBack = Color.FromArgb(107, 0x02, 0x06, 0x0D);
+                TileCheckBack = Color.FromArgb(107, 0x0B, 0x0D, 0x10);
                 TileCheckBorder = Color.FromArgb(232, 255, 255, 255);
                 TileCheckTick = Color.White;
 
-                ThumbGradient = Color.FromArgb(209, 0x01, 0x03, 0x09);
-                CheckScrim = Color.FromArgb(107, 0x02, 0x06, 0x0D);
-                NowPill = Color.FromArgb(158, 0x02, 0x06, 0x0D);
-                Glass = Color.FromArgb(158, 0x08, 0x0E, 0x16);
+                ThumbGradient = Color.FromArgb(214, 0x08, 0x0A, 0x0C);
+                CheckScrim = Color.FromArgb(107, 0x0B, 0x0D, 0x10);
+                NowPill = Color.FromArgb(166, 0x0B, 0x0D, 0x10);
+                Glass = Color.FromArgb(168, 0x10, 0x12, 0x14);
             }
         }
 

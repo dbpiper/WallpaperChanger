@@ -379,7 +379,7 @@ namespace WallpaperChanger
                 return;
             }
 
-            // Diagnostic:  WallpaperChanger.exe /dpiwindow <targetDpi> <pngPath> [page]
+            // Diagnostic:  WallpaperChanger.exe /dpiwindow <targetDpi> <pngPath> [page] [light|dark] [seedFolder] [zh|en|ja]
             if (args.Length > 0 && args[0].Equals("/dpiwindow", StringComparison.OrdinalIgnoreCase))
             {
                 int want = 144;
@@ -390,7 +390,13 @@ namespace WallpaperChanger
                 // screenshot of page 1 or 2 has to switch to it first.
                 int page = -1;
                 if (args.Length > 3) int.TryParse(args[3], out page);
-                Environment.Exit(RunDpiWindow(want, png, page));
+                string themeArg = args.Length > 4 ? args[4] : "";
+                // Optional folder of sample images: seeds the sandbox config
+                // and the history strip so populated layouts can be
+                // photographed without touching the real settings.
+                string seed = args.Length > 5 ? args[5] : "";
+                string langArg = args.Length > 6 ? args[6] : "";
+                Environment.Exit(RunDpiWindow(want, png, page, themeArg, seed, langArg));
                 return;
             }
 
@@ -2019,7 +2025,7 @@ namespace WallpaperChanger
         // look at a 150% window from a process that is not itself on that
         // monitor: the coordinate spaces of a caller sitting on a 100% screen do
         // not describe the 4K window at all.
-        private static int RunDpiWindow(int targetDpi, string pngPath, int pageIndex)
+        private static int RunDpiWindow(int targetDpi, string pngPath, int pageIndex, string themeArg = "", string seedFolder = "", string langArg = "")
         {
             BeginDiagnosticSandbox();
             try
@@ -2030,11 +2036,71 @@ namespace WallpaperChanger
                     Log.Write("dpiwindow: no monitor at " + targetDpi + " DPI");
                     return 2;
                 }
+                // Seed the sandbox ini before MainForm reads it. The folder is
+                // only listed and counted; the constructor's auto-swap is
+                // disabled for diagnostic runs, so the desktop stays untouched.
+                bool seeded = !string.IsNullOrEmpty(seedFolder) && System.IO.Directory.Exists(seedFolder);
+                if (seeded)
+                {
+                    Config.Folders = new List<string>(new string[] { seedFolder });
+                    Config.DisabledFolders = new List<string>();
+                    Config.Save();
+                }
                 MainForm form = new MainForm();
+                // Optional explicit palette: the sandbox config has no theme=
+                // so both themes have to be photographable without touching
+                // the live settings file.
+                if (themeArg == "dark" || themeArg == "light")
+                {
+                    System.Reflection.MethodInfo setTheme = typeof(MainForm).GetMethod("SetThemeMode",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    if (setTheme != null)
+                    {
+                        setTheme.Invoke(form, new object[] {
+                            themeArg == "dark" ? AppTheme.Dark : AppTheme.Light });
+                        Pump(250);
+                    }
+                }
                 form.StartPosition = FormStartPosition.Manual;
                 form.Location = new System.Drawing.Point(target.Bounds.X + 60, target.Bounds.Y + 60);
                 form.Show();
                 Pump(2000);
+
+                if (langArg == Loc.Zh || langArg == Loc.En || langArg == Loc.Ja)
+                {
+                    // Drive the product's own language switch so CJK labels are
+                    // photographed through the same relayout path a user gets.
+                    typeof(MainForm).GetMethod("Test_SwitchLanguage",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        .Invoke(form, new object[] { langArg });
+                    Pump(500);
+                }
+
+                if (seeded)
+                {
+                    // Push sample history only after the handle exists: the
+                    // thumbnail tasks call back through SafeUi.
+                    try
+                    {
+                        List<string> shots = ImageScanner.Scan(seedFolder, false);
+                        System.Reflection.MethodInfo push = typeof(MainForm).GetMethod("PushHistory",
+                            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                        if (shots != null && push != null)
+                        {
+                            shots.Sort(StringComparer.OrdinalIgnoreCase);
+                            int from = Math.Max(0, shots.Count - 5);
+                            for (int i = from; i < shots.Count; i++) push.Invoke(form, new object[] { shots[i] });
+                            System.Reflection.MethodInfo now = typeof(MainForm).GetMethod("RefreshNowCard",
+                                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                            if (now != null) now.Invoke(form, null);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Write("dpiwindow: seed failed: " + ex.Message);
+                    }
+                    Pump(1600);
+                }
 
                 // Optional page switch (0 overview / 1 sources / 2 general).
                 // ShowPage is private - it is the rail's own path, and calling
