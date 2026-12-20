@@ -323,6 +323,128 @@ namespace WallpaperChanger
             }
         }
 
+        // ---- animated theme blend ---------------------------------------
+        //
+        // Both rooms of the gallery share every token, only their values
+        // differ. Switching rooms used to replace all colours in one frame;
+        // MainForm now snapshots the current palette, resolves the target via
+        // Set(), and asks for a blended palette on each tick so the whole
+        // window (self-painted controls and native ones alike) crosses over
+        // together. Theme.Current flips immediately: the blend owns the paint
+        // colours, not the preference.
+
+        internal static ThemeState CaptureState()
+        {
+            return ThemeState.Capture();
+        }
+
+        internal static void ApplyState(ThemeState s)
+        {
+            if (s == null) return;
+            FormBack = s.FormBack;
+            Surface = s.Surface;
+            Fore = s.Fore;
+            ForeMuted = s.ForeMuted;
+            MutedStrong = s.MutedStrong;
+            Warn = s.Warn;
+            Ok = s.Ok;
+            Accent = s.Accent;
+            AccentText = s.AccentText;
+            AccentFore = s.AccentFore;
+            Solid = s.Solid;
+            SolidHover = s.SolidHover;
+            SolidActive = s.SolidActive;
+            Subtle = s.Subtle;
+            Hover = s.Hover;
+            AccentSoft = s.AccentSoft;
+            AccentRing = s.AccentRing;
+            DisabledText = s.DisabledText;
+            DisabledBorder = s.DisabledBorder;
+            CloseHover = s.CloseHover;
+            FocusRing = s.FocusRing;
+            InputBack = s.InputBack;
+            InputFore = s.InputFore;
+            GridBack = s.GridBack;
+            GridLine = s.GridLine;
+            Border = s.Border;
+            ButtonBack = s.ButtonBack;
+            ButtonFore = s.ButtonFore;
+            ButtonHover = s.ButtonHover;
+            MenuBack = s.MenuBack;
+            MenuFore = s.MenuFore;
+            MenuHover = s.MenuHover;
+            MenuSeparator = s.MenuSeparator;
+            TilePlaceholder = s.TilePlaceholder;
+            TileLabelBack = s.TileLabelBack;
+            TileLabelFore = s.TileLabelFore;
+            TileBorder = s.TileBorder;
+            TileCheckBack = s.TileCheckBack;
+            TileCheckBorder = s.TileCheckBorder;
+            TileCheckTick = s.TileCheckTick;
+            Selected = s.Selected;
+            SegOn = s.SegOn;
+            SwitchHover = s.SwitchHover;
+            WarnSoft = s.WarnSoft;
+            ThumbGradient = s.ThumbGradient;
+            CheckScrim = s.CheckScrim;
+            NowPill = s.NowPill;
+            Glass = s.Glass;
+        }
+
+        internal static void ApplyBlend(ThemeState a, ThemeState b, float t)
+        {
+            if (a == null || b == null) return;
+            float k = t < 0f ? 0f : (t > 1f ? 1f : t);
+            FormBack = Gfx.Mix(a.FormBack, b.FormBack, k);
+            Surface = Gfx.Mix(a.Surface, b.Surface, k);
+            Fore = Gfx.Mix(a.Fore, b.Fore, k);
+            ForeMuted = Gfx.Mix(a.ForeMuted, b.ForeMuted, k);
+            MutedStrong = Gfx.Mix(a.MutedStrong, b.MutedStrong, k);
+            Warn = Gfx.Mix(a.Warn, b.Warn, k);
+            Ok = Gfx.Mix(a.Ok, b.Ok, k);
+            Accent = Gfx.Mix(a.Accent, b.Accent, k);
+            AccentText = Gfx.Mix(a.AccentText, b.AccentText, k);
+            AccentFore = Gfx.Mix(a.AccentFore, b.AccentFore, k);
+            Solid = Gfx.Mix(a.Solid, b.Solid, k);
+            SolidHover = Gfx.Mix(a.SolidHover, b.SolidHover, k);
+            SolidActive = Gfx.Mix(a.SolidActive, b.SolidActive, k);
+            Subtle = Gfx.Mix(a.Subtle, b.Subtle, k);
+            Hover = Gfx.Mix(a.Hover, b.Hover, k);
+            AccentSoft = Gfx.Mix(a.AccentSoft, b.AccentSoft, k);
+            AccentRing = Gfx.Mix(a.AccentRing, b.AccentRing, k);
+            DisabledText = Gfx.Mix(a.DisabledText, b.DisabledText, k);
+            DisabledBorder = Gfx.Mix(a.DisabledBorder, b.DisabledBorder, k);
+            CloseHover = Gfx.Mix(a.CloseHover, b.CloseHover, k);
+            FocusRing = Gfx.Mix(a.FocusRing, b.FocusRing, k);
+            InputBack = Gfx.Mix(a.InputBack, b.InputBack, k);
+            InputFore = Gfx.Mix(a.InputFore, b.InputFore, k);
+            GridBack = Gfx.Mix(a.GridBack, b.GridBack, k);
+            GridLine = Gfx.Mix(a.GridLine, b.GridLine, k);
+            Border = Gfx.Mix(a.Border, b.Border, k);
+            ButtonBack = Gfx.Mix(a.ButtonBack, b.ButtonBack, k);
+            ButtonFore = Gfx.Mix(a.ButtonFore, b.ButtonFore, k);
+            ButtonHover = Gfx.Mix(a.ButtonHover, b.ButtonHover, k);
+            MenuBack = Gfx.Mix(a.MenuBack, b.MenuBack, k);
+            MenuFore = Gfx.Mix(a.MenuFore, b.MenuFore, k);
+            MenuHover = Gfx.Mix(a.MenuHover, b.MenuHover, k);
+            MenuSeparator = Gfx.Mix(a.MenuSeparator, b.MenuSeparator, k);
+            TilePlaceholder = Gfx.Mix(a.TilePlaceholder, b.TilePlaceholder, k);
+            TileLabelBack = Gfx.Mix(a.TileLabelBack, b.TileLabelBack, k);
+            TileLabelFore = Gfx.Mix(a.TileLabelFore, b.TileLabelFore, k);
+            TileBorder = Gfx.Mix(a.TileBorder, b.TileBorder, k);
+            TileCheckBack = Gfx.Mix(a.TileCheckBack, b.TileCheckBack, k);
+            TileCheckBorder = Gfx.Mix(a.TileCheckBorder, b.TileCheckBorder, k);
+            TileCheckTick = Gfx.Mix(a.TileCheckTick, b.TileCheckTick, k);
+            Selected = Gfx.Mix(a.Selected, b.Selected, k);
+            SegOn = Gfx.Mix(a.SegOn, b.SegOn, k);
+            SwitchHover = Gfx.Mix(a.SwitchHover, b.SwitchHover, k);
+            WarnSoft = Gfx.Mix(a.WarnSoft, b.WarnSoft, k);
+            ThumbGradient = Gfx.Mix(a.ThumbGradient, b.ThumbGradient, k);
+            CheckScrim = Gfx.Mix(a.CheckScrim, b.CheckScrim, k);
+            NowPill = Gfx.Mix(a.NowPill, b.NowPill, k);
+            Glass = Gfx.Mix(a.Glass, b.Glass, k);
+        }
+
         public static AppTheme FromConfig(string v)
         {
             return string.Equals(v, "dark", StringComparison.OrdinalIgnoreCase)
@@ -698,6 +820,75 @@ namespace WallpaperChanger
                 // older Windows without this attribute: the title bar simply
                 // keeps its system colour.
             }
+        }
+    }
+
+    // Plain snapshot of every palette token. Used by MainForm's theme blend:
+    // capture the palette before a switch, resolve the target with Theme.Set,
+    // then feed both snapshots to Theme.ApplyBlend() on each animation tick.
+    internal sealed class ThemeState
+    {
+        public Color FormBack, Surface, Fore, ForeMuted, MutedStrong, Warn, Ok, Accent,
+            AccentText, AccentFore, Solid, SolidHover, SolidActive, Subtle, Hover,
+            AccentSoft, AccentRing, DisabledText, DisabledBorder, CloseHover, FocusRing,
+            InputBack, InputFore, GridBack, GridLine, Border, ButtonBack, ButtonFore,
+            ButtonHover, MenuBack, MenuFore, MenuHover, MenuSeparator, TilePlaceholder,
+            TileLabelBack, TileLabelFore, TileBorder, TileCheckBack, TileCheckBorder,
+            TileCheckTick, Selected, SegOn, SwitchHover, WarnSoft, ThumbGradient,
+            CheckScrim, NowPill, Glass;
+
+        public static ThemeState Capture()
+        {
+            ThemeState s = new ThemeState();
+            s.FormBack = Theme.FormBack;
+            s.Surface = Theme.Surface;
+            s.Fore = Theme.Fore;
+            s.ForeMuted = Theme.ForeMuted;
+            s.MutedStrong = Theme.MutedStrong;
+            s.Warn = Theme.Warn;
+            s.Ok = Theme.Ok;
+            s.Accent = Theme.Accent;
+            s.AccentText = Theme.AccentText;
+            s.AccentFore = Theme.AccentFore;
+            s.Solid = Theme.Solid;
+            s.SolidHover = Theme.SolidHover;
+            s.SolidActive = Theme.SolidActive;
+            s.Subtle = Theme.Subtle;
+            s.Hover = Theme.Hover;
+            s.AccentSoft = Theme.AccentSoft;
+            s.AccentRing = Theme.AccentRing;
+            s.DisabledText = Theme.DisabledText;
+            s.DisabledBorder = Theme.DisabledBorder;
+            s.CloseHover = Theme.CloseHover;
+            s.FocusRing = Theme.FocusRing;
+            s.InputBack = Theme.InputBack;
+            s.InputFore = Theme.InputFore;
+            s.GridBack = Theme.GridBack;
+            s.GridLine = Theme.GridLine;
+            s.Border = Theme.Border;
+            s.ButtonBack = Theme.ButtonBack;
+            s.ButtonFore = Theme.ButtonFore;
+            s.ButtonHover = Theme.ButtonHover;
+            s.MenuBack = Theme.MenuBack;
+            s.MenuFore = Theme.MenuFore;
+            s.MenuHover = Theme.MenuHover;
+            s.MenuSeparator = Theme.MenuSeparator;
+            s.TilePlaceholder = Theme.TilePlaceholder;
+            s.TileLabelBack = Theme.TileLabelBack;
+            s.TileLabelFore = Theme.TileLabelFore;
+            s.TileBorder = Theme.TileBorder;
+            s.TileCheckBack = Theme.TileCheckBack;
+            s.TileCheckBorder = Theme.TileCheckBorder;
+            s.TileCheckTick = Theme.TileCheckTick;
+            s.Selected = Theme.Selected;
+            s.SegOn = Theme.SegOn;
+            s.SwitchHover = Theme.SwitchHover;
+            s.WarnSoft = Theme.WarnSoft;
+            s.ThumbGradient = Theme.ThumbGradient;
+            s.CheckScrim = Theme.CheckScrim;
+            s.NowPill = Theme.NowPill;
+            s.Glass = Theme.Glass;
+            return s;
         }
     }
 

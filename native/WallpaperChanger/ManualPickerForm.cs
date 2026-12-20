@@ -15,7 +15,7 @@ namespace WallpaperChanger
     // viewport, so opening, scrolling, resizing and maximizing stay smooth
     // regardless of library size. This form is the data layer -- the canvas
     // raises TileToggled and the form keeps Config + ini state in sync.
-    public class ManualPickerForm : Form
+    public class ManualPickerForm : Form, IMotionHost
     {
         private readonly Form ownerForm;
         private Button btnAll;
@@ -74,6 +74,28 @@ namespace WallpaperChanger
         private bool dirty;
         private string savedMessage;
         private float sf = 1f;
+
+        // The "picked / total" counter counts to its new value instead of
+        // jumping when the user toggles tiles or runs a bulk action.
+        private int countFrom;
+        private int countTo;
+        private int countShown;
+        private bool countAnim;
+        private readonly MotionValue countT = new MotionValue(1f);
+
+        public bool StepMotion(double now)
+        {
+            if (!countAnim) return false;
+            bool live = countT.Step(now);
+            int v = (int)Math.Round(countFrom + (countTo - countFrom) * countT.Value);
+            if (v != countShown || !countT.Active)
+            {
+                countShown = v;
+                if (lblCount != null) lblCount.Text = Loc.F("picker.count", countShown, allPaths.Count);
+            }
+            if (!countT.Active) countAnim = false;
+            return live;
+        }
 
         private enum SrcFilter { All, Picked, One }
 
@@ -607,7 +629,30 @@ namespace WallpaperChanger
         private void UpdateCountText()
         {
             if (lblCount == null) return;
-            lblCount.Text = Loc.F("picker.count", PickedCount(), allPaths.Count);
+            int p = PickedCount();
+            int total = allPaths.Count;
+            if (!countAnim && countTo == p)
+            {
+                lblCount.Text = Loc.F("picker.count", p, total);
+                UpdatePickedComboLabel();
+                return;
+            }
+            if (!Motion.CanAnimate(this) || p == countShown)
+            {
+                countFrom = countTo = countShown = p;
+                countT.Snap(1f);
+                countAnim = false;
+                lblCount.Text = Loc.F("picker.count", p, total);
+            }
+            else
+            {
+                countFrom = countShown;
+                countTo = p;
+                countT.Snap(0f);
+                countT.To(1f, 300f, MotionEase.OutCubic);
+                countAnim = true;
+                Motion.Pump(this);
+            }
             UpdatePickedComboLabel();
         }
 
@@ -1083,6 +1128,7 @@ namespace WallpaperChanger
             if (disposing)
             {
                 closing = true;
+                Motion.Forget(this);
                 if (toolTip != null) toolTip.Dispose();
                 if (canvas != null) canvas.Dispose();
             }

@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace WallpaperChanger
 {
-    public class MainForm : Form
+    public class MainForm : Form, IMotionHost
     {
         // ---- shell ---------------------------------------------------------
         private TitleBar bar;
@@ -17,6 +17,18 @@ namespace WallpaperChanger
         private StatusBar footer;
         private Panel content;
         private readonly List<PageStack> pages = new List<PageStack>();
+        private PageReveal pageVeil;
+        private int currentPage = -1;
+        private bool syncingPage;
+
+        // Print-change direction shared by the hero preview and history strip
+        // for the current wallpaper action: +1 next/forward, -1 previous.
+        private int sweepDir = 1;
+        private bool historySweep;
+        // Whole-window palette crossfade (light <-> dark room).
+        private ThemeState themeFrom;
+        private ThemeState themeTo;
+        private readonly MotionValue themeT = new MotionValue(1f);
 
         // ---- overview page -------------------------------------------------
         private PreviewBox nowPreview;
@@ -337,6 +349,8 @@ namespace WallpaperChanger
             BuildOverviewPage();
             BuildSourcesPage();
             BuildGeneralPage();
+            pageVeil = new PageReveal();
+            content.Controls.Add(pageVeil);
             ShowPage(0);
         }
 
@@ -373,7 +387,7 @@ namespace WallpaperChanger
 
             rail = new NavRail();
             rail.Width = Theme.RailW;
-            rail.SelectedIndexChanged += delegate { ShowPage(rail.SelectedIndex); };
+            rail.SelectedIndexChanged += delegate { if (!syncingPage) ShowPage(rail.SelectedIndex); };
             rail.PauseClicked += delegate { TogglePause(); };
 
             footer = new StatusBar();
@@ -458,8 +472,17 @@ namespace WallpaperChanger
         private void ShowPage(int index)
         {
             if (index < 0 || index >= pages.Count) return;
+            int previous = currentPage;
+            currentPage = index;
             for (int i = 0; i < pages.Count; i++) pages[i].Visible = i == index;
-            if (rail.SelectedIndex != index) rail.SelectedIndex = index;
+            if (rail.SelectedIndex != index)
+            {
+                // Setting the rail from here must not re-enter ShowPage and
+                // restart the arrival twice.
+                syncingPage = true;
+                try { rail.SelectedIndex = index; }
+                finally { syncingPage = false; }
+            }
             // Lay the page out now that it is actually visible. A card's
             // ContentHeight skips children whose Control.Visible is false, and
             // a hidden page reports false for all of them - so any pass that
@@ -468,6 +491,18 @@ namespace WallpaperChanger
             // collapsed to their design height. The source list card came back
             // as a 80px strip with the list cut out of it.
             pages[index].RefreshLayout();
+            // A real page switch arrives through a quick veil over the page
+            // host; the rail's selected fill is gliding at the same time, so
+            // the two read as one movement. The initial page and programmatic
+            // same-page passes are already settled.
+            if (pageVeil != null && previous >= 0 && previous != index
+                && IsHandleCreated && Visible && !Motion.Reduced)
+            {
+                int w = content.ClientSize.Width > 0 ? content.ClientSize.Width : content.Width;
+                int h = content.ClientSize.Height > 0 ? content.ClientSize.Height : content.Height;
+                pageVeil.SetBounds(0, 0, w, h);
+                pageVeil.Play(200);
+            }
         }
 
         private static KitLabel Txt(LabelStyle style)
@@ -868,6 +903,7 @@ namespace WallpaperChanger
             bool busy = UpdateBusy;
             btnUpdateCheck.Enabled = !busy;
             btnUpdateCheck.Text = Loc.T("update.check");
+            btnUpdateCheck.Busy = updateState == UpdateState.Checking;
             lblUpdateCurrent.Text = Loc.F("update.current", current);
             lblUpdateAuto.Text = Loc.T("update.auto");
             // Not "hide everything, then let the switch re-show what it needs":
@@ -1381,11 +1417,54 @@ namespace WallpaperChanger
         // does not wait for the save button.
         private void SetThemeMode(AppTheme next)
         {
+            bool animate = Motion.CanAnimate(this);
+            ThemeState from = Theme.CaptureState();
             Theme.Set(next);
             Config.ThemeMode = next;
             Config.Save();
-            ApplyTheme();
-            SyncThemeSeg();
+            if (animate)
+            {
+                ThemeState to = Theme.CaptureState();
+                // Theme.Set resolved the target palette; put the old room back
+                // and cross over to the new one on each animation tick.
+                Theme.ApplyState(from);
+                themeFrom = from;
+                themeTo = to;
+                themeT.Snap(0f);
+                themeT.To(1f, 320f, MotionEase.OutCubic);
+                Motion.Pump(this);
+                ApplyTheme();
+                SyncThemeSeg();
+            }
+            else
+            {
+                themeFrom = null;
+                themeTo = null;
+                themeT.Snap(1f);
+                ApplyTheme();
+                SyncThemeSeg();
+            }
+        }
+
+        // Whole-window theme crossfade (see SetThemeMode). Every self-painted
+        // control reads Theme.* live, so blending the palette and asking the
+        // form to re-theme repaints the entire window in step - including
+        // native controls, whose BackColor follows the same tokens.
+        public bool StepMotion(double now)
+        {
+            if (themeFrom == null || themeTo == null) return false;
+            bool live = themeT.Step(now);
+            if (live)
+            {
+                Theme.ApplyBlend(themeFrom, themeTo, themeT.Value);
+                ApplyTheme();
+            }
+            if (!themeT.Active && !live)
+            {
+                themeFrom = null;
+                themeTo = null;
+            }
+            return live;
         }
 
         // Point the appearance segments at the theme actually in effect
@@ -1533,6 +1612,7 @@ namespace WallpaperChanger
             RefreshSourceSummary();
             if (todo.Count == 0) return;
 
+            if (btnRecount != null) btnRecount.Busy = true;
             bool recursive = Config.Recursive;
             int gen = ++countGeneration;
             Task.Run(delegate
@@ -1581,6 +1661,14 @@ namespace WallpaperChanger
                         RefreshSourceSummary();
                     });
                 }
+
+                // All pending rows have reported; the recount spinner can stop
+                // even when this is a partial refresh.
+                SafeUi(delegate
+                {
+                    if (gen != countGeneration) return;
+                    if (btnRecount != null) btnRecount.Busy = false;
+                });
 
                 // The pool is only meaningful when the checked set is in play;
                 // otherwise every scanned image rotates and there is nothing to
@@ -1734,6 +1822,10 @@ namespace WallpaperChanger
         private void RefreshNowCard()
         {
             if (nowPreview == null) return;
+            // A pending history sweep is consumed synchronously by the
+            // RebuildHistory call that precedes this method; dropping it here
+            // keeps a skipped/duplicate push from leaking into a later rebuild.
+            historySweep = false;
 
             string cur = history.Count > 0 ? history[history.Count - 1] : null;
             bool has = !string.IsNullOrEmpty(cur);
@@ -1753,6 +1845,7 @@ namespace WallpaperChanger
             }
             if (string.Equals(cur, lastPreviewPath, StringComparison.OrdinalIgnoreCase)) return;
             lastPreviewPath = cur;
+            nowPreview.SweepDirection = sweepDir;
             nowPreview.Image = PreviewThumb(cur);
         }
 
@@ -1858,20 +1951,21 @@ namespace WallpaperChanger
         private void SyncOverviewFacts()
         {
             if (srcList == null || factVal[0] == null) return;
+            bool animate = IsHandleCreated && Visible;
             if (Config.ManualPicked.Count > 0)
             {
                 // Same reasoning as RefreshNowCard: the pool that can actually be
                 // rotated is the scanned count, and the stored check count is
                 // only a stand-in until the first scan finishes.
-                factVal[0].Text = (lastTotal > 0 ? lastTotal : Config.ManualPicked.Count).ToString();
-                factVal[1].Text = SourceTotals().ToString();
+                factVal[0].SetCount(lastTotal > 0 ? lastTotal : Config.ManualPicked.Count, animate);
+                factVal[1].SetCount(SourceTotals(), animate);
                 factVal[2].Text = Loc.T("ov.mode.manual");
                 return;
             }
             long enabled = 0, all = 0;
             SourceTotals(out enabled, out all);
-            factVal[0].Text = enabled.ToString();
-            factVal[1].Text = all.ToString();
+            factVal[0].SetCount(enabled, animate);
+            factVal[1].SetCount(all, animate);
             factVal[2].Text = Loc.T("ov.mode.all");
         }
 
@@ -2248,6 +2342,8 @@ namespace WallpaperChanger
                     {
                         if (ok)
                         {
+                            sweepDir = 1;
+                            historySweep = true;
                             PushHistory(path);
                             RefreshNowCard();
                             Log.Write("next(redo): " + path);
@@ -2389,6 +2485,8 @@ namespace WallpaperChanger
                 if (ok)
                 {
                     Log.Write("applied: " + path);
+                    sweepDir = 1;
+                    historySweep = true;
                     PushHistory(path);
                     lastApplied = path;
                     RememberApplied(path);
@@ -2648,6 +2746,8 @@ namespace WallpaperChanger
         private void RebuildHistory()
         {
             if (histList == null) return;
+            int sweep = historySweep ? sweepDir : 0;
+            historySweep = false;
             List<string> t = Timeline();
             int cur = history.Count - 1;
 
@@ -2679,7 +2779,7 @@ namespace WallpaperChanger
             }
 
             histHi = t.Count - 1;
-            histList.SetRows(names, metas, thumbs, dispCur);
+            histList.SetRows(names, metas, thumbs, dispCur, sweep);
             SizeHistoryCard(n);
             RequestMissingThumbs(t);
         }
@@ -2787,6 +2887,8 @@ namespace WallpaperChanger
                             }
                             lastApplied = path;
                             RememberApplied(path);
+                            sweepDir = target < cur ? -1 : 1;
+                            historySweep = true;
                             RebuildHistory();
                             RefreshNowCard();
                             SetStatus(delegate { return Loc.F("status.current", name, lastTotal); });
@@ -2846,6 +2948,8 @@ namespace WallpaperChanger
                             // following "next" can return to it (redo).
                             string departed = history[history.Count - 1];
                             history.RemoveAt(history.Count - 1);   // drop the current entry
+                            sweepDir = -1;
+                            historySweep = true;
                             PushForward(departed);
                             // Same bookkeeping the other two success paths do
                             // (FinishApply, JumpToTimeline): without it the ini
@@ -3550,6 +3654,7 @@ namespace WallpaperChanger
         {
             if (disposing)
             {
+                Motion.Forget(this);
                 if (hotkeyManager != null) hotkeyManager.Dispose();
                 if (notifyIcon != null) notifyIcon.Dispose();
                 // All three timers, not just the rotation one: uiTick and

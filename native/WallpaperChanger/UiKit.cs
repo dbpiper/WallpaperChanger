@@ -167,6 +167,82 @@ namespace WallpaperChanger
                 }
             }
         }
+
+        // ---- motion helpers -------------------------------------------------
+
+        public static float Clamp01(float v)
+        {
+            return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        public static Color Mix(Color a, Color b, float t)
+        {
+            if (t <= 0f) return a;
+            if (t >= 1f) return b;
+            return Color.FromArgb(
+                (int)Math.Round(a.A + (b.A - a.A) * t),
+                (int)Math.Round(a.R + (b.R - a.R) * t),
+                (int)Math.Round(a.G + (b.G - a.G) * t),
+                (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        // Keep the hue, scale the alpha: used to fade a token in/out without
+        // losing its RGB (Color.Transparent would darken a midway mix).
+        public static Color Fade(Color c, float alpha)
+        {
+            float k = alpha < 0f ? 0f : (alpha > 1f ? 1f : alpha);
+            return Color.FromArgb((int)Math.Round(c.A * k), c.R, c.G, c.B);
+        }
+
+        public static RectangleF LerpRect(RectangleF a, RectangleF b, float t)
+        {
+            float k = Clamp01(t);
+            return new RectangleF(
+                a.X + (b.X - a.X) * k,
+                a.Y + (b.Y - a.Y) * k,
+                a.Width + (b.Width - a.Width) * k,
+                a.Height + (b.Height - a.Height) * k);
+        }
+
+        // The print-change sweep: new content is revealed from the right for
+        // a forward step (dir >= 0) and from the left for a backward step.
+        public static RectangleF RevealRect(RectangleF bounds, float t, int dir)
+        {
+            float p = Clamp01(t);
+            if (dir < 0) return new RectangleF(bounds.X, bounds.Y, bounds.Width * p, bounds.Height);
+            return new RectangleF(bounds.Right - bounds.Width * p, bounds.Y, bounds.Width * p, bounds.Height);
+        }
+
+        public static float SweepEdge(RectangleF bounds, float t, int dir)
+        {
+            float p = Clamp01(t);
+            return dir < 0 ? bounds.X + bounds.Width * p : bounds.Right - bounds.Width * p;
+        }
+
+        // Leading safelight edge of the print change: a thin accent line with
+        // a small stepped halo, drawn inside the caller's clip. wave is 0..1
+        // (sin(pi * progress)) so the line fades in as the sweep starts and
+        // dissolves as the new print seats.
+        public static void SweepLine(Graphics g, RectangleF bounds, float edgeX, float wave, float px)
+        {
+            if (wave <= 0.002f) return;
+            Color c = Theme.AccentText;
+            px = Math.Max(1f, px);
+            for (int k = 3; k >= 1; k--)
+            {
+                float half = px * (1.2f + k * 2.1f);
+                int alpha = (int)Math.Round(255 * (0.06f * wave) / k);
+                if (alpha <= 0) continue;
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, c)))
+                {
+                    g.FillRectangle(b, edgeX - half, bounds.Y, half * 2f, bounds.Height);
+                }
+            }
+            using (SolidBrush line = new SolidBrush(Fade(c, 0.92f * wave)))
+            {
+                g.FillRectangle(line, edgeX - px / 2f, bounds.Y, px, bounds.Height);
+            }
+        }
     }
 
     // The prototype styles :focus-visible, which is the keyboard-only case: a
@@ -237,7 +313,8 @@ namespace WallpaperChanger
     // and pick up the theme colour. Box is the icon's square bounds.
     internal static class IconPainter
     {
-        public static void Draw(Graphics g, IconKind kind, RectangleF box, Color c, float stroke)
+        public static void Draw(Graphics g, IconKind kind, RectangleF box, Color c, float stroke,
+            float rotation = 0f)
         {
             GraphicsState st = g.Save();
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -245,6 +322,14 @@ namespace WallpaperChanger
             float ox = box.X + (box.Width - s) / 2f;
             float oy = box.Y + (box.Height - s) / 2f;
             float u = s / 24f;                 // design grid is 24x24
+            if (rotation != 0f)
+            {
+                float cx = box.X + box.Width / 2f;
+                float cy = box.Y + box.Height / 2f;
+                g.TranslateTransform(cx, cy);
+                g.RotateTransform(rotation);
+                g.TranslateTransform(-cx, -cy);
+            }
             using (Pen p = new Pen(c, stroke))
             {
                 p.StartCap = LineCap.Round;
@@ -834,7 +919,7 @@ namespace WallpaperChanger
 
     internal enum BtnKind { Primary, Secondary, Ghost, DangerGhost }
 
-    internal class FlatButton : Button, IThemed
+    internal class FlatButton : Button, IThemed, IMotionHost
     {
         private bool hover;
         private bool down;
@@ -843,6 +928,87 @@ namespace WallpaperChanger
         private bool compact;
         private bool iconTrailing;
         private bool alignLeft;
+        private readonly MotionValue hoverT = new MotionValue(0f);
+        private readonly MotionValue pressT = new MotionValue(0f);
+
+        // Busy turns a Rotate icon into a quiet loading spinner (update check,
+        // source recount). Only icons that already mean "refresh" spin.
+        private bool busy;
+        private bool spinning;
+        private float spinDeg;
+        private float settleT = 1f;
+        private float settleFrom;
+        private double lastSpinNow;
+
+        public bool Busy
+        {
+            get { return busy; }
+            set { SetBusy(value); }
+        }
+
+        private void SetBusy(bool value)
+        {
+            if (busy == value) return;
+            busy = value;
+            if (busy)
+            {
+                settleT = 1f;
+                spinDeg = 0f;
+                spinning = !Motion.Reduced;
+                if (spinning)
+                {
+                    lastSpinNow = Motion.Now;
+                    Motion.Pump(this);
+                }
+            }
+            else
+            {
+                spinning = false;
+                lastSpinNow = Motion.Now;
+                if (Motion.Reduced || spinDeg == 0f)
+                {
+                    spinDeg = 0f;
+                    settleT = 1f;
+                }
+                else
+                {
+                    settleFrom = spinDeg > 180f ? spinDeg - 360f : spinDeg;
+                    settleT = 0f;
+                    Motion.Pump(this);
+                }
+            }
+            Invalidate();
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= hoverT.Step(now);
+            live |= pressT.Step(now);
+            if (spinning)
+            {
+                double dt = now - lastSpinNow;
+                lastSpinNow = now;
+                if (dt < 0) dt = 0; else if (dt > 0.08) dt = 0.016;
+                spinDeg += (float)(dt * 300.0);
+                if (spinDeg >= 360f) spinDeg -= 360f;
+                live = true;
+            }
+            else if (settleT < 1f)
+            {
+                double dt = now - lastSpinNow;
+                lastSpinNow = now;
+                if (dt < 0) dt = 0; else if (dt > 0.08) dt = 0.016;
+                settleT = Math.Min(1f, settleT + (float)(dt / 0.20));
+                float e = Motion.Ease(MotionEase.OutCubic, settleT);
+                spinDeg = settleFrom * (1f - e);
+                if (settleT >= 1f) spinDeg = 0f;
+                live = true;
+            }
+            if (!spinning && settleT >= 1f && !hoverT.Active && !pressT.Active) spinDeg = 0f;
+            if (live) Invalidate();
+            return live;
+        }
 
         public BtnKind Kind
         {
@@ -896,40 +1062,78 @@ namespace WallpaperChanger
             Invalidate();
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hover = true; base.OnMouseEnter(e); Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; base.OnMouseLeave(e); Invalidate(); }
-        protected override void OnMouseDown(MouseEventArgs e) { down = true; base.OnMouseDown(e); Invalidate(); }
-        protected override void OnMouseUp(MouseEventArgs e) { down = false; base.OnMouseUp(e); Invalidate(); }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hover = true;
+            base.OnMouseEnter(e);
+            if (hoverT.To(1f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = false;
+            down = false;
+            base.OnMouseLeave(e);
+            hoverT.To(0f, 140f, MotionEase.OutCubic);
+            pressT.To(0f, 120f, MotionEase.OutCubic);
+            Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            down = true;
+            base.OnMouseDown(e);
+            if (pressT.To(1f, 70f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            down = false;
+            base.OnMouseUp(e);
+            if (pressT.To(0f, 130f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            Invalidate();
+        }
 
         // Keep the base class from painting anything: we own the surface.
         protected override void OnPaintBackground(PaintEventArgs pevent) { }
 
         private void Palette(out Color back, out Color fore, out Color border)
         {
-            bool hot = hover || down;
+            float hv = hoverT.Value;
+            float pv = pressT.Value;
             switch (kind)
             {
                 case BtnKind.Primary:
-                    back = down ? Theme.SolidActive : (hover ? Theme.SolidHover : Theme.Solid);
+                    // Hover brightens the safelight fill, pressing deepens it.
+                    back = Gfx.Mix(Gfx.Mix(Theme.Solid, Theme.SolidHover, hv), Theme.SolidActive, pv);
                     fore = Theme.AccentFore;
                     border = back;
                     break;
                 case BtnKind.Ghost:
                     // .btn-ghost is muted until hovered, then fg on a hover fill.
-                    back = hot ? Theme.Hover : Color.Transparent;
-                    fore = hot ? Theme.Fore : Theme.ForeMuted;
+                    back = Gfx.Fade(Theme.Hover, hv);
+                    fore = Gfx.Mix(Theme.ForeMuted, Theme.Fore, hv);
                     border = Color.Transparent;
                     break;
                 case BtnKind.DangerGhost:
-                    back = hot ? Theme.WarnSoft : Color.Transparent;
-                    fore = hot ? Theme.Warn : Theme.ForeMuted;
+                    back = Gfx.Fade(Theme.WarnSoft, hv);
+                    fore = Gfx.Mix(Theme.ForeMuted, Theme.Warn, hv);
                     border = Color.Transparent;
                     break;
                 default:
                     // .btn-secondary is transparent over the card it sits on.
-                    back = hot ? Theme.Hover : Color.Transparent;
+                    back = Gfx.Fade(Theme.Hover, hv);
                     fore = Theme.Fore;
-                    border = hover ? Theme.ForeMuted : Theme.Border;
+                    border = Gfx.Mix(Theme.Border, Theme.ForeMuted, hv);
                     break;
             }
             if (!Enabled)
@@ -962,6 +1166,10 @@ namespace WallpaperChanger
             int textW = alignLeft
                 ? Math.Max(0, Width - x - Gfx.S(this, 10))
                 : Math.Max(0, textSize.Width + 4);
+            // Hover nudges only the arrow glyph toward the action; the label
+            // and the hit target stay still.
+            float nudge = Gfx.S(this, 2f) * hoverT.Value;
+            float spin = (icon.HasValue && icon.Value == IconKind.Rotate) ? spinDeg : 0f;
             if (icon.HasValue && iconTrailing)
             {
                 // "下一张壁纸 →": label first, arrow after it.
@@ -969,17 +1177,17 @@ namespace WallpaperChanger
                     new Rectangle(x, 0, textW, Height),
                     alignLeft ? Gfx.Ellipsis(Gfx.LeftMid) : Gfx.LeftMid);
                 x += gap + textSize.Width;
-                RectangleF ib = new RectangleF(x, (Height - Gfx.S(this, 16)) / 2f,
+                RectangleF ib = new RectangleF(x + nudge, (Height - Gfx.S(this, 16)) / 2f,
                     Gfx.S(this, 16), Gfx.S(this, 16));
-                IconPainter.Draw(g, icon.Value, ib, fore, Gfx.Scale(this) * 1.6f);
+                IconPainter.Draw(g, icon.Value, ib, fore, Gfx.Scale(this) * 1.6f, spin);
                 if (InputMode.Keyboard && Focused && Enabled) Gfx.FocusRing(g, r, rad, this);
                 return;
             }
             if (icon.HasValue)
             {
-                RectangleF ib = new RectangleF(x, (Height - Gfx.S(this, 16)) / 2f,
+                RectangleF ib = new RectangleF(x - nudge, (Height - Gfx.S(this, 16)) / 2f,
                     Gfx.S(this, 16), Gfx.S(this, 16));
-                IconPainter.Draw(g, icon.Value, ib, fore, Gfx.Scale(this) * 1.6f);
+                IconPainter.Draw(g, icon.Value, ib, fore, Gfx.Scale(this) * 1.6f, spin);
                 x += iconW + gap;
                 textW = alignLeft ? Math.Max(0, Width - x - Gfx.S(this, 10)) : textW;
             }
@@ -994,12 +1202,14 @@ namespace WallpaperChanger
     // ---- segmented control ----------------------------------------------
 
     // Items wrap onto extra rows when the control is too narrow for one.
-    internal class SegmentedControl : Control, IThemed
+    internal class SegmentedControl : Control, IThemed, IMotionHost
     {
         private string[] items = new string[0];
         private int selected;
         private int hotIndex = -1;
         private int rows = 1;
+        private readonly MotionValue selPos = new MotionValue(0f);
+        private readonly MotionValue hotT = new MotionValue(0f);
         private readonly System.Collections.Generic.List<Rectangle> itemRects =
             new System.Collections.Generic.List<Rectangle>();
 
@@ -1008,7 +1218,13 @@ namespace WallpaperChanger
         public string[] Items
         {
             get { return items; }
-            set { items = value ?? new string[0]; LayoutItems(); Invalidate(); }
+            set
+            {
+                items = value ?? new string[0];
+                LayoutItems();
+                selPos.Snap(Math.Max(0, Math.Min(selected, Math.Max(0, items.Length - 1))));
+                Invalidate();
+            }
         }
 
         public int SelectedIndex
@@ -1019,6 +1235,15 @@ namespace WallpaperChanger
                 int v = items.Length == 0 ? 0 : Math.Max(0, Math.Min(items.Length - 1, value));
                 if (v == selected) return;
                 selected = v;
+                // The selected block slides to its new segment instead of
+                // teleporting; retargeting mid-slide continues from where the
+                // thumb currently is.
+                if (Motion.CanAnimate(this))
+                {
+                    selPos.To(v, 230f, MotionEase.OutCubic);
+                    Motion.Pump(this);
+                }
+                else selPos.Snap(v);
                 Invalidate();
                 EventHandler h = SelectedIndexChanged;
                 if (h != null) h(this, EventArgs.Empty);
@@ -1030,6 +1255,15 @@ namespace WallpaperChanger
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Height = Theme.SegItemH + 8;
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= selPos.Step(now);
+            live |= hotT.Step(now);
+            if (live) Invalidate();
+            return live;
         }
 
         public void ApplyTheme()
@@ -1141,13 +1375,22 @@ namespace WallpaperChanger
         {
             base.OnMouseMove(e);
             int idx = Hit(e.Location);
-            if (idx != hotIndex) { hotIndex = idx; Invalidate(); }
+            if (idx == hotIndex) return;
+            hotIndex = idx;
+            hotT.Snap(0f);
+            if (idx >= 0 && Motion.CanAnimate(this))
+            {
+                hotT.To(1f, 120f, MotionEase.OutCubic);
+                Motion.Pump(this);
+            }
+            Invalidate();
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             hotIndex = -1;
+            hotT.Snap(0f);
             Invalidate();
         }
 
@@ -1201,25 +1444,34 @@ namespace WallpaperChanger
             Font fBold = Theme.UiFont(Theme.FsSub, Theme.WeightSemiBold, DeviceDpi);
             float itemRad = Gfx.S(this, Theme.RadSegItem);
 
-            for (int i = 0; i < itemRects.Count && i < items.Length; i++)
+            int n = Math.Min(itemRects.Count, items.Length);
+            float pos = n > 0 ? Math.Max(0f, Math.Min(n - 1, selPos.Value)) : 0f;
+            if (n > 0)
+            {
+                int a = (int)Math.Floor(pos);
+                if (a < 0) a = 0;
+                if (a > n - 1) a = n - 1;
+                int b = Math.Min(n - 1, a + 1);
+                RectangleF sa = itemRects[a];
+                RectangleF sb = itemRects[b];
+                RectangleF thumb = Gfx.LerpRect(sa, sb, pos - a);
+                Gfx.FillRound(g, thumb, itemRad, Theme.SegOn);
+                Gfx.StrokeRound(g, thumb, itemRad, Theme.Border, 1f);
+            }
+
+            for (int i = 0; i < n; i++)
             {
                 Rectangle rc = itemRects[i];
-                bool sel = i == selected;
-                if (sel)
-                {
-                    RectangleF rr = new RectangleF(rc.X, rc.Y, rc.Width, rc.Height);
-                    Gfx.FillRound(g, rr, itemRad, Theme.SegOn);
-                    Gfx.StrokeRound(g, rr, itemRad, Theme.Border, 1f);
-                }
+                float selW = 1f - Math.Min(1f, Math.Abs(i - pos));
+                float hv = i == hotIndex ? hotT.Value : 0f;
                 // No hover fill: the design only lifts the label colour
                 // (.seg button:hover{color:var(--fg)}); the track stays clear
                 // so the active block remains the single focal point.
                 // The idle label uses MutedStrong, not ForeMuted: the track
                 // is --subtle, where ForeMuted only reaches 4.27:1 (light) /
                 // 4.47:1 (dark). MutedStrong clears 7.43:1 / 6.42:1.
-                Gfx.Text(g, items[i], sel ? fBold : f,
-                    (sel || i == hotIndex) ? Theme.Fore : Theme.MutedStrong,
-                    rc, Gfx.Ellipsis(Gfx.CenterMid));
+                Color ink = Gfx.Mix(Theme.MutedStrong, Theme.Fore, Math.Max(selW, hv));
+                Gfx.Text(g, items[i], selW >= 0.5f ? fBold : f, ink, rc, Gfx.Ellipsis(Gfx.CenterMid));
             }
 
             if (InputMode.Keyboard && Focused && Enabled) Gfx.FocusRing(g, r, rad, this);
@@ -1234,14 +1486,19 @@ namespace WallpaperChanger
     // drop-down list is a separate OS-drawn window. This control draws the
     // closed field with the same border/radius/type scale as every other
     // control, and opens a self-painted borderless list instead.
-    internal class KitDropdown : Control, IThemed
+    internal class KitDropdown : Control, IThemed, IMotionHost
     {
         // The list is its own top-level window so the cards' clipping (and the
         // page's own scroll offset) cannot cut it off.
-        private sealed class ListForm : Form
+        private sealed class ListForm : Form, IMotionHost
         {
             private readonly KitDropdown owner;
             private int hot = -1;
+            private int openDir = 1;
+            private readonly MotionValue hotT = new MotionValue(0f);
+            // Starts veiled so even a synchronous first paint during Show()
+            // cannot flash the finished list before PlayOpen runs.
+            private readonly MotionValue openT = new MotionValue(0f);
             // When the list came up. A deactivate that arrives in the first
             // moments is the one Windows sends while the window is still being
             // activated - honouring it closed the list before anyone could see
@@ -1285,7 +1542,33 @@ namespace WallpaperChanger
                     : Math.Max(0, Math.Min(owner.itemList.Count - 1, index));
                 if (v == hot) return;
                 hot = v;
+                hotT.Snap(0f);
+                if (v >= 0)
+                {
+                    hotT.To(1f, 120f, MotionEase.OutCubic);
+                    Motion.Pump(this);
+                }
                 Invalidate();
+            }
+
+            // direction: +1 list opens below the field (content settles down
+            // out of the field), -1 opens above it (settles up).
+            public void PlayOpen(int direction)
+            {
+                openDir = direction < 0 ? -1 : 1;
+                openT.Snap(0f);
+                openT.To(1f, 160f, MotionEase.OutCubic);
+                Motion.Pump(this);
+                Invalidate();
+            }
+
+            public bool StepMotion(double now)
+            {
+                bool live = false;
+                live |= hotT.Step(now);
+                live |= openT.Step(now);
+                if (live) Invalidate();
+                return live;
             }
 
             // Stamped by the owner right after Show(), so OnDeactivate can tell
@@ -1358,19 +1641,26 @@ namespace WallpaperChanger
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Theme.Surface);
                 RectangleF all = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-                Gfx.StrokeRound(g, all, Gfx.S(this, Theme.RadMenu), Theme.Border, 1f);
+                float t = Gfx.Clamp01(openT.Value);
+                int dy = (int)Math.Round(-(1f - t) * openDir * Gfx.S(this, 6));
+                float hotAlpha = iHotAlpha();
 
                 Font f = Theme.UiFont(this, Theme.FsDropDown);
                 int h = RowHeight;
                 for (int i = 0; i < owner.itemList.Count; i++)
                 {
-                    Rectangle rc = new Rectangle(ListPad, ListPad + i * h,
+                    Rectangle rc = new Rectangle(ListPad, ListPad + i * h + dy,
                         Math.Max(0, Width - ListPad * 2), h);
                     bool sel = i == owner.SelectedIndex;
-                    if (i == hot) Gfx.FillRound(g, rc, Gfx.S(this, Theme.RadSegItem), Theme.Hover);
+                    if (i == hot && hotAlpha > 0.001f)
+                    {
+                        Gfx.FillRound(g, rc, Gfx.S(this, Theme.RadSegItem),
+                            Gfx.Fade(Theme.Hover, hotAlpha));
+                    }
                     // The chosen row keeps the strong ink; a hovered row only
                     // swaps the plane (handoff 2.2).
-                    Color ink = (sel || i == hot) ? Theme.Fore : Theme.MutedStrong;
+                    Color ink = sel ? Theme.Fore
+                        : Gfx.Mix(Theme.MutedStrong, Theme.Fore, i == hot ? hotAlpha : 0f);
                     Gfx.Text(g, owner.itemList[i], f, ink,
                         new Rectangle(rc.X + Gfx.S(this, 9), rc.Y,
                             Math.Max(0, rc.Width - Gfx.S(this, 30)), rc.Height),
@@ -1384,6 +1674,20 @@ namespace WallpaperChanger
                             Theme.AccentText, Math.Max(1f, Gfx.Scale(this) * 1.8f));
                     }
                 }
+                Gfx.StrokeRound(g, all, Gfx.S(this, Theme.RadMenu), Theme.Border, 1f);
+                if (t < 0.999f)
+                {
+                    int a = (int)Math.Round(255 * (1f - t));
+                    using (SolidBrush veil = new SolidBrush(Color.FromArgb(a, Theme.Surface)))
+                    {
+                        g.FillRectangle(veil, ClientRectangle);
+                    }
+                }
+            }
+
+            private float iHotAlpha()
+            {
+                return hotT.Value;
             }
         }
 
@@ -1391,8 +1695,19 @@ namespace WallpaperChanger
         private int selected = -1;
         private bool hover;
         private ListForm open;
+        private readonly MotionValue hoverT = new MotionValue(0f);
+        private readonly MotionValue openT = new MotionValue(0f);
 
         public event EventHandler SelectedIndexChanged;
+
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= hoverT.Step(now);
+            live |= openT.Step(now);
+            if (live) Invalidate();
+            return live;
+        }
 
         public KitDropdown()
         {
@@ -1450,8 +1765,21 @@ namespace WallpaperChanger
             Invalidate();
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hover = true; base.OnMouseEnter(e); Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; base.OnMouseLeave(e); Invalidate(); }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hover = true;
+            base.OnMouseEnter(e);
+            if (hoverT.To(1f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = false;
+            base.OnMouseLeave(e);
+            if (hoverT.To(0f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -1519,6 +1847,7 @@ namespace WallpaperChanger
         private void ForgetList(ListForm f)
         {
             if (ReferenceEquals(open, f)) open = null;
+            if (openT.To(0f, 150f, MotionEase.OutCubic)) Motion.Pump(this);
             Invalidate();
         }
 
@@ -1533,13 +1862,21 @@ namespace WallpaperChanger
             Point at = PointToScreen(new Point(0, Height + Gfx.S(this, 4)));
             // Flip above the field when the list would fall off the screen.
             Rectangle wa = Screen.FromControl(this).WorkingArea;
-            if (at.Y + h > wa.Bottom) at.Y = topLeft.Y - h - Gfx.S(this, 4);
+            bool above = false;
+            if (at.Y + h > wa.Bottom)
+            {
+                at.Y = topLeft.Y - h - Gfx.S(this, 4);
+                above = true;
+            }
             if (at.X + w > wa.Right) at.X = wa.Right - w;
             f.SetBounds(at.X, at.Y, w, h);
             open = f;
             f.Show();
             f.MarkOpened();
+            f.PlayOpen(above ? -1 : 1);
             f.Activate();
+            if (openT.To(1f, 170f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1549,13 +1886,15 @@ namespace WallpaperChanger
             g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
 
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float hv = (hover && Enabled) ? Gfx.Clamp01(hoverT.Value) : 0f;
+            float ov = Gfx.Clamp01(openT.Value);
             // A field reads as a field at rest: a slightly recessed input
             // plane on the card, Hover on hover, Subtle while the list is up.
-            if (open != null) Gfx.FillRound(g, r, Gfx.S(this, Theme.RadInput), Theme.Subtle);
-            else Gfx.FillRound(g, r, Gfx.S(this, Theme.RadInput),
-                (hover && Enabled) ? Theme.Hover : Theme.InputBack);
+            Color fill = Gfx.Mix(Theme.InputBack, Theme.Hover, hv);
+            fill = Gfx.Mix(fill, Theme.Subtle, ov);
+            Gfx.FillRound(g, r, Gfx.S(this, Theme.RadInput), fill);
             Gfx.StrokeRound(g, r, Gfx.S(this, Theme.RadInput),
-                hover && Enabled ? Theme.ForeMuted : Theme.Border, 1f);
+                Gfx.Mix(Theme.Border, Theme.ForeMuted, hv), 1f);
 
             Color ink = Enabled ? Theme.Fore : Theme.DisabledText;
             int pad = Gfx.S(this, 10);
@@ -1569,7 +1908,8 @@ namespace WallpaperChanger
                 new Rectangle(pad, 0, textW, Height), Gfx.Ellipsis(Gfx.LeftMid));
             IconPainter.Draw(g, IconKind.ChevronDown,
                 new RectangleF(Width - pad - iconS, (Height - iconS) / 2f, iconS, iconS),
-                Enabled ? Theme.ForeMuted : Theme.DisabledText, Math.Max(1f, Gfx.Scale(this) * 1.5f));
+                Enabled ? Gfx.Mix(Theme.ForeMuted, Theme.AccentText, ov * 0.35f) : Theme.DisabledText,
+                Math.Max(1f, Gfx.Scale(this) * 1.5f), 180f * ov);
 
             if (InputMode.Keyboard && Focused && Enabled)
             {
@@ -1595,38 +1935,46 @@ namespace WallpaperChanger
     // drift apart the first time a colour changes.
     internal static class SwitchDraw
     {
-        public static void Draw(Graphics g, Control c, RectangleF box, bool on,
-            bool hover, bool enabled, bool focused)
+        // knob: 0 = off, 1 = on (animated by the caller); hover: 0..1.
+        public static void Draw(Graphics g, Control c, RectangleF box, float knob,
+            float hover, bool enabled, bool focused)
         {
-            Gfx.FillRound(g, box, box.Height / 2f, enabled
-                ? (on ? (hover ? Theme.SolidHover : Theme.Solid) : (hover ? Theme.SwitchHover : Theme.Border))
-                : Theme.DisabledBorder);
+            float k = Gfx.Clamp01(knob);
+            float h = Gfx.Clamp01(hover);
+            Color offTrack = Gfx.Mix(Theme.Border, Theme.SwitchHover, h);
+            Color onTrack = Gfx.Mix(Theme.Solid, Theme.SolidHover, h);
+            Gfx.FillRound(g, box, box.Height / 2f,
+                enabled ? Gfx.Mix(offTrack, onTrack, k) : Theme.DisabledBorder);
 
-            int knob = Gfx.S(c, Theme.SwitchKnob);
-            float kx = on ? (box.Right - knob - Gfx.S(c, 3)) : box.X + Gfx.S(c, 3);
-            float ky = box.Y + (box.Height - knob) / 2f;
+            int size = Gfx.S(c, Theme.SwitchKnob);
+            float offX = box.X + Gfx.S(c, 3);
+            float onX = box.Right - size - Gfx.S(c, 3);
+            float kx = offX + (onX - offX) * k;
+            float ky = box.Y + (box.Height - size) / 2f;
             using (SolidBrush shadow = new SolidBrush(Color.FromArgb(38, 0, 0, 0)))
             {
-                g.FillEllipse(shadow, kx, ky + 1f, knob, knob);
+                g.FillEllipse(shadow, kx, ky + 1f, size, size);
             }
             // On a lit track the knob takes the ink colour the button label
             // uses (white on the light theme's deep rust, dark ink on the dark
             // theme's amber); off, it stays paper white on the grey track.
             Color knobInk = !enabled
                 ? Color.FromArgb(200, 255, 255, 255)
-                : (on ? Theme.AccentFore : Color.White);
+                : Gfx.Mix(Color.White, Theme.AccentFore, k);
             using (SolidBrush b = new SolidBrush(knobInk))
             {
-                g.FillEllipse(b, kx, ky, knob, knob);
+                g.FillEllipse(b, kx, ky, size, size);
             }
             if (InputMode.Keyboard && focused && enabled) Gfx.FocusRing(g, box, box.Height / 2f, c);
         }
     }
 
-    internal class ToggleSwitch : Control, IThemed
+    internal class ToggleSwitch : Control, IThemed, IMotionHost
     {
         private bool isOn;
         private bool hover;
+        private readonly MotionValue knobT = new MotionValue(0f);
+        private readonly MotionValue hoverT = new MotionValue(0f);
 
         public event EventHandler CheckedChanged;
 
@@ -1637,10 +1985,21 @@ namespace WallpaperChanger
             {
                 if (isOn == value) return;
                 isOn = value;
+                AnimateKnob(true);
                 Invalidate();
                 EventHandler h = CheckedChanged;
                 if (h != null) h(this, EventArgs.Empty);
             }
+        }
+
+        private void AnimateKnob(bool animate)
+        {
+            float target = isOn ? 1f : 0f;
+            if (animate && Motion.CanAnimate(this))
+            {
+                if (knobT.To(target, 190f, MotionEase.OutCubic)) Motion.Pump(this);
+            }
+            else knobT.Snap(target);
         }
 
         public ToggleSwitch()
@@ -1654,8 +2013,30 @@ namespace WallpaperChanger
 
         public void ApplyTheme() { Invalidate(); }
 
-        protected override void OnMouseEnter(EventArgs e) { hover = true; base.OnMouseEnter(e); Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; base.OnMouseLeave(e); Invalidate(); }
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= knobT.Step(now);
+            live |= hoverT.Step(now);
+            if (live) Invalidate();
+            return live;
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hover = true;
+            base.OnMouseEnter(e);
+            if (hoverT.To(1f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = false;
+            base.OnMouseLeave(e);
+            if (hoverT.To(0f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -1688,7 +2069,7 @@ namespace WallpaperChanger
             g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
 
             SwitchDraw.Draw(g, this, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f),
-                isOn, hover, Enabled, Focused);
+                knobT.Value, hoverT.Value, Enabled, Focused);
         }
     }
 
@@ -1697,9 +2078,10 @@ namespace WallpaperChanger
     // Self-painted progress for the update card. Value is per-mille (0..1000),
     // not a percentage: the download callback fires on the worker thread and a
     // whole percent would visibly jump between repaints on a fast mirror.
-    internal class ProgressBar : Control, IThemed
+    internal class ProgressBar : Control, IThemed, IMotionHost
     {
         private int value;
+        private readonly MotionValue shown = new MotionValue(0f);
 
         public int Value
         {
@@ -1709,8 +2091,24 @@ namespace WallpaperChanger
                 int v = Math.Max(0, Math.Min(1000, value));
                 if (v == this.value) return;
                 this.value = v;
+                float target = v / 1000f;
+                if (Motion.CanAnimate(this))
+                {
+                    // The download callback arrives in 150 ms slices; easing
+                    // the fill over that gap keeps the bar moving continuously
+                    // instead of hopping between whole-percent steps.
+                    if (shown.To(target, 210f, MotionEase.OutCubic)) Motion.Pump(this);
+                }
+                else shown.Snap(target);
                 Invalidate();
             }
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = shown.Step(now);
+            if (live) Invalidate();
+            return live;
         }
 
         public ProgressBar()
@@ -1747,8 +2145,9 @@ namespace WallpaperChanger
 
             float rad = Math.Min(Height / 2f, Gfx.S(this, 3));
             Gfx.FillRound(g, new RectangleF(0, 0, Width, Height), rad, Theme.Border);
-            if (value <= 0) return;
-            float w = Width * value / 1000f;
+            float frac = Gfx.Clamp01(shown.Value);
+            if (frac <= 0f) return;
+            float w = Width * frac;
             if (w < Height) w = Math.Min(Height, Width);
             if (w > Width) w = Width;
             Gfx.FillRound(g, new RectangleF(0, 0, w, Height), rad, Theme.Accent);
@@ -1757,7 +2156,7 @@ namespace WallpaperChanger
 
     // ---- left nav rail --------------------------------------------------
 
-    internal class NavRail : Control, IThemed
+    internal class NavRail : Control, IThemed, IMotionHost
     {
         // The bottom card is the rotation switch: state on the first line
         // (dot + "Rotating" / "Paused"), the action it performs on the second
@@ -1782,6 +2181,12 @@ namespace WallpaperChanger
         private bool rotating = true;
         private string pauseText = "";
         private BtnKind buttonKind = BtnKind.Secondary;
+        // The selected fill glides between rail items instead of hopping.
+        private readonly MotionValue selPos = new MotionValue(0f);
+        private readonly MotionValue itemHotT = new MotionValue(0f);
+        private readonly MotionValue cardHoverT = new MotionValue(0f);
+        private readonly MotionValue cardPressT = new MotionValue(0f);
+        private readonly MotionValue rotT = new MotionValue(1f);
 
         public event EventHandler SelectedIndexChanged;
         public event EventHandler PauseClicked;
@@ -1802,13 +2207,36 @@ namespace WallpaperChanger
         public bool Rotating
         {
             get { return rotating; }
-            set { if (rotating == value) return; rotating = value; Invalidate(); }
+            set
+            {
+                if (rotating == value) return;
+                rotating = value;
+                float target = rotating ? 1f : 0f;
+                if (Motion.CanAnimate(this))
+                {
+                    if (rotT.To(target, 240f, MotionEase.OutCubic)) Motion.Pump(this);
+                }
+                else rotT.Snap(target);
+                Invalidate();
+            }
         }
 
         public string PauseText
         {
             get { return pauseText; }
             set { pauseText = value ?? ""; Invalidate(); }
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= selPos.Step(now);
+            live |= itemHotT.Step(now);
+            live |= cardHoverT.Step(now);
+            live |= cardPressT.Step(now);
+            live |= rotT.Step(now);
+            if (live) Invalidate();
+            return live;
         }
 
         public BtnKind ButtonKind
@@ -1820,7 +2248,13 @@ namespace WallpaperChanger
         public string[] Items
         {
             get { return items; }
-            set { items = value ?? new string[0]; LayoutChildren(); Invalidate(); }
+            set
+            {
+                items = value ?? new string[0];
+                LayoutChildren();
+                selPos.Snap(Math.Max(0, Math.Min(selected, Math.Max(0, items.Length - 1))));
+                Invalidate();
+            }
         }
 
         public IconKind[] Icons
@@ -1837,6 +2271,11 @@ namespace WallpaperChanger
                 int v = items.Length == 0 ? 0 : Math.Max(0, Math.Min(items.Length - 1, value));
                 if (v == selected) return;
                 selected = v;
+                if (Motion.CanAnimate(this))
+                {
+                    if (selPos.To(v, 260f, MotionEase.OutCubic)) Motion.Pump(this);
+                }
+                else selPos.Snap(v);
                 Invalidate();
                 EventHandler h = SelectedIndexChanged;
                 if (h != null) h(this, EventArgs.Empty);
@@ -1881,9 +2320,20 @@ namespace WallpaperChanger
             bool card = cardRect.Contains(e.Location);
             if (idx != hotIndex || card != hotCard)
             {
+                bool indexChanged = idx != hotIndex;
                 hotIndex = idx;
                 hotCard = card;
                 Cursor = (idx >= 0 || card) ? Cursors.Hand : Cursors.Default;
+                if (indexChanged)
+                {
+                    itemHotT.Snap(0f);
+                    if (idx >= 0 && Motion.CanAnimate(this))
+                    {
+                        itemHotT.To(1f, 140f, MotionEase.OutCubic);
+                        Motion.Pump(this);
+                    }
+                }
+                if (cardHoverT.To(card ? 1f : 0f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
                 Invalidate();
             }
         }
@@ -1895,6 +2345,10 @@ namespace WallpaperChanger
             hotCard = false;
             cardDown = false;
             Cursor = Cursors.Default;
+            itemHotT.Snap(0f);
+            cardHoverT.To(0f, 140f, MotionEase.OutCubic);
+            cardPressT.To(0f, 120f, MotionEase.OutCubic);
+            Motion.Pump(this);
             Invalidate();
         }
 
@@ -1905,6 +2359,7 @@ namespace WallpaperChanger
             if (cardRect.Contains(e.Location))
             {
                 cardDown = true;
+                if (cardPressT.To(1f, 70f, MotionEase.OutCubic)) Motion.Pump(this);
                 Invalidate();
                 return;
             }
@@ -1917,6 +2372,8 @@ namespace WallpaperChanger
             base.OnMouseUp(e);
             if (!cardDown) return;
             cardDown = false;
+            cardPressT.To(0f, 130f, MotionEase.OutCubic);
+            Motion.Pump(this);
             Invalidate();
             if (cardRect.Contains(e.Location))
             {
@@ -1944,16 +2401,30 @@ namespace WallpaperChanger
             Font fBold = Theme.UiFont(Theme.FsBody, Theme.WeightSemiBold, DeviceDpi);
             float rad = Gfx.S(this, Theme.RadRailItem);
 
+            int count = itemRects.Count;
+            float spos = count > 0 ? Math.Max(0f, Math.Min(count - 1f, selPos.Value)) : 0f;
+            if (count > 0)
+            {
+                int a = (int)Math.Floor(spos);
+                if (a < 0) a = 0;
+                if (a > count - 1) a = count - 1;
+                int b = Math.Min(count - 1, a + 1);
+                RectangleF sa = itemRects[a];
+                RectangleF sb = itemRects[b];
+                RectangleF slide = Gfx.LerpRect(sa, sb, spos - a);
+                Gfx.FillRound(g, slide, rad, Theme.AccentSoft);
+            }
+
             for (int i = 0; i < itemRects.Count; i++)
             {
                 Rectangle rc = itemRects[i];
-                bool sel = i == selected;
-                bool hot = i == hotIndex;
-                if (sel) Gfx.FillRound(g, rc, rad, Theme.AccentSoft);
-                else if (hot) Gfx.FillRound(g, rc, rad, Theme.Hover);
+                float sw = 1f - Math.Min(1f, Math.Abs(i - spos));
+                float hv = i == hotIndex ? Gfx.Clamp01(itemHotT.Value) : 0f;
+                if (sw <= 0.01f && hv > 0.001f)
+                    Gfx.FillRound(g, rc, rad, Gfx.Fade(Theme.Hover, hv));
 
-                Color ink = sel ? Theme.Fore : (hot ? Theme.Fore : Theme.ForeMuted);
-                Color iconInk = sel ? Theme.AccentText : ink;
+                Color ink = Gfx.Mix(Theme.ForeMuted, Theme.Fore, Math.Max(sw, hv));
+                Color iconInk = Gfx.Mix(ink, Theme.AccentText, sw);
                 int iconS = Gfx.S(this, 17);
                 if (i < icons.Length)
                 {
@@ -1961,7 +2432,7 @@ namespace WallpaperChanger
                         new RectangleF(rc.X + Gfx.S(this, 12), rc.Y + (rc.Height - iconS) / 2f, iconS, iconS),
                         iconInk, Math.Max(1f, Gfx.Scale(this) * 1.5f));
                 }
-                Gfx.Text(g, i < items.Length ? items[i] : "", sel ? fBold : f, ink,
+                Gfx.Text(g, i < items.Length ? items[i] : "", i == selected ? fBold : f, ink,
                     new Rectangle(rc.X + Gfx.S(this, 12) + iconS + Gfx.S(this, 10), rc.Y,
                         Math.Max(0, rc.Width - iconS - Gfx.S(this, 34)), rc.Height),
                     Gfx.Ellipsis(Gfx.LeftMid));
@@ -1974,9 +2445,11 @@ namespace WallpaperChanger
                 Math.Max(0, cardRect.Width - 1f), Math.Max(0, cardRect.Height - 1f));
             // Live rotation reads green, paused reads red. The safelight accent
             // stays on actions and selection; state is its own semantic pair.
-            Color stateColor = rotating ? Theme.Ok : Theme.Warn;
-            Gfx.FillRound(g, cr, cRad, (hotCard || cardDown) ? Theme.Hover : Theme.Surface);
-            Gfx.FillRound(g, cr, cRad, Color.FromArgb(22, stateColor));
+            float rv = Gfx.Clamp01(rotT.Value);
+            Color stateColor = Gfx.Mix(Theme.Warn, Theme.Ok, rv);
+            float heat = Math.Max(Gfx.Clamp01(cardHoverT.Value), Gfx.Clamp01(cardPressT.Value));
+            Gfx.FillRound(g, cr, cRad, Gfx.Mix(Theme.Surface, Theme.Hover, heat));
+            Gfx.FillRound(g, cr, cRad, Gfx.Fade(stateColor, 22f / 255f));
             Gfx.StrokeRound(g, cr, cRad, stateColor, 1f);
 
             int px = cardRect.X + Gfx.S(this, 13);
@@ -1994,9 +2467,10 @@ namespace WallpaperChanger
                 new Rectangle(px + dot + Gfx.S(this, 8), line1Y,
                     Math.Max(0, iconX - Gfx.S(this, 8) - (px + dot + Gfx.S(this, 8))), Gfx.S(this, 20)),
                 Gfx.Ellipsis(Gfx.LeftMid));
-            IconPainter.Draw(g, rotating ? IconKind.Pause : IconKind.Play,
-                new RectangleF(iconX, line1Y + (Gfx.S(this, 20) - iconW) / 2f, iconW, iconW),
-                stateColor, Math.Max(1f, Gfx.Scale(this) * 1.5f));
+            RectangleF iconRect = new RectangleF(iconX, line1Y + (Gfx.S(this, 20) - iconW) / 2f, iconW, iconW);
+            float strokeW = Math.Max(1f, Gfx.Scale(this) * 1.5f);
+            if (rv > 0.02f) IconPainter.Draw(g, IconKind.Pause, iconRect, Gfx.Fade(stateColor, rv), strokeW);
+            if (rv < 0.98f) IconPainter.Draw(g, IconKind.Play, iconRect, Gfx.Fade(stateColor, 1f - rv), strokeW);
 
             if (CountdownCaption.Length > 0)
             {
@@ -2013,7 +2487,7 @@ namespace WallpaperChanger
 
     // ---- bottom status bar ----------------------------------------------
 
-    internal class StatusBar : Control, IThemed
+    internal class StatusBar : Control, IThemed, IMotionHost
     {
         private readonly FlatButton saveBtn;
         private string mainText = "";
@@ -2021,11 +2495,34 @@ namespace WallpaperChanger
         private string autoSavedText = "";
         private string dirtyText = "";
         private string notice = "";
+        private string noticeShown = "";
         private bool noticeError;
         private bool dirty;
         private bool healthy = true;
+        // 1 = notice in place, 0 = gone. noticeShown keeps the outgoing text
+        // while it slides away so clearing the logical notice is never a cut.
+        private readonly MotionValue noticeVis = new MotionValue(0f);
+        // 0 = paused/warn, 1 = rotating/ok; one-shot envelope for the dot.
+        private readonly MotionValue healthyT = new MotionValue(1f);
+        private readonly MotionValue pulseT = new MotionValue(1f);
 
         public event EventHandler SaveClicked;
+
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= noticeVis.Step(now);
+            live |= healthyT.Step(now);
+            live |= pulseT.Step(now);
+            bool cleared = false;
+            if (!noticeVis.Active && notice.Length == 0 && noticeShown.Length > 0)
+            {
+                noticeShown = "";
+                cleared = true;
+            }
+            if (live || cleared) Invalidate();
+            return live;
+        }
 
         public StatusBar()
         {
@@ -2068,7 +2565,35 @@ namespace WallpaperChanger
         public string Notice
         {
             get { return notice; }
-            set { notice = value ?? ""; Invalidate(); }
+            set
+            {
+                string next = value ?? "";
+                if (next == notice) return;
+                notice = next;
+                bool animate = Motion.CanAnimate(this);
+                if (next.Length > 0)
+                {
+                    noticeShown = next;
+                    if (animate)
+                    {
+                        if (noticeVis.To(1f, 220f, MotionEase.OutCubic)) Motion.Pump(this);
+                    }
+                    else noticeVis.Snap(1f);
+                }
+                else
+                {
+                    if (animate && noticeShown.Length > 0 && noticeVis.Value > 0.01f)
+                    {
+                        if (noticeVis.To(0f, 130f, MotionEase.OutCubic)) Motion.Pump(this);
+                    }
+                    else
+                    {
+                        noticeShown = "";
+                        noticeVis.Snap(0f);
+                    }
+                }
+                Invalidate();
+            }
         }
 
         public bool NoticeIsError
@@ -2092,7 +2617,25 @@ namespace WallpaperChanger
         public bool Healthy
         {
             get { return healthy; }
-            set { healthy = value; Invalidate(); }
+            set
+            {
+                if (healthy == value) return;
+                healthy = value;
+                float target = healthy ? 1f : 0f;
+                if (Motion.CanAnimate(this))
+                {
+                    healthyT.To(target, 240f, MotionEase.InOutCubic);
+                    pulseT.Snap(0f);
+                    pulseT.To(1f, 420f, MotionEase.Linear);
+                    Motion.Pump(this);
+                }
+                else
+                {
+                    healthyT.Snap(target);
+                    pulseT.Snap(1f);
+                }
+                Invalidate();
+            }
         }
 
         public bool Dirty
@@ -2173,34 +2716,47 @@ namespace WallpaperChanger
             }
 
             // ---- transient notice, right-aligned before whatever is on the right
-            int noticeX = int.MaxValue;
-            int need = notice.Length > 0 ? TextRenderer.MeasureText(notice, fn).Width + Gfx.S(this, 18) : 0;
-            if (notice.Length > 0)
+            float nt = Gfx.Clamp01(noticeVis.Value);
+            bool hasNotice = noticeShown.Length > 0 && nt > 0.001f;
+            int need = hasNotice ? TextRenderer.MeasureText(noticeShown, fn).Width + Gfx.S(this, 18) : 0;
+            if (hasNotice)
             {
                 int avail = rightStop - padLeft - Gfx.S(this, 120);
                 int show = Math.Min(need, Math.Max(0, avail));
                 if (show >= Gfx.S(this, 48))
                 {
-                    noticeX = rightStop - show;
-                    int nd = Gfx.S(this, 6);
+                    // Reserve the settled box so the status line does not jump
+                    // while the notice slides in/out inside the right-hand gap.
+                    int finalX = rightStop - show;
+                    int slide = (int)Math.Round((1f - nt) * Gfx.S(this, 8));
+                    int nd0 = Gfx.S(this, 6);
+                    float ds = nd0 * (0.45f + 0.55f * nt);
                     Color ink = noticeError ? Theme.Warn : Theme.Ok;
-                    using (SolidBrush b = new SolidBrush(ink))
+                    using (SolidBrush b = new SolidBrush(Gfx.Fade(ink, Math.Min(1f, nt * 1.25f))))
                     {
-                        g.FillEllipse(b, noticeX, cy - nd / 2f, nd, nd);
+                        g.FillEllipse(b, finalX + slide + (nd0 - ds) / 2f, cy - ds / 2f, ds, ds);
                     }
-                    Gfx.Text(g, notice, fn, ink,
-                        new Rectangle(noticeX + nd + Gfx.S(this, 7), 0,
-                            Math.Max(0, show - nd - Gfx.S(this, 7)), Height),
+                    // GDI text has no alpha channel; the notice acknowledges
+                    // itself with the dot growing and the pair sliding a few
+                    // pixels out of the gap, then settling fully opaque.
+                    Gfx.Text(g, noticeShown, fn, ink,
+                        new Rectangle(finalX + slide + nd0 + Gfx.S(this, 7), 0,
+                            Math.Max(0, show - nd0 - Gfx.S(this, 7)), Height),
                         Gfx.Ellipsis(Gfx.LeftMid));
-                    rightStop = noticeX - Gfx.S(this, 12);
+                    rightStop = finalX - Gfx.S(this, 12);
                 }
             }
 
             // ---- left-hand status: dot + main line + pool caption
             int dot = Gfx.S(this, 8);
-            using (SolidBrush b = new SolidBrush(healthy ? Theme.Ok : Theme.Warn))
+            float hv = Gfx.Clamp01(healthyT.Value);
+            float env = pulseT.Value < 0.999f
+                ? (float)Math.Sin(Math.PI * Gfx.Clamp01(pulseT.Value))
+                : 0f;
+            float dsz = dot * (1f + 0.45f * env);
+            using (SolidBrush b = new SolidBrush(Gfx.Mix(Theme.Warn, Theme.Ok, hv)))
             {
-                g.FillEllipse(b, padLeft, cy - dot / 2f, dot, dot);
+                g.FillEllipse(b, padLeft - (dsz - dot) * 0.5f, cy - dsz * 0.5f, dsz, dsz);
             }
             int x = padLeft + dot + Gfx.S(this, 9);
             int leftMax = Math.Max(x, rightStop);
@@ -2244,7 +2800,7 @@ namespace WallpaperChanger
 
     // ---- title bar ------------------------------------------------------
 
-    internal sealed class WindowBtn : Control, IThemed
+    internal sealed class WindowBtn : Control, IThemed, IMotionHost
     {
         // A property rather than a field: Control is marshal-by-reference, so
         // touching a field from outside the class is what CS1690 warns about.
@@ -2258,6 +2814,7 @@ namespace WallpaperChanger
 
         private IconKind kind;
         private bool hover;
+        private readonly MotionValue hoverT = new MotionValue(0f);
 
         public WindowBtn(IconKind kind, bool isClose)
         {
@@ -2272,23 +2829,44 @@ namespace WallpaperChanger
 
         public void ApplyTheme() { Invalidate(); }
 
-        protected override void OnMouseEnter(EventArgs e) { hover = true; base.OnMouseEnter(e); Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; base.OnMouseLeave(e); Invalidate(); }
+        public bool StepMotion(double now)
+        {
+            bool live = hoverT.Step(now);
+            if (live) Invalidate();
+            return live;
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hover = true;
+            base.OnMouseEnter(e);
+            if (hoverT.To(1f, 120f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = false;
+            base.OnMouseLeave(e);
+            if (hoverT.To(0f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.FormBack);
-            if (hover)
+            float hv = Gfx.Clamp01(hoverT.Value);
+            if (hv > 0.001f)
             {
                 Color back = IsClose ? Theme.CloseHover : Theme.Hover;
-                using (SolidBrush b = new SolidBrush(back))
+                using (SolidBrush b = new SolidBrush(Gfx.Fade(back, hv)))
                 {
                     g.FillRectangle(b, ClientRectangle);
                 }
             }
-            Color ink = (hover && IsClose) ? Color.White : (hover ? Theme.Fore : Theme.ForeMuted);
+            Color ink = Gfx.Mix(Theme.ForeMuted, IsClose ? Color.White : Theme.Fore, hv);
             float size = Gfx.S(this, 15);
             RectangleF box = new RectangleF((Width - size) / 2f, (Height - size) / 2f, size, size);
             IconPainter.Draw(g, Kind, box, ink, Math.Max(1f, Gfx.Scale(this) * 1.3f));
@@ -2688,6 +3266,76 @@ namespace WallpaperChanger
         }
     }
 
+    // A one-shot veil over the page host used for page switches: the new page
+    // arrives through the plaster wall instead of hard-cutting. It is a real
+    // child window so it also covers the pages' own child controls, and it
+    // hides itself the moment the fade lands.
+    // A page switch arrives as a single clean reveal: a solid sheet of the
+    // plaster wall sits over the page host for the swap, then slides away
+    // downward (OutQuart, ~210 ms), uncovering the new page from its header
+    // down. The sheet is an opaque child window rather than an alpha veil so
+    // every page control - including native child HWNDs - is uncovered cleanly,
+    // and it hides itself the moment it leaves the host.
+    internal sealed class PageReveal : Control, IMotionHost
+    {
+        private readonly MotionValue revealT = new MotionValue(1f);
+        private int slideH;
+
+        public PageReveal()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            TabStop = false;
+            Visible = false;
+        }
+
+        public void Play(int durationMs)
+        {
+            slideH = Height;
+            if (Motion.Reduced || slideH <= 0)
+            {
+                Visible = false;
+                return;
+            }
+            // Setting Visible first creates the child HWND, so the first page
+            // switch already has a sheet to paint with.
+            Visible = true;
+            if (!IsHandleCreated) return;
+            BringToFront();
+            revealT.Snap(0f);
+            revealT.To(1f, durationMs, MotionEase.OutQuart);
+            Motion.Pump(this);
+            Invalidate();
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = revealT.Step(now);
+            if (!revealT.Active && revealT.Value >= 0.999f)
+            {
+                if (Visible) Visible = false;
+                return false;
+            }
+            if (live)
+            {
+                int top = (int)Math.Round(revealT.Value * slideH);
+                SetBounds(Left, top, Width, Height);
+                Invalidate();
+            }
+            return live;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent) { }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            using (SolidBrush b = new SolidBrush(Theme.FormBack))
+            {
+                e.Graphics.FillRectangle(b, ClientRectangle);
+            }
+        }
+    }
+
     // Page title + one-line description, per the design's "pane-head".
     internal class PageHead : Control, IThemed
     {
@@ -3024,7 +3672,7 @@ namespace WallpaperChanger
     // The public surface is unchanged (SetRows / PreferredHeight /
     // ItemClicked), so the card's sizing rules and the host's row mapping keep
     // working.
-    internal class HistoryList : Control, IThemed
+    internal class HistoryList : Control, IThemed, IMotionHost
     {
         private const int MaxTiles = 5;
         // Design pixels, scaled at use: they used to be applied raw, so the
@@ -3036,11 +3684,21 @@ namespace WallpaperChanger
         private int PadPx { get { return Gfx.S(this, PadPxDesign); } }
 
         private Image[] thumbs = new Image[0];
+        // The outgoing filmstrip while a print-change sweep is in flight. It
+        // keeps its own geometry so a strip that grew from one tile to two
+        // does not redraw the old single tile in the new two-tile slot.
+        private Image[] oldThumbs;
         private int currentIndex = -1;
+        private int oldCurrent = -1;
         private string emptyText = "";
         private string caption = "";
         private int hotIndex = -1;
         private readonly List<Rectangle> tiles = new List<Rectangle>();
+        private readonly List<Rectangle> oldTiles = new List<Rectangle>();
+        private readonly MotionValue swapT = new MotionValue(1f);
+        private readonly MotionValue ringPos = new MotionValue(0f);
+        private readonly MotionValue hotT = new MotionValue(0f);
+        private int sweepDir = 1;
 
         public event EventHandler ItemClicked;
 
@@ -3074,31 +3732,88 @@ namespace WallpaperChanger
             set { caption = value ?? ""; Relayout(); Invalidate(); }
         }
 
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= swapT.Step(now);
+            live |= ringPos.Step(now);
+            live |= hotT.Step(now);
+            if (!swapT.Active && oldThumbs != null)
+            {
+                DisposeOld();
+                live = true;
+            }
+            if (live) Invalidate();
+            return live;
+        }
+
         // Entries in display order (newest first); current is a position in the
         // same array. Names and metas are still accepted - the host builds them
         // for the click mapping - but the tiles show only the pictures.
         public void SetRows(string[] displayNames, string[] displayMetas, Image[] displayThumbs, int current)
         {
-            // ThumbCache.Get hands out a NEW Bitmap on every call, so replacing
-            // the array without disposing the old one leaked five 264x148 bitmaps
-            // per history rebuild - i.e. per wallpaper switch, on a tray app that
-            // runs for weeks. Only images this control owns are disposed: a caller
-            // that passes the same instance twice still survives because the old
-            // array is replaced wholesale.
+            SetRows(displayNames, displayMetas, displayThumbs, current, 0);
+        }
+
+        // sweepDirection: 0 = settle immediately (startup, language change,
+        // late thumbnail); +1 = forward step, new strip sweeps in from the
+        // right; -1 = backward step, sweeps in from the left. Advances the
+        // safelight ring from the old current slot to the new one.
+        public void SetRows(string[] displayNames, string[] displayMetas, Image[] displayThumbs,
+            int current, int sweepDirection)
+        {
+            Image[] incoming = displayThumbs ?? new Image[0];
             Image[] previous = thumbs;
-            thumbs = displayThumbs ?? new Image[0];
-            if (previous != null && !ReferenceEquals(previous, thumbs))
+            // An interrupted swap drops its old snapshot; the new outgoing
+            // snapshot is the frame that was actually on screen.
+            DisposeOld();
+            bool sweep = sweepDirection != 0 && incoming.Length > 0 && previous.Length > 0
+                && !ReferenceEquals(previous, incoming) && Motion.CanAnimate(this);
+            if (sweep)
             {
-                foreach (Image img in previous)
-                {
-                    if (img == null) continue;
-                    try { img.Dispose(); } catch { }
-                }
+                oldThumbs = previous;
+                oldTiles.Clear();
+                oldTiles.AddRange(tiles);
+                oldCurrent = currentIndex;
+                sweepDir = sweepDirection < 0 ? -1 : 1;
+                float startRing = oldCurrent >= 0 && oldCurrent < oldTiles.Count ? oldCurrent : 0f;
+                ringPos.Snap(startRing);
+                ringPos.To(Math.Max(0, current), 460f, MotionEase.OutCubic);
+                swapT.Snap(0f);
+                swapT.To(1f, 480f, MotionEase.OutQuart);
+                Motion.Pump(this);
             }
+            else
+            {
+                if (previous != null && !ReferenceEquals(previous, incoming)) DisposeImages(previous);
+                ringPos.Snap(Math.Max(0, current));
+                swapT.Snap(1f);
+            }
+            thumbs = incoming;
             currentIndex = current;
             hotIndex = -1;
+            hotT.Snap(0f);
             Relayout();
             Invalidate();
+        }
+
+        private void DisposeOld()
+        {
+            if (oldThumbs == null) return;
+            DisposeImages(oldThumbs);
+            oldThumbs = null;
+            oldTiles.Clear();
+            oldCurrent = -1;
+        }
+
+        private static void DisposeImages(Image[] images)
+        {
+            if (images == null) return;
+            foreach (Image img in images)
+            {
+                if (img == null) continue;
+                try { img.Dispose(); } catch { }
+            }
         }
 
         // Height one row of tiles needs, plus the strip's padding and caption,
@@ -3190,6 +3905,12 @@ namespace WallpaperChanger
             if (i == hotIndex) return;
             hotIndex = i;
             Cursor = i >= 0 ? Cursors.Hand : Cursors.Default;
+            hotT.Snap(0f);
+            if (i >= 0 && Motion.CanAnimate(this))
+            {
+                hotT.To(1f, 150f, MotionEase.OutCubic);
+                Motion.Pump(this);
+            }
             Invalidate();
         }
 
@@ -3199,6 +3920,7 @@ namespace WallpaperChanger
             Cursor = Cursors.Default;
             if (hotIndex < 0) return;
             hotIndex = -1;
+            hotT.Snap(0f);
             Invalidate();
         }
 
@@ -3225,49 +3947,39 @@ namespace WallpaperChanger
             if (h != null) h(this, EventArgs.Empty);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        private static RectangleF RingRect(List<Rectangle> rects, float index)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
+            if (rects.Count == 0) return RectangleF.Empty;
+            float p = Math.Max(0f, Math.Min(rects.Count - 1f, index));
+            int a = (int)Math.Floor(p);
+            if (a < 0) a = 0;
+            if (a > rects.Count - 1) a = rects.Count - 1;
+            int b = Math.Min(rects.Count - 1, a + 1);
+            RectangleF ra = rects[a];
+            RectangleF rb = rects[b];
+            return Gfx.LerpRect(ra, rb, p - a);
+        }
 
-            if (Count == 0)
+        private void DrawTiles(Graphics g, Image[] imgs, List<Rectangle> rects, int cur,
+            float ringIndex, float rad, int hot, float hotVal)
+        {
+            for (int i = 0; i < rects.Count && i < imgs.Length; i++)
             {
-                if (emptyText.Length > 0)
-                {
-                    Gfx.Text(g, emptyText, Theme.UiFont(this, Theme.FsSub), Theme.ForeMuted,
-                        new Rectangle(Gfx.S(this, 4), 0, Math.Max(0, Width - Gfx.S(this, 8)),
-                            Math.Max(Gfx.S(this, 28), Height)),
-                        Gfx.LeftMid);
-                }
-                return;
-            }
-
-            // The caption sits directly under the tiles, indented to line up
-            // with the first tile's left edge.
-            if (caption.Length > 0)
-            {
-                Gfx.Text(g, caption, Theme.UiFont(this, Theme.FsCap), Theme.ForeMuted,
-                    new Rectangle(PadPx, PadPx + TileH() + Gfx.S(this, 4),
-                        Math.Max(0, Width - PadPx * 2), Gfx.S(this, 18)),
-                    Gfx.Ellipsis(Gfx.LeftMid));
-            }
-
-            float rad = Gfx.S(this, Theme.RadTile);
-            for (int i = 0; i < tiles.Count && i < thumbs.Length; i++)
-            {
-                Rectangle rc = tiles[i];
-                bool cur = i == currentIndex;
+                Rectangle rc = rects[i];
+                bool isCur = i == cur;
+                bool isHot = i == hot && !isCur;
                 RectangleF rr = new RectangleF(rc.X, rc.Y, rc.Width, rc.Height);
 
                 // The picture fills the tile (object-fit: cover).
-                Image img = thumbs[i];
+                Image img = imgs[i];
                 if (img != null)
                 {
                     GraphicsState st = g.Save();
                     using (GraphicsPath clip = Gfx.Round(rr, rad))
                     {
-                        g.SetClip(clip);
+                        // Intersect (not replace) so the caller's sweep clip
+                        // stays in force while each tile is rounded.
+                        g.SetClip(clip, CombineMode.Intersect);
                         float scale = Math.Max((float)rc.Width / img.Width, (float)rc.Height / img.Height);
                         float dw = img.Width * scale, dh = img.Height * scale;
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -3280,41 +3992,113 @@ namespace WallpaperChanger
                     Gfx.FillRound(g, rr, rad, Theme.TilePlaceholder);
                 }
 
+                float hv = isHot ? Gfx.Clamp01(hotVal) : 0f;
                 // The print currently on the wall carries a safelight ring and
-                // a light wash; hovering another tile lifts it quietly.
-                if (cur)
+                // a light wash; hovering another tile lifts it quietly (tint +
+                // border, no geometry shift that would clip at the card top).
+                if (isCur)
                 {
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(34, Theme.Accent)))
-                    {
-                        using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
-                    }
+                    using (SolidBrush b = new SolidBrush(Gfx.Fade(Theme.Accent, 34f / 255f)))
+                    using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
                 }
-                else if (i == hotIndex)
+                else if (hv > 0.001f)
                 {
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(26, Theme.Fore)))
-                    {
-                        using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
-                    }
+                    using (SolidBrush b = new SolidBrush(Gfx.Fade(Theme.Fore, (26f / 255f) * hv)))
+                    using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
                 }
 
-                Gfx.StrokeRound(g, rr, rad,
-                    cur ? Theme.Accent : Theme.Border, cur ? 2f : 1f);
+                Color border = isCur ? Theme.Accent : Gfx.Mix(Theme.Border, Theme.ForeMuted, hv * 0.65f);
+                Gfx.StrokeRound(g, rr, rad, border, isCur ? 2f : 1f);
+            }
+
+            if (cur >= 0 && cur < rects.Count)
+            {
+                // Glides from the old current slot to the new one during a
+                // print-change sweep; at rest it coincides with the current
+                // tile's own accent border.
+                RectangleF ring = RingRect(rects, ringIndex);
+                Gfx.StrokeRound(g, ring, rad, Theme.Accent, 2f);
             }
         }
-    }
 
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
+
+            if (Count == 0 && oldThumbs == null)
+            {
+                if (emptyText.Length > 0)
+                {
+                    Gfx.Text(g, emptyText, Theme.UiFont(this, Theme.FsSub), Theme.ForeMuted,
+                        new Rectangle(Gfx.S(this, 4), 0, Math.Max(0, Width - Gfx.S(this, 8)),
+                            Math.Max(Gfx.S(this, 28), Height)),
+                        Gfx.LeftMid);
+                }
+                return;
+            }
+
+            float rad = Gfx.S(this, Theme.RadTile);
+            if (oldThumbs != null)
+            {
+                // Old strip underneath, new strip swept in from the side with
+                // a safelight line at the leading edge.
+                DrawTiles(g, oldThumbs, oldTiles, oldCurrent, oldCurrent, rad, -1, 0f);
+                float tt = Gfx.Clamp01(swapT.Value);
+                RectangleF strip = new RectangleF(0f, 0f, Width, Math.Max(1, TileH()));
+                RectangleF reveal = Gfx.RevealRect(strip, tt, sweepDir);
+                GraphicsState st = g.Save();
+                g.SetClip(reveal);
+                DrawTiles(g, thumbs, tiles, currentIndex, ringPos.Value, rad, hotIndex, hotT.Value);
+                g.Restore(st);
+                float edge = Gfx.SweepEdge(strip, tt, sweepDir);
+                float wave = (float)Math.Sin(Math.PI * tt);
+                Gfx.SweepLine(g, strip, edge, wave, Gfx.S(this, 2.4f));
+            }
+            else
+            {
+                float ring = currentIndex >= 0 ? ringPos.Value : 0f;
+                DrawTiles(g, thumbs, tiles, currentIndex, ring, rad, hotIndex, hotT.Value);
+            }
+
+            // The caption sits directly under the tiles, indented to line up
+            // with the first tile's left edge.
+            if (caption.Length > 0)
+            {
+                Gfx.Text(g, caption, Theme.UiFont(this, Theme.FsCap), Theme.ForeMuted,
+                    new Rectangle(PadPx, PadPx + TileH() + Gfx.S(this, 4),
+                        Math.Max(0, Width - PadPx * 2), Gfx.S(this, 18)),
+                    Gfx.Ellipsis(Gfx.LeftMid));
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                DisposeOld();
+                DisposeImages(thumbs);
+                thumbs = new Image[0];
+            }
+            base.Dispose(disposing);
+        }
+    }
 
     // ---- preview thumbnail ----------------------------------------------
 
     // The design's ".shot": a rounded 16:9 thumbnail of the current
     // wallpaper, cropped to fill (object-fit:cover), with an optional pill
     // floating in the top-left corner.
-    internal class PreviewBox : Control, IThemed
+    internal class PreviewBox : Control, IThemed, IMotionHost
     {
         private Image image;
+        private Image oldImage;
         private string pill = "";
         private string caption = "";
         private string emptyText = "";
+        private readonly MotionValue swapT = new MotionValue(1f);
+        private int sweepDir = 1;
 
         public PreviewBox()
         {
@@ -3323,21 +4107,42 @@ namespace WallpaperChanger
             BackColor = Theme.Surface;
         }
 
+        // Direction of the next print change: +1 (next / forward) sweeps the
+        // new print in from the right, -1 (previous) from the left. Set by the
+        // host just before assigning a new Image.
+        public int SweepDirection
+        {
+            get { return sweepDir; }
+            set { sweepDir = value < 0 ? -1 : 1; }
+        }
+
         public Image Image
         {
             get { return image; }
             set
             {
                 // ThumbCache.Get hands out a NEW Bitmap on every call, so the
-                // previous preview bitmap must be disposed here or every
-                // wallpaper switch leaks its native GDI+ pixel buffer until
-                // the finalizer eventually runs. The box owns its image;
-                // MainForm never shares one instance between controls.
+                // box owns its current and outgoing images and disposes both
+                // when replaced. The previous picture stays alive only for the
+                // length of the print-change sweep.
                 Image previous = image;
+                if (ReferenceEquals(previous, value)) return;
                 image = value;
-                if (previous != null && !ReferenceEquals(previous, value))
+                DisposeOutgoing();
+                if (previous == null || value == null || !Motion.CanAnimate(this))
                 {
-                    try { previous.Dispose(); } catch { }
+                    if (previous != null)
+                    {
+                        try { previous.Dispose(); } catch { }
+                    }
+                    swapT.Snap(1f);
+                }
+                else
+                {
+                    oldImage = previous;
+                    swapT.Snap(0f);
+                    swapT.To(1f, 480f, MotionEase.OutQuart);
+                    Motion.Pump(this);
                 }
                 Invalidate();
             }
@@ -3368,6 +4173,59 @@ namespace WallpaperChanger
             Invalidate();
         }
 
+        public bool StepMotion(double now)
+        {
+            bool live = swapT.Step(now);
+            if (!swapT.Active && oldImage != null)
+            {
+                try { oldImage.Dispose(); } catch { }
+                oldImage = null;
+                live = true;
+            }
+            if (live) Invalidate();
+            return live;
+        }
+
+        private void DisposeOutgoing()
+        {
+            if (oldImage == null) return;
+            try { oldImage.Dispose(); } catch { }
+            oldImage = null;
+        }
+
+        // Draws the picture cover-cropped into the box, intersected with any
+        // clip the caller already set (used for the sweep reveal).
+        private void DrawCover(Graphics g, Image img, RectangleF rr, float rad)
+        {
+            if (img == null || Width <= 2 || Height <= 2) return;
+            float boxAspect = Width / (float)Height;
+            float imgAspect = img.Width / (float)img.Height;
+            int srcW, srcH;
+            if (imgAspect > boxAspect)
+            {
+                srcH = img.Height;
+                srcW = (int)Math.Round(img.Height * boxAspect);
+            }
+            else
+            {
+                srcW = img.Width;
+                srcH = (int)Math.Round(img.Width / boxAspect);
+            }
+            srcW = Math.Max(1, Math.Min(srcW, img.Width));
+            srcH = Math.Max(1, Math.Min(srcH, img.Height));
+            Rectangle src = new Rectangle(
+                (img.Width - srcW) / 2, (img.Height - srcH) / 2, srcW, srcH);
+
+            GraphicsState st = g.Save();
+            using (GraphicsPath clip = Gfx.Round(rr, rad))
+            {
+                g.SetClip(clip, CombineMode.Intersect);
+                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                g.DrawImage(img, new Rectangle(0, 0, Width, Height), src, GraphicsUnit.Pixel);
+            }
+            g.Restore(st);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -3376,39 +4234,40 @@ namespace WallpaperChanger
 
             float rad = Gfx.S(this, 10);
             RectangleF rr = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            bool hasOld = oldImage != null && Width > 2 && Height > 2;
             bool hasImage = image != null && Width > 2 && Height > 2;
             Gfx.FillRound(g, rr, rad, Theme.Subtle);
 
+            if (hasOld) DrawCover(g, oldImage, rr, rad);
             if (hasImage)
             {
-                // Cover, not fit: the frame keeps its 16:9 shape and the
-                // image is trimmed on the loose axis.
-                float boxAspect = Width / (float)Height;
-                float imgAspect = image.Width / (float)image.Height;
-                int srcW, srcH;
-                if (imgAspect > boxAspect)
+                if (hasOld)
                 {
-                    srcH = image.Height;
-                    srcW = (int)Math.Round(image.Height * boxAspect);
+                    // The new print sweeps in from the side over the old one:
+                    // a clip reveal + safelight edge line (the authored moment
+                    // of the app - swapping the picture on the wall).
+                    float tt = Gfx.Clamp01(swapT.Value);
+                    RectangleF bounds = new RectangleF(0f, 0f, Width, Height);
+                    RectangleF reveal = Gfx.RevealRect(bounds, tt, sweepDir);
+                    using (GraphicsPath clip = Gfx.Round(rr, rad))
+                    {
+                        GraphicsState st = g.Save();
+                        g.SetClip(clip, CombineMode.Intersect);
+                        g.SetClip(reveal, CombineMode.Intersect);
+                        DrawCover(g, image, rr, rad);
+                        g.Restore(st);
+                    }
+                    float edge = Gfx.SweepEdge(bounds, tt, sweepDir);
+                    float wave = (float)Math.Sin(Math.PI * tt);
+                    GraphicsState st2 = g.Save();
+                    using (GraphicsPath clip = Gfx.Round(rr, rad)) g.SetClip(clip);
+                    Gfx.SweepLine(g, bounds, edge, wave, Gfx.S(this, 2.4f));
+                    g.Restore(st2);
                 }
                 else
                 {
-                    srcW = image.Width;
-                    srcH = (int)Math.Round(image.Width / boxAspect);
+                    DrawCover(g, image, rr, rad);
                 }
-                srcW = Math.Max(1, Math.Min(srcW, image.Width));
-                srcH = Math.Max(1, Math.Min(srcH, image.Height));
-                Rectangle src = new Rectangle(
-                    (image.Width - srcW) / 2, (image.Height - srcH) / 2, srcW, srcH);
-
-                GraphicsState st = g.Save();
-                using (GraphicsPath clip = Gfx.Round(rr, rad))
-                {
-                    g.SetClip(clip);
-                    g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                    g.DrawImage(image, new Rectangle(0, 0, Width, Height), src, GraphicsUnit.Pixel);
-                }
-                g.Restore(st);
 
                 // Bottom scrim so the file name stays readable over any
                 // picture. Painted as stepped bands: the shim has no gradient
@@ -3419,7 +4278,7 @@ namespace WallpaperChanger
                     GraphicsState st2 = g.Save();
                     using (GraphicsPath clip = Gfx.Round(rr, rad))
                     {
-                        g.SetClip(clip);
+                        g.SetClip(clip, CombineMode.Intersect);
                         // One 1px row per alpha step: overlapping translucent
                         // bands compounded at the seams and showed as stripes.
                         for (int row = 0; row < gh; row++)
@@ -3469,6 +4328,20 @@ namespace WallpaperChanger
                         w, (int)h), Gfx.LeftMid);
             }
         }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                DisposeOutgoing();
+                if (image != null)
+                {
+                    try { image.Dispose(); } catch { }
+                    image = null;
+                }
+            }
+            base.Dispose(disposing);
+        }
     }
 
     // ---- key cap (hotkey capture) ---------------------------------------
@@ -3477,13 +4350,15 @@ namespace WallpaperChanger
     // waits for a key combination. Only Ctrl+digit is meaningful to this
     // program (that is what HotkeyManager can register), so capture accepts
     // exactly that, plus Delete for "none" and Escape to back out.
-    internal sealed class KeyCapButton : Control, IThemed
+    internal sealed class KeyCapButton : Control, IThemed, IMotionHost
     {
         private bool hover;
         private bool capturing;
         private int value = -1;          // -1 none, 0-9 = Ctrl+digit
         private string noneText = "";
         private string captureText = "";
+        private readonly MotionValue hoverT = new MotionValue(0f);
+        private readonly MotionValue capT = new MotionValue(0f);
 
         // Raised when the user commits (including "none"). The host reads
         // Value and persists it.
@@ -3533,6 +4408,11 @@ namespace WallpaperChanger
             capturing = true;
             AnyCapturing = true;
             Focus();
+            if (Motion.CanAnimate(this))
+            {
+                if (capT.To(1f, 180f, MotionEase.OutCubic)) Motion.Pump(this);
+            }
+            else capT.Snap(1f);
             Invalidate();
         }
 
@@ -3541,6 +4421,11 @@ namespace WallpaperChanger
             if (!capturing) return;
             capturing = false;
             AnyCapturing = false;
+            if (Motion.CanAnimate(this))
+            {
+                if (capT.To(0f, 160f, MotionEase.OutCubic)) Motion.Pump(this);
+            }
+            else capT.Snap(0f);
             Invalidate();
         }
 
@@ -3550,8 +4435,30 @@ namespace WallpaperChanger
             Invalidate();
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hover = true; base.OnMouseEnter(e); Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; base.OnMouseLeave(e); Invalidate(); }
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= hoverT.Step(now);
+            live |= capT.Step(now);
+            if (live) Invalidate();
+            return live;
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hover = true;
+            base.OnMouseEnter(e);
+            if (hoverT.To(1f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = false;
+            base.OnMouseLeave(e);
+            if (hoverT.To(0f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -3627,9 +4534,11 @@ namespace WallpaperChanger
             float rad = Gfx.S(this, Theme.RadBtn);
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
 
-            Color back = capturing ? Theme.AccentSoft : (hover ? Theme.Hover : Theme.Surface);
-            Color border = capturing ? Theme.AccentText : Theme.Border;
-            Color fore = capturing ? Theme.AccentText : Theme.Fore;
+            float hv = Gfx.Clamp01(hoverT.Value);
+            float cv = Gfx.Clamp01(capT.Value);
+            Color back = Gfx.Mix(Gfx.Mix(Theme.Surface, Theme.Hover, hv), Theme.AccentSoft, cv);
+            Color border = Gfx.Mix(Theme.Border, Theme.AccentText, cv);
+            Color fore = Gfx.Mix(Theme.Fore, Theme.AccentText, cv);
             Gfx.FillRound(g, r, rad, back);
             Gfx.StrokeRound(g, r, rad, border, 1f);
 
@@ -3658,7 +4567,7 @@ namespace WallpaperChanger
         Mono, MonoSm, StatNum
     }
 
-    internal class KitLabel : Control, IThemed
+    internal class KitLabel : Control, IThemed, IMotionHost
     {
         private LabelStyle style = LabelStyle.Body;
         private bool muted;
@@ -3666,6 +4575,48 @@ namespace WallpaperChanger
         private bool ellipsis = true;
         private Color? ink;
         private ContentAlignment align = ContentAlignment.MiddleLeft;
+        // Numeric labels used by the overview facts can count to their new
+        // value instead of jumping; Text always holds the settled value so
+        // diagnostics read the truth.
+        private bool countMode;
+        private bool countAnim;
+        private long countFrom;
+        private long countTo;
+        private readonly MotionValue countT = new MotionValue(1f);
+
+        public void SetCount(long value, bool animate = true)
+        {
+            countMode = true;
+            Text = value.ToString();
+            if (!countAnim && countTo == value) return;
+            long shownNow = countAnim
+                ? (long)Math.Round(countFrom + (countTo - countFrom) * countT.Value)
+                : countTo;
+            if (!animate || !Motion.CanAnimate(this) || shownNow == value)
+            {
+                countFrom = countTo = value;
+                countT.Snap(1f);
+                countAnim = false;
+                Invalidate();
+                return;
+            }
+            countFrom = shownNow;
+            countTo = value;
+            countT.Snap(0f);
+            countT.To(1f, 360f, MotionEase.OutCubic);
+            countAnim = true;
+            Motion.Pump(this);
+            Invalidate();
+        }
+
+        public bool StepMotion(double now)
+        {
+            if (!countAnim) return false;
+            bool live = countT.Step(now);
+            if (!countT.Active) countAnim = false;
+            if (live) Invalidate();
+            return live;
+        }
 
         public KitLabel()
         {
@@ -3766,10 +4717,16 @@ namespace WallpaperChanger
 
             Color c = ink ?? (muted ? Theme.MutedStrong : Theme.Fore);
             Font f = ResolveFont();
+            string draw = Text;
+            if (countMode && countAnim)
+            {
+                long v = (long)Math.Round(countFrom + (countTo - countFrom) * countT.Value);
+                draw = v.ToString();
+            }
             Size need = wrap
-                ? TextRenderer.MeasureText(Text, f, new Size(Math.Max(1, Width), 0),
+                ? TextRenderer.MeasureText(draw, f, new Size(Math.Max(1, Width), 0),
                     TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix)
-                : TextRenderer.MeasureText(Text, f);
+                : TextRenderer.MeasureText(draw, f);
 
             Rectangle box = new Rectangle(0, 0, Width, Height);
             if (!wrap)
@@ -3798,7 +4755,7 @@ namespace WallpaperChanger
                     flags = wrap ? Gfx.LeftTop : Gfx.LeftMid; break;
             }
             if (!wrap && ellipsis) flags = Gfx.Ellipsis(flags);
-            Gfx.Text(g, Text, f, c, box, flags);
+            Gfx.Text(g, draw, f, c, box, flags);
         }
     }
 
@@ -3838,12 +4795,18 @@ namespace WallpaperChanger
     // whether that means "write the config now" or "mark the window dirty" is
     // the window's decision. Counts arrive later, one source at a time, from
     // whatever background scan the caller runs.
-    internal class SourceList : Control, IThemed
+    internal class SourceList : Control, IThemed, IMotionHost
     {
         private readonly List<string> folders = new List<string>();
         private readonly HashSet<string> off = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> counts =
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        // One knob channel per row, keyed by folder so row reordering never
+        // carries another folder's animation across.
+        private readonly Dictionary<string, MotionValue> onAnims =
+            new Dictionary<string, MotionValue>(StringComparer.OrdinalIgnoreCase);
+        private readonly MotionValue rowHotT = new MotionValue(0f);
+        private readonly MotionValue killHotT = new MotionValue(0f);
 
         private int hotRow = -1;
         private int hotKill = -1;
@@ -3865,6 +4828,33 @@ namespace WallpaperChanger
 
         public void ApplyTheme()
         {
+            Invalidate();
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= rowHotT.Step(now);
+            live |= killHotT.Step(now);
+            foreach (MotionValue v in onAnims.Values) live |= v.Step(now);
+            if (live) Invalidate();
+            return live;
+        }
+
+        private void SetRowOn(string folder, bool on)
+        {
+            MotionValue v;
+            if (!onAnims.TryGetValue(folder, out v))
+            {
+                v = new MotionValue(on ? 0f : 1f);
+                onAnims[folder] = v;
+            }
+            float target = on ? 1f : 0f;
+            if (Motion.CanAnimate(this))
+            {
+                if (v.To(target, 190f, MotionEase.OutCubic)) Motion.Pump(this);
+            }
+            else v.Snap(target);
             Invalidate();
         }
 
@@ -3890,6 +4880,10 @@ namespace WallpaperChanger
             PruneCounts();
             hotRow = -1;
             hotKill = -1;
+            rowHotT.Snap(0f);
+            killHotT.Snap(0f);
+            onAnims.Clear();
+            foreach (string f in folders) onAnims[f] = new MotionValue(off.Contains(f) ? 0f : 1f);
             SyncHeight();
         }
 
@@ -3924,6 +4918,7 @@ namespace WallpaperChanger
             }
             folders.Add(f);
             off.Remove(f);
+            onAnims[f] = new MotionValue(1f);
             SyncHeight();
             return true;
         }
@@ -3935,6 +4930,27 @@ namespace WallpaperChanger
             {
                 foreach (string f in folders) off.Add(f);
             }
+            bool animate = Motion.CanAnimate(this);
+            for (int i = 0; i < folders.Count; i++)
+            {
+                string f = folders[i];
+                MotionValue v;
+                if (!onAnims.TryGetValue(f, out v))
+                {
+                    v = new MotionValue(on ? 0f : 1f);
+                    onAnims[f] = v;
+                }
+                float target = on ? 1f : 0f;
+                if (animate)
+                {
+                    // Bulk actions ripple down the rows, capped so a long list
+                    // still settles promptly.
+                    float delay = Math.Min(i, 7) * 16f;
+                    v.To(target, 190f, MotionEase.OutCubic, delay);
+                }
+                else v.Snap(target);
+            }
+            if (animate && folders.Count > 0) Motion.Pump(this);
             Invalidate();
         }
 
@@ -3945,8 +4961,11 @@ namespace WallpaperChanger
             folders.RemoveAt(index);
             off.Remove(f);
             counts.Remove(f);
+            onAnims.Remove(f);
             hotRow = -1;
             hotKill = -1;
+            rowHotT.Snap(0f);
+            killHotT.Snap(0f);
             SyncHeight();
         }
 
@@ -4045,8 +5064,28 @@ namespace WallpaperChanger
             Cursor = k >= 0 ? Cursors.Hand : Cursors.Default;
             if (r != hotRow || k != hotKill)
             {
+                bool rowChanged = r != hotRow;
+                bool killChanged = k != hotKill;
                 hotRow = r;
                 hotKill = k;
+                if (rowChanged)
+                {
+                    rowHotT.Snap(0f);
+                    if (r >= 0 && Motion.CanAnimate(this))
+                    {
+                        rowHotT.To(1f, 130f, MotionEase.OutCubic);
+                        Motion.Pump(this);
+                    }
+                }
+                if (killChanged)
+                {
+                    killHotT.Snap(0f);
+                    if (k >= 0 && Motion.CanAnimate(this))
+                    {
+                        killHotT.To(1f, 130f, MotionEase.OutCubic);
+                        Motion.Pump(this);
+                    }
+                }
                 Invalidate();
             }
         }
@@ -4058,6 +5097,8 @@ namespace WallpaperChanger
             hotRow = -1;
             hotKill = -1;
             Cursor = Cursors.Default;
+            rowHotT.Snap(0f);
+            killHotT.Snap(0f);
             Invalidate();
         }
 
@@ -4077,9 +5118,10 @@ namespace WallpaperChanger
             else
             {
                 string f = folders[r];
-                if (off.Contains(f)) off.Remove(f);
+                bool on = off.Contains(f);
+                if (on) off.Remove(f);
                 else off.Add(f);
-                Invalidate();
+                SetRowOn(f, on);
             }
             EventHandler h = Changed;
             if (h != null) h(this, EventArgs.Empty);
@@ -4117,22 +5159,25 @@ namespace WallpaperChanger
                 int top = i * rowH;
                 Rectangle row = new Rectangle(0, top, Width, rowH);
                 bool on = IsOn(folders[i]);
+                MotionValue onV;
+                float onT = onAnims.TryGetValue(folders[i], out onV) ? Gfx.Clamp01(onV.Value) : (on ? 1f : 0f);
+                float rowT = i == hotRow ? Gfx.Clamp01(rowHotT.Value) : 0f;
 
-                if (i == hotRow)
+                if (rowT > 0.001f)
                 {
                     Gfx.FillRound(g, new RectangleF(row.X, top + Gfx.S(this, 2),
                             row.Width, rowH - Gfx.S(this, 4)),
-                        Gfx.S(this, Theme.RadBtnSm), Theme.Hover);
+                        Gfx.S(this, Theme.RadBtnSm), Gfx.Fade(Theme.Hover, rowT));
                 }
 
                 SwitchDraw.Draw(g, this,
                     new RectangleF(row.X + 0.5f, top + (rowH - swH) / 2f + 0.5f,
                         swW - 1f, swH - 1f),
-                    on, i == hotRow, true, false);
+                    onT, rowT, true, false);
 
                 int nameW = Math.Max(0, countX - Gfx.S(this, 10) - textX);
                 Gfx.Text(g, SourceNames.Display(folders[i]), fName,
-                    on ? Theme.Fore : Theme.MutedStrong,
+                    Gfx.Mix(Theme.MutedStrong, Theme.Fore, onT),
                     new Rectangle(textX, top + Gfx.S(this, 6), nameW, Gfx.S(this, 19)),
                     Gfx.Ellipsis(Gfx.LeftMid));
                 Gfx.Text(g, folders[i], fPath, Theme.MutedStrong,
@@ -4148,12 +5193,13 @@ namespace WallpaperChanger
                 Gfx.Text(g, ct, fCap, cc,
                     new Rectangle(countX, top, countW, rowH), Gfx.RightMid);
 
-                Color kc = i == hotKill ? Theme.Warn : Theme.MutedStrong;
+                float killT = i == hotKill ? Gfx.Clamp01(killHotT.Value) : 0f;
+                Color kc = Gfx.Mix(Theme.MutedStrong, Theme.Warn, killT);
                 Rectangle kbox = new Rectangle(row.Right - killW - Gfx.S(this, 2),
                     top + (rowH - killW) / 2, killW, killW);
-                if (i == hotKill)
+                if (killT > 0.001f)
                 {
-                    Gfx.FillRound(g, kbox, Gfx.S(this, Theme.RadBtnSm), Theme.Subtle);
+                    Gfx.FillRound(g, kbox, Gfx.S(this, Theme.RadBtnSm), Gfx.Fade(Theme.Subtle, killT));
                 }
                 IconPainter.Draw(g, IconKind.Trash,
                     new RectangleF(kbox.X + Gfx.S(this, 7), kbox.Y + Gfx.S(this, 7),

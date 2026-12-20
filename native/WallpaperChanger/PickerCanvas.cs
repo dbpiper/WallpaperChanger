@@ -47,7 +47,7 @@ namespace WallpaperChanger
     //   - Scrolling / resizing only Invalidate() and repaint the viewport.
     //     Layout recomputation on resize is debounced so dragging the window
     //     never triggers work in a tight loop.
-    internal class PickerCanvas : ScrollableControl
+    internal class PickerCanvas : ScrollableControl, IMotionHost
     {
         // Baseline tile count, used only for the dialog's minimum width (see
         // ManualPickerForm.OnLoad). The grid itself no longer uses a fixed
@@ -75,6 +75,21 @@ namespace WallpaperChanger
         private readonly System.Windows.Forms.Timer relayoutTimer;
         private Font labelFont;
         private Font placeholderFont;
+
+        // Motion state. Pick/fade channels are keyed by path so a filter or
+        // sort never carries a half-animated tile onto a different picture.
+        private int hotIndex = -1;
+        private readonly MotionValue hotT = new MotionValue(0f);
+        private readonly Dictionary<string, MotionValue> pickAnims =
+            new Dictionary<string, MotionValue>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, MotionValue> fadeAnims =
+            new Dictionary<string, MotionValue>(StringComparer.OrdinalIgnoreCase);
+        // Smooth wheel scrolling over the native scrollbar's scroll offset.
+        private bool wheelScrolling;
+        private bool wheelProgrammatic;
+        private double wheelPos;
+        private double wheelTarget;
+        private double lastWheelStep;
 
         private float scaleFactor = 1f;
         private int spacing = DesignSpacing;
@@ -133,6 +148,11 @@ namespace WallpaperChanger
         {
             paths.Clear();
             picked.Clear();
+            pickAnims.Clear();
+            fadeAnims.Clear();
+            hotIndex = -1;
+            hotT.Snap(0f);
+            wheelScrolling = false;
             if (displayPaths != null) paths.AddRange(displayPaths);
             if (prePicked != null) foreach (int i in prePicked) picked.Add(i);
 
@@ -152,17 +172,42 @@ namespace WallpaperChanger
         public void ApplyPicked(HashSet<int> newPicked)
         {
             if (paths.Count == 0) return;
+            bool animate = Motion.CanAnimate(this);
             List<int> flipped = new List<int>();
+            int wave = 0;
             for (int i = 0; i < paths.Count; i++)
             {
                 bool want = newPicked != null && newPicked.Contains(i);
                 bool have = picked.Contains(i);
-                if (want != have)
+                if (want == have) continue;
+                if (want) picked.Add(i); else picked.Remove(i);
+                flipped.Add(i);
+                string path = paths[i];
+                if (!animate)
                 {
-                    flipped.Add(i);
-                    if (want) picked.Add(i); else picked.Remove(i);
+                    pickAnims.Remove(path);
+                    continue;
                 }
+                // Only the tiles on screen take part in the selection wave;
+                // off-screen checkmarks settle immediately, so "select all"
+                // over a library of thousands still costs ~35 channels.
+                Rectangle vr = TileRectOnScreen(i);
+                if (!vr.IntersectsWith(ClientRectangle))
+                {
+                    pickAnims.Remove(path);
+                    continue;
+                }
+                MotionValue v;
+                if (!pickAnims.TryGetValue(path, out v))
+                {
+                    v = new MotionValue(want ? 0f : 1f);
+                    pickAnims[path] = v;
+                }
+                float delay = Math.Min(wave, 14) * 12f;
+                wave++;
+                v.To(want ? 1f : 0f, 170f, MotionEase.OutCubic, delay);
             }
+            if (animate && wave > 0) Motion.Pump(this);
             Invalidate(flipped);
         }
 
@@ -171,6 +216,7 @@ namespace WallpaperChanger
         {
             if (picked.Count == 0) return;
             picked.Clear();
+            pickAnims.Clear();
             Invalidate();
         }
 
@@ -193,12 +239,26 @@ namespace WallpaperChanger
                 if (old != null) old.Dispose();
             }
             thumbCache[path] = bmp;
+            if (Motion.CanAnimate(this))
+            {
+                MotionValue f;
+                if (!fadeAnims.TryGetValue(path, out f))
+                {
+                    f = new MotionValue(0f);
+                    fadeAnims[path] = f;
+                }
+                else f.Snap(0f);
+                f.To(1f, 240f, MotionEase.OutCubic);
+                Motion.Pump(this);
+            }
+            else fadeAnims.Remove(path);
             Invalidate(TileRectByPath(path));
         }
 
         protected override void OnScroll(ScrollEventArgs se)
         {
             base.OnScroll(se);
+            if (!wheelProgrammatic) wheelScrolling = false;
             Invalidate();
             // The decode queue now only covers the visible window, so scrolling
             // has to ask for the rows it just brought in.
@@ -217,6 +277,110 @@ namespace WallpaperChanger
             // once the user pauses.
             relayoutTimer.Stop();
             relayoutTimer.Start();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int idx = HitTest(e.Location);
+            if (idx == hotIndex) return;
+            hotIndex = idx;
+            Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+            hotT.Snap(0f);
+            if (idx >= 0 && Motion.CanAnimate(this))
+            {
+                hotT.To(1f, 150f, MotionEase.OutCubic);
+                Motion.Pump(this);
+            }
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hotIndex < 0) return;
+            hotIndex = -1;
+            hotT.Snap(0f);
+            Cursor = Cursors.Default;
+            Invalidate();
+        }
+
+        // Smooth wheel scrolling: accumulate notches into a target and let the
+        // engine ease the viewport towards it (an exponential approach, so a
+        // second notch mid-flight joins the glide instead of restarting it).
+        // The native scrollbar thumb tracks AutoScrollPosition, so it follows.
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (paths.Count == 0 || e.Delta == 0)
+            {
+                if (paths.Count == 0) base.OnMouseWheel(e);
+                return;
+            }
+            int max = Math.Max(0, AutoScrollMinSize.Height - ClientSize.Height);
+            if (max <= 0) return;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            if (lines <= 0) lines = 3;
+            int notches = e.Delta / 120;
+            if (notches == 0) notches = e.Delta > 0 ? 1 : -1;
+            int step = lines * 20;
+            int curScroll = -AutoScrollPosition.Y;
+            if (Motion.Reduced || !Motion.CanAnimate(this))
+            {
+                wheelScrolling = false;
+                int ns = Math.Max(0, Math.Min(max, curScroll - notches * step));
+                AutoScrollPosition = new Point(AutoScrollPosition.X, -ns);
+                return;
+            }
+            if (!wheelScrolling)
+            {
+                wheelPos = curScroll;
+                wheelTarget = curScroll;
+            }
+            wheelTarget = Math.Max(0, Math.Min(max, wheelTarget - notches * step));
+            wheelScrolling = true;
+            lastWheelStep = Motion.Now;
+            Motion.Pump(this);
+        }
+
+        private bool StepWheel(double now)
+        {
+            double dt = now - lastWheelStep;
+            lastWheelStep = now;
+            if (dt <= 0) dt = 0.016;
+            else if (dt > 0.08) dt = 0.08;
+            double diff = wheelTarget - wheelPos;
+            if (Math.Abs(diff) < 0.35)
+            {
+                wheelPos = wheelTarget;
+                wheelScrolling = false;
+            }
+            else
+            {
+                wheelPos += diff * (1.0 - Math.Exp(-26.0 * dt));
+            }
+            int max = Math.Max(0, AutoScrollMinSize.Height - ClientSize.Height);
+            int sy = (int)Math.Round(Math.Max(0, Math.Min(max, wheelPos)));
+            wheelProgrammatic = true;
+            try { AutoScrollPosition = new Point(AutoScrollPosition.X, -sy); }
+            finally { wheelProgrammatic = false; }
+            return wheelScrolling;
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = false;
+            live |= hotT.Step(now);
+            foreach (MotionValue v in pickAnims.Values) live |= v.Step(now);
+            foreach (MotionValue v in fadeAnims.Values) live |= v.Step(now);
+            if (wheelScrolling) live |= StepWheel(now);
+            if (live) Invalidate();
+            return live;
+        }
+
+        private float FadeValue(string path)
+        {
+            MotionValue f;
+            return fadeAnims.TryGetValue(path, out f) ? Gfx.Clamp01(f.Value) : 1f;
         }
 
         private void Relayout(bool forceResetScroll)
@@ -254,7 +418,13 @@ namespace WallpaperChanger
             // practice no horizontal scrollbar appears.
             int contentW = spacing + cols * (cellW + spacing);
             AutoScrollMinSize = new Size(contentW, contentH);
-            if (forceResetScroll) AutoScrollPosition = new Point(0, 0);
+            if (forceResetScroll)
+            {
+                wheelScrolling = false;
+                wheelPos = 0;
+                wheelTarget = 0;
+                AutoScrollPosition = new Point(0, 0);
+            }
             Invalidate();
             // Queued items survive a relayout; make sure a drain is coming.
             DispatchDecoder();
@@ -468,15 +638,38 @@ namespace WallpaperChanger
         {
             bool sel = picked.Contains(idx);
             string path = paths[idx];
+            MotionValue pa;
+            float pickT = pickAnims.TryGetValue(path, out pa) ? Gfx.Clamp01(pa.Value) : (sel ? 1f : 0f);
+            bool hot = idx == hotIndex;
+            float hv = hot ? Gfx.Clamp01(hotT.Value) : 0f;
+            // Hover lifts the tile 2 design px inside the 8px grid gap. Hit
+            // testing stays on the resting rect, so the pointer never slips
+            // off the edge of a moving target.
+            int sy = y + (int)Math.Round(-2f * scaleFactor * hv);
+
             Bitmap thumb;
             thumbCache.TryGetValue(path, out thumb);
 
             // image area
-            Rectangle imgRect = new Rectangle(x, y, cellW, cellImgH);
+            Rectangle imgRect = new Rectangle(x, sy, cellW, cellImgH);
             if (thumb != null)
             {
-                g.DrawImage(thumb, imgRect, 0, 0, thumb.Width, thumb.Height,
-                    GraphicsUnit.Pixel);
+                g.DrawImage(thumb, new RectangleF(imgRect.X, imgRect.Y, imgRect.Width, imgRect.Height),
+                    new RectangleF(0, 0, thumb.Width, thumb.Height), GraphicsUnit.Pixel);
+                // Fresh decodes lift out of the placeholder plane instead of
+                // popping in; cached thumbs (fade entry absent) are at 1.
+                float fv = FadeValue(path);
+                if (fv < 0.999f)
+                {
+                    int fa = (int)Math.Round(255 * (1f - fv));
+                    if (fa > 0)
+                    {
+                        using (SolidBrush ob = new SolidBrush(Color.FromArgb(fa, Theme.TilePlaceholder)))
+                        {
+                            g.FillRectangle(ob, imgRect);
+                        }
+                    }
+                }
             }
             else
             {
@@ -487,55 +680,75 @@ namespace WallpaperChanger
                 TextRenderer.DrawText(g, "...", placeholderFont, imgRect, Theme.ForeMuted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
-            if (sel)
+            if (hv > 0.001f)
             {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(Theme.IsDark ? 64 : 30, Theme.Accent)))
+                using (SolidBrush hb = new SolidBrush(Gfx.Fade(Theme.Fore, 0.055f * hv)))
+                {
+                    g.FillRectangle(hb, imgRect);
+                }
+            }
+            if (pickT > 0.001f)
+            {
+                int tintA = Theme.IsDark ? 64 : 30;
+                using (SolidBrush b = new SolidBrush(Color.FromArgb((int)Math.Round(tintA * pickT), Theme.Accent)))
                 {
                     g.FillRectangle(b, imgRect);
                 }
             }
-            DrawCheckBox(g, x + 6, y + 6, sel);
+            DrawCheckBox(g, x + 6, sy + 6, pickT);
 
             // file-name strip
             if (cellLabelH > 0)
             {
-                Rectangle labelRect = new Rectangle(x, y + cellImgH, cellW, cellLabelH);
+                Rectangle labelRect = new Rectangle(x, sy + cellImgH, cellW, cellLabelH);
                 using (SolidBrush b = new SolidBrush(Theme.TileLabelBack))
                 {
                     g.FillRectangle(b, labelRect);
                 }
                 TextRenderer.DrawText(g, Path.GetFileName(path), labelFont,
-                    new Rectangle(x + 3, y + cellImgH, cellW - 6, cellLabelH - 2),
+                    new Rectangle(x + 3, sy + cellImgH, cellW - 6, cellLabelH - 2),
                     Theme.TileLabelFore,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                     TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine |
                     TextFormatFlags.NoPrefix);
             }
 
-            using (Pen pen = new Pen(sel ? Theme.Accent : Theme.TileBorder, sel ? 2f : 1f))
+            Color borderC = Gfx.Mix(Gfx.Mix(Theme.TileBorder, Theme.ForeMuted, hv * 0.8f), Theme.Accent, pickT);
+            using (Pen pen = new Pen(borderC, 1f + pickT))
             {
-                g.DrawRectangle(pen, x, y, cellW - 1,
+                g.DrawRectangle(pen, x, sy, cellW - 1,
                     cellImgH + cellLabelH - 1);
             }
         }
 
-        private static void DrawCheckBox(Graphics g, int x, int y, bool on)
+        private static void DrawCheckBox(Graphics g, int x, int y, float t)
         {
+            float k = Gfx.Clamp01(t);
             const int box = 18;
-            using (SolidBrush fill = new SolidBrush(on ? Theme.Accent : Theme.TileCheckBack))
+            Color fill = Gfx.Mix(Theme.TileCheckBack, Theme.Accent, k);
+            using (SolidBrush b = new SolidBrush(fill))
             {
-                g.FillRectangle(fill, x, y, box, box);
+                g.FillRectangle(b, x, y, box, box);
             }
-            using (Pen border = new Pen(on ? Theme.Accent : Theme.TileCheckBorder, 1.5f))
+            Color edge = Gfx.Mix(Theme.TileCheckBorder, Theme.Accent, k);
+            using (Pen border = new Pen(edge, 1.5f))
             {
                 g.DrawRectangle(border, x + 1, y + 1, box - 3, box - 3);
             }
-            if (on)
+            if (k > 0.01f)
             {
-                using (Pen tick = new Pen(Theme.TileCheckTick, 2f))
+                // The tick fades in and settles from 60% to full size around
+                // the box centre as the safelight fill arrives under it.
+                float sc = 0.6f + 0.4f * k;
+                float cx = x + 9f;
+                float cy = y + 9f;
+                using (Pen tick = new Pen(Gfx.Fade(Theme.TileCheckTick, k), 2f))
                 {
-                    g.DrawLine(tick, x + 4.5f, y + 9.5f, x + 7.5f, y + 12.5f);
-                    g.DrawLine(tick, x + 7.5f, y + 12.5f, x + 13.5f, y + 5f);
+                    tick.StartCap = LineCap.Round;
+                    tick.EndCap = LineCap.Round;
+                    tick.LineJoin = LineJoin.Round;
+                    g.DrawLine(tick, cx - 4.5f * sc, cy + 0.5f * sc, cx - 1.5f * sc, cy + 3.5f * sc);
+                    g.DrawLine(tick, cx - 1.5f * sc, cy + 3.5f * sc, cx + 4.5f * sc, cy - 4.0f * sc);
                 }
             }
         }
@@ -549,6 +762,19 @@ namespace WallpaperChanger
             bool nowPicked;
             if (picked.Contains(idx)) { picked.Remove(idx); nowPicked = false; }
             else { picked.Add(idx); nowPicked = true; }
+            string path = paths[idx];
+            if (Motion.CanAnimate(this))
+            {
+                MotionValue v;
+                if (!pickAnims.TryGetValue(path, out v))
+                {
+                    v = new MotionValue(nowPicked ? 0f : 1f);
+                    pickAnims[path] = v;
+                }
+                v.To(nowPicked ? 1f : 0f, 170f, MotionEase.OutCubic);
+                Motion.Pump(this);
+            }
+            else pickAnims.Remove(path);
             Invalidate(TileRectOnScreen(idx));
             Action<int, bool> h = TileToggled;
             if (h != null) h(idx, nowPicked);
