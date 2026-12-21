@@ -13,16 +13,16 @@ using Microsoft.Win32;
 
 namespace WallpaperChanger
 {
-    // One GitHub release, reduced to what the update flow needs.
+    // One release manifest, reduced to what the update flow needs.
     internal sealed class UpdateInfo
     {
-        public string Version = "";      // "2.0.12" - tag with the leading v stripped
-        public string Tag = "";
-        public string PageUrl = "";
-        public string AssetName = "";    // installer file name, "" if the release has none
-        public string AssetUrl = "";     // browser_download_url
-        public string Digest = "";       // "sha256:<hex>", "" when GitHub did not publish one
-        public long AssetSize;
+        public string Version = "";      // "3.0.3" - leading v stripped
+        public string Notes = "";        // changelog text from the manifest
+        public string PageUrl = "";      // release page shown as the fallback
+        public string AssetName = "";    // installer file name
+        public string AssetUrl = "";     // download URL for windows-x64
+        public string Sha256 = "";       // "sha256:<hex>" or bare <hex>
+        public long AssetSize;           // exact byte count, 0 when missing
     }
 
     internal sealed class UpdateException : Exception
@@ -32,22 +32,28 @@ namespace WallpaperChanger
         }
     }
 
-    // Auto-update backend: ask GitHub for the latest release, download the
-    // installer through a China-friendly proxy when GitHub is unreachable,
-    // verify the SHA256 digest GitHub publishes for every asset, and start the
-    // Inno Setup installer silently.
+    // Auto-update backend. Reads a small static manifest that ships as an
+    // asset of the latest GitHub Release:
+    //   https://github.com/<owner>/<repo>/releases/latest/download/latest.json
+    // That is a plain file download, not the REST API, so anonymous API rate
+    // limits never apply to update checks. The manifest is the only trusted
+    // source for the version, notes, installer URL, size and SHA-256; installer
+    // downloads may still fail over through public GitHub proxies, because the
+    // manifest's SHA-256 decides whether anything is installed.
     //
     // No third-party dependency: HttpClient, System.Text.Json and SHA256 are
     // part of the shared framework, so the project's zero-NuGet rule holds.
     internal static class Updater
     {
         public const string OwnerRepo = "tiny-andr/WallpaperChanger";
-        public const string ApiUrl = "https://api.github.com/repos/" + OwnerRepo + "/releases/latest";
+        public const string ManifestUrl = "https://github.com/" + OwnerRepo + "/releases/latest/download/latest.json";
         public const string ReleasesUrl = "https://github.com/" + OwnerRepo + "/releases/latest";
+        public const string PlatformKey = "windows-x64";
 
         // Public GitHub proxies, tried in this order after the direct URL.
         // They are free services and can disappear at any time, which is why
-        // the whole list is tried in sequence instead of pinning one.
+        // the whole list is tried in sequence instead of pinning one. They only
+        // carry the installer; the manifest is always read from GitHub itself.
         public static readonly string[] Mirrors = {
             "https://ghfast.top/",
             "https://gh-proxy.com/",
@@ -59,24 +65,22 @@ namespace WallpaperChanger
         // last successful download - surfaced in the log and the diagnostics.
         public static string LastMirror { get; private set; } = "";
 
-        // Six seconds to first byte, per mirror, exactly like the reference
-        // implementation this was modelled on.
         private const int FirstByteTimeoutMs = 6000;
-        private const int ApiTimeoutMs = 15000;
+        private const int ManifestTimeoutMs = 15000;
         private const int IdleReadTimeoutMs = 30000;
 
-        private static readonly HttpClient apiClient = CreateApiClient();
+        private static readonly HttpClient manifestClient = CreateManifestClient();
         private static readonly HttpClient downloadClient = CreateDownloadClient();
 
-        private static HttpClient CreateApiClient()
+        private static HttpClient CreateManifestClient()
         {
             SocketsHttpHandler handler = new SocketsHttpHandler();
             handler.ConnectTimeout = TimeSpan.FromMilliseconds(FirstByteTimeoutMs);
             handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             HttpClient c = new HttpClient(handler);
-            c.Timeout = TimeSpan.FromMilliseconds(ApiTimeoutMs);
+            c.Timeout = TimeSpan.FromMilliseconds(ManifestTimeoutMs);
             c.DefaultRequestHeaders.UserAgent.ParseAdd("WallpaperChanger-Updater");
-            c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            c.DefaultRequestHeaders.Accept.ParseAdd("application/json");
             return c;
         }
 
@@ -89,15 +93,12 @@ namespace WallpaperChanger
             // that no longer matches the bytes written to disk (progress would
             // run past 100%).
             HttpClient c = new HttpClient(handler);
-            // A 66 MB installer legitimately takes minutes; the per-attempt
-            // first-byte probe above plus the idle-read timeout inside the copy
-            // loop are what keep a dead mirror from hanging the download.
             c.Timeout = Timeout.InfiniteTimeSpan;
             c.DefaultRequestHeaders.UserAgent.ParseAdd("WallpaperChanger-Updater");
             return c;
         }
 
-        // ---- release lookup ------------------------------------------------
+        // ---- manifest lookup -----------------------------------------------
 
         public static UpdateInfo QueryLatest(CancellationToken ct)
         {
@@ -110,18 +111,18 @@ namespace WallpaperChanger
             // way back except restarting the app.
             using (CancellationTokenSource total = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                total.CancelAfter(ApiTimeoutMs);
+                total.CancelAfter(ManifestTimeoutMs);
                 try
                 {
-                    using (HttpResponseMessage resp = apiClient.GetAsync(ApiUrl,
+                    using (HttpResponseMessage resp = manifestClient.GetAsync(ManifestUrl,
                         HttpCompletionOption.ResponseHeadersRead, total.Token).GetAwaiter().GetResult())
                     {
                         if (!resp.IsSuccessStatusCode)
                         {
-                            throw new UpdateException("GitHub API HTTP " + (int)resp.StatusCode);
+                            throw new UpdateException(Loc.F("update.err.http", (int)resp.StatusCode));
                         }
                         string json = resp.Content.ReadAsStringAsync(total.Token).GetAwaiter().GetResult();
-                        return ParseReleaseJson(json);
+                        return ParseManifestJson(json);
                     }
                 }
                 catch (OperationCanceledException)
@@ -134,47 +135,77 @@ namespace WallpaperChanger
             }
         }
 
-        // Parse the JSON the releases API returns. Kept separate from the HTTP
-        // call so /updatetest can exercise it against a fixed fixture without
-        // touching the network.
-        public static UpdateInfo ParseReleaseJson(string json)
+        // Parse latest.json. Kept separate from the HTTP call so /updatetest can
+        // exercise it against a fixed fixture without touching the network.
+        //
+        // Schema:
+        // {
+        //   "version": "3.0.3",
+        //   "notes": "...",
+        //   "page_url": "https://github.com/...",       (optional)
+        //   "assets": {
+        //     "windows-x64": {
+        //       "name": "WallpaperChanger-Setup-3.0.3.exe",
+        //       "url": "https://github.com/.../WallpaperChanger-Setup-3.0.3.exe",
+        //       "size": 4712345,
+        //       "sha256": "<64 hex chars>"             ("sha256:<hex>" also accepted)
+        //     }
+        //   }
+        // }
+        // `assets` may instead be an array of objects carrying "platform".
+        public static UpdateInfo ParseManifestJson(string json)
         {
             using (JsonDocument doc = JsonDocument.Parse(json))
             {
                 JsonElement root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                    throw new UpdateException(Loc.T("update.err.manifest"));
                 UpdateInfo info = new UpdateInfo();
-                info.Tag = Str(root, "tag_name");
-                info.Version = NormalizeVersion(info.Tag);
-                if (info.Version.Length == 0) info.Version = NormalizeVersion(Str(root, "name"));
-                info.PageUrl = Str(root, "html_url");
+                info.Version = NormalizeVersion(Str(root, "version"));
+                if (info.Version.Length == 0)
+                    throw new UpdateException(Loc.T("update.err.missing"));
+                info.Notes = Str(root, "notes");
+                if (info.Notes.Length == 0) info.Notes = Str(root, "changelog");
+                info.Notes = info.Notes.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+                info.PageUrl = Str(root, "page_url");
                 if (info.PageUrl.Length == 0) info.PageUrl = ReleasesUrl;
 
                 JsonElement assets;
-                if (root.TryGetProperty("assets", out assets) &&
-                    assets.ValueKind == JsonValueKind.Array)
+                if (root.TryGetProperty("assets", out assets))
                 {
-                    int best = -1;
-                    foreach (JsonElement a in assets.EnumerateArray())
+                    if (assets.ValueKind == JsonValueKind.Object)
                     {
-                        string name = Str(a, "name");
-                        // Only the installer is useful: a portable copy of the
-                        // single-file exe cannot be installed over itself, and
-                        // the release never publishes one anyway.
-                        if (name.IndexOf(".exe", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                        if (name.IndexOf("setup", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                        int score = 1;
-                        if (info.Version.Length > 0 &&
-                            name.IndexOf(info.Version, StringComparison.OrdinalIgnoreCase) >= 0) score += 2;
-                        if (score <= best) continue;
-                        best = score;
-                        info.AssetName = name;
-                        info.AssetUrl = Str(a, "browser_download_url");
-                        info.Digest = Str(a, "digest");
-                        info.AssetSize = Num(a, "size");
+                        JsonElement mine;
+                        if (assets.TryGetProperty(PlatformKey, out mine) &&
+                            mine.ValueKind == JsonValueKind.Object)
+                        {
+                            ReadAsset(mine, info);
+                        }
+                    }
+                    else if (assets.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement a in assets.EnumerateArray())
+                        {
+                            if (a.ValueKind != JsonValueKind.Object) continue;
+                            if (!string.Equals(Str(a, "platform"), PlatformKey,
+                                StringComparison.OrdinalIgnoreCase)) continue;
+                            ReadAsset(a, info);
+                            break;
+                        }
                     }
                 }
                 return info;
             }
+        }
+
+        private static void ReadAsset(JsonElement a, UpdateInfo info)
+        {
+            info.AssetName = Str(a, "name");
+            info.AssetUrl = Str(a, "url");
+            if (info.AssetUrl.Length == 0) info.AssetUrl = Str(a, "download_url");
+            info.AssetSize = Num(a, "size");
+            info.Sha256 = Str(a, "sha256");
+            if (info.Sha256.Length == 0) info.Sha256 = Str(a, "digest");
         }
 
         private static string Str(JsonElement e, string name)
@@ -209,6 +240,16 @@ namespace WallpaperChanger
         public static bool IsNewer(UpdateInfo info, string currentVersion)
         {
             return info != null && CompareVersions(info.Version, currentVersion) > 0;
+        }
+
+        // The user pressed "Skip this version" for exactly this release. A
+        // newer manifest (3.0.4 after skipping 3.0.3) is offered again.
+        public static bool IsVersionSkipped(UpdateInfo info, string skippedVersion)
+        {
+            if (info == null || info.Version.Length == 0 || string.IsNullOrEmpty(skippedVersion))
+                return false;
+            string s = NormalizeVersion(skippedVersion);
+            return s.Length > 0 && string.Equals(info.Version, s, StringComparison.OrdinalIgnoreCase);
         }
 
         // Compare dotted versions ("v2.0.12" vs "2.0.11"). A pre-release suffix
@@ -288,6 +329,23 @@ namespace WallpaperChanger
             return urls.ToArray();
         }
 
+        // Both the exact byte count and SHA-256 from the manifest must match.
+        public static bool FileMatchesManifest(UpdateInfo info, string path)
+        {
+            if (info == null || info.AssetSize <= 0 || string.IsNullOrEmpty(path)) return false;
+            if (DigestHex(info.Sha256).Length != 64) return false;
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length != info.AssetSize) return false;
+                return DigestMatches(info.Sha256, Sha256File(path));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         // Download and verify the installer. Returns the full path of the
         // verified file; throws UpdateException once every mirror has failed.
         // progress receives (bytesDone, bytesTotal) with -1 total when the
@@ -304,44 +362,38 @@ namespace WallpaperChanger
         public static string Download(UpdateInfo info, string destDir,
             Action<long, long> progress, CancellationToken ct, int startIndex)
         {
-            if (info == null) throw new UpdateException("no release information");
-            if (string.IsNullOrEmpty(info.AssetUrl)) throw new UpdateException("release has no installer asset");
-            string expected = DigestHex(info.Digest);
+            if (info == null) throw new UpdateException(Loc.T("update.err.manifest"));
+            if (string.IsNullOrEmpty(info.AssetUrl)) throw new UpdateException(Loc.T("update.err.nourl"));
+            string expected = DigestHex(info.Sha256);
             if (expected.Length != 64)
             {
                 // Refuse to install something we cannot verify: the whole point
-                // of going through a third-party mirror is that the digest from
-                // the API, not the mirror, decides what lands on the disk.
-                throw new UpdateException("release asset has no sha256 digest");
+                // of going through a third-party mirror is that the manifest's
+                // SHA-256, not the mirror, decides what lands on the disk.
+                throw new UpdateException(Loc.T("update.err.nodigest"));
             }
+            if (info.AssetSize <= 0) throw new UpdateException(Loc.T("update.err.nosize"));
 
             Directory.CreateDirectory(destDir);
             string name = string.IsNullOrEmpty(info.AssetName)
                 ? "WallpaperChanger-Setup.exe" : Path.GetFileName(info.AssetName);
+            if (string.IsNullOrEmpty(name)) name = "WallpaperChanger-Setup.exe";
             string final = Path.Combine(destDir, name);
             string part = final + ".part";
             TryDelete(part);
             DeleteOtherInstallers(destDir, name);
 
-            // Already downloaded and verified by an earlier attempt? Reuse it.
-            // The common path here is "installer started, the UAC prompt was
-            // declined" (1223): the card goes to Failed, the user presses
-            // 「重试」, and the old code downloaded all 66 MB again even though a
-            // digest-correct file was sitting on the disk.
-            if (File.Exists(final))
+            // Already downloaded and verified by an earlier attempt? Reuse it
+            // only when BOTH the size and SHA-256 still match. The common path
+            // here is "installer started, the UAC prompt was declined" (1223):
+            // the card goes to Failed, the user presses retry, and re-downloading
+            // 66 MB would be pointless.
+            if (FileMatchesManifest(info, final))
             {
-                try
-                {
-                    if (DigestMatches(info.Digest, Sha256File(final)))
-                    {
-                        LastMirror = LastMirror == null ? "" : LastMirror;
-                        Log.Write("update: reusing verified installer " + final);
-                        return final;
-                    }
-                }
-                catch { }
-                TryDelete(final);
+                Log.Write("update: reusing verified installer " + final);
+                return final;
             }
+            TryDelete(final);
 
             List<string> errors = new List<string>();
             string[] candidates = CandidateUrls(info.AssetUrl);
@@ -361,11 +413,24 @@ namespace WallpaperChanger
                         continue;
                     }
                     DownloadOne(url, part, progress, ct, info.AssetSize);
-                    string actual = Sha256File(part);
-                    if (!DigestMatches(info.Digest, actual))
+
+                    long partLen = 0;
+                    try { partLen = new FileInfo(part).Length; } catch { }
+                    if (partLen != info.AssetSize)
                     {
                         TryDelete(part);
-                        errors.Add(label + ": sha256 mismatch");
+                        string sizeErr = Loc.F("update.err.size", info.AssetSize, partLen);
+                        errors.Add(label + ": " + sizeErr);
+                        Log.Write("update: size mismatch from " + label
+                            + " expected=" + info.AssetSize + " actual=" + partLen);
+                        continue;
+                    }
+
+                    string actual = Sha256File(part);
+                    if (!DigestMatches(info.Sha256, actual))
+                    {
+                        TryDelete(part);
+                        errors.Add(label + ": " + Loc.T("update.err.hash"));
                         Log.Write("update: digest mismatch from " + label
                             + " expected=" + expected + " actual=" + actual);
                         continue;
@@ -437,15 +502,15 @@ namespace WallpaperChanger
                 }
                 long total = resp.Content.Headers.ContentLength.HasValue
                     ? resp.Content.Headers.ContentLength.Value : -1;
-                // The release metadata already states the asset size. Enforcing
-                // it here is the difference between "a hijacked mirror wastes
-                // our time" and "a hijacked mirror fills the system disk": the
-                // only limit used to be a 30 s idle timeout, so an endless
-                // stream kept the .part growing until the write failed.
+                // The manifest already states the asset size. Enforcing it here
+                // is the difference between "a hijacked mirror wastes our time"
+                // and "a hijacked mirror fills the system disk": the only limit
+                // used to be a 30 s idle timeout, so an endless stream kept the
+                // .part growing until the write failed.
                 if (sizeLimit > 0 && total > sizeLimit)
                 {
                     throw new UpdateException("mirror announced " + total
-                        + " bytes, release says " + sizeLimit);
+                        + " bytes, manifest says " + sizeLimit);
                 }
                 using (Stream stream = resp.Content.ReadAsStreamAsync(ct).GetAwaiter().GetResult())
                 using (FileStream fs = new FileStream(partPath, FileMode.Create,
@@ -470,7 +535,7 @@ namespace WallpaperChanger
                         if (sizeLimit > 0 && done + n > sizeLimit)
                         {
                             throw new UpdateException("mirror sent more than the "
-                                + sizeLimit + " bytes the release declares");
+                                + sizeLimit + " bytes the manifest declares");
                         }
                         fs.Write(buffer, 0, n);
                         done += n;
@@ -511,8 +576,9 @@ namespace WallpaperChanger
 
         // ---- digests -------------------------------------------------------
 
-        // "sha256:<hex>" -> lowercase hex, or "" when the algorithm is not
-        // SHA-256 (a future digest format must not be accepted silently).
+        // "sha256:<hex>" or a bare 64-char hex value -> lowercase hex, or ""
+        // when the algorithm is not SHA-256 or the value is malformed (a
+        // future digest format must not be accepted silently).
         public static string DigestHex(string digest)
         {
             if (string.IsNullOrEmpty(digest)) return "";
@@ -523,6 +589,13 @@ namespace WallpaperChanger
                 string alg = d.Substring(0, colon).Trim();
                 if (!alg.Equals("sha256", StringComparison.OrdinalIgnoreCase)) return "";
                 d = d.Substring(colon + 1).Trim();
+            }
+            if (d.Length != 64) return "";
+            for (int i = 0; i < d.Length; i++)
+            {
+                char c = d[i];
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return "";
             }
             return d.ToLowerInvariant();
         }
@@ -552,8 +625,8 @@ namespace WallpaperChanger
 
         public static string Sha256File(string path)
         {
-            using (FileStream fs = File.OpenRead(path))
             using (SHA256 sha = SHA256.Create())
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 return ToHex(sha.ComputeHash(fs));
             }
@@ -562,16 +635,15 @@ namespace WallpaperChanger
         private static string ToHex(byte[] hash)
         {
             StringBuilder sb = new StringBuilder(hash.Length * 2);
-            for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+            foreach (byte b in hash) sb.Append(b.ToString("x2"));
             return sb.ToString();
         }
 
         // ---- install -------------------------------------------------------
 
-        // True when this exe was installed by WallpaperChanger.iss. A portable
-        // copy (the single-file exe dropped in a folder) cannot be updated by
-        // the installer without turning it into a Program Files install, so it
-        // falls back to the download page instead of silently relocating.
+        // True only when this exe belongs to the Inno Setup installation. A
+        // portable copy must not silently run the installer: that would move
+        // it into Program Files and leave an uninstall entry behind.
         public static bool IsInstalledCopy()
         {
             string exeDir = "";
@@ -618,7 +690,7 @@ namespace WallpaperChanger
                     Environment.SpecialFolder.ProgramFiles,
                     Environment.SpecialFolder.ProgramFilesX86 })
                 {
-            string pf = AppPaths.KnownFolder(folder);
+                    string pf = AppPaths.KnownFolder(folder);
                     if (string.IsNullOrEmpty(pf)) continue;
                     string root = Path.GetFullPath(pf).TrimEnd('\\', '/') + "\\";
                     if (exeDir.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return true;

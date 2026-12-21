@@ -207,10 +207,15 @@ namespace WallpaperChanger
         public static bool Recursive = true;
 
         // Background update check at startup. On by default: it only reads the
-        // public GitHub releases API, never installs anything without the user
-        // pressing the update button on the General page. Stored as
-        // check_updates=; a missing key reads as on.
+        // static update manifest, never installs anything without the user
+        // choosing "Install update" in the popup or on the General page. Stored
+        // as check_updates=; a missing key reads as on.
         public static bool CheckUpdates = true;
+
+        // Version the user chose "Skip this version" for. Stored as
+        // skip_version=. Only that exact version suppresses the popup; a
+        // newer manifest prompts again. Missing or malformed reads as empty.
+        public static string SkipVersion = "";
         public static int Hotkey = -1;            // -1 none, 0-9 = Ctrl+digit (next wallpaper)
         public static int HotkeyPrev = 8;         // -1 none, 0-9 = Ctrl+digit (previous wallpaper)
 
@@ -425,6 +430,21 @@ namespace WallpaperChanger
                 else
                     AutoStartMinimized = true;
                 if (single.TryGetValue("check_updates", out v)) CheckUpdates = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                if (single.TryGetValue("skip_version", out v))
+                {
+                    string sv = v.Trim();
+                    bool valid = sv.Length > 0 && sv.Length <= 64;
+                    for (int i = 0; valid && i < sv.Length; i++)
+                    {
+                        char c = sv[i];
+                        if (!(char.IsLetterOrDigit(c) || c == '.' || c == '-' || c == '+')) valid = false;
+                    }
+                    SkipVersion = valid ? sv : "";
+                }
+                else
+                {
+                    SkipVersion = "";
+                }
                 if (single.TryGetValue("recursive", out v)) Recursive = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                 if (single.TryGetValue("sort", out v))
                 {
@@ -525,6 +545,7 @@ namespace WallpaperChanger
                 sb.AppendLine("auto_start=" + (AutoStart ? "1" : "0"));
                 sb.AppendLine("autostart_minimized=" + (AutoStartMinimized ? "1" : "0"));
                 sb.AppendLine("check_updates=" + (CheckUpdates ? "1" : "0"));
+                if (SkipVersion.Length > 0) sb.AppendLine("skip_version=" + SkipVersion);
                 sb.AppendLine("recursive=" + (Recursive ? "1" : "0"));
                 sb.AppendLine("sort=" + PickerSort);
                 sb.AppendLine("hotkey=" + Hotkey);

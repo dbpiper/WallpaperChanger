@@ -2811,9 +2811,9 @@ namespace WallpaperChanger
         // ---- update diagnostics --------------------------------------------
 
         // Offline: everything the upgrader decides before it touches the
-        // network. The release JSON below is the shape api.github.com actually
-        // returns (digest included), so a changed API shape fails here instead
-        // of at "no update found" on a user's machine.
+        // network. The manifest fixtures use the latest.json schema the app
+        // reads from GitHub Release assets, so a changed schema fails here
+        // instead of at "no update found" on a user's machine.
         private static int RunUpdateTest()
         {
             int pass = 0, fail = 0;
@@ -2848,37 +2848,50 @@ namespace WallpaperChanger
                 CheckUpdate(ref pass, ref fail, "digest prefixes the algorithm",
                     Updater.DigestHex("sha256:" + shaAbc) == shaAbc,
                     Updater.DigestHex("sha256:" + shaAbc));
+                CheckUpdate(ref pass, ref fail, "bare sha256 hex is accepted",
+                    Updater.DigestHex(shaAbc.ToUpperInvariant()) == shaAbc,
+                    Updater.DigestHex(shaAbc.ToUpperInvariant()));
                 CheckUpdate(ref pass, ref fail, "digest rejects other algorithms",
                     Updater.DigestHex("sha512:" + shaAbc) == "",
                     Updater.DigestHex("sha512:" + shaAbc));
+                CheckUpdate(ref pass, ref fail, "digest rejects malformed hex",
+                    Updater.DigestHex("sha256:" + new string('z', 64)) == "",
+                    Updater.DigestHex("sha256:" + new string('z', 64)));
                 CheckUpdate(ref pass, ref fail, "digest matches case-insensitively",
                     Updater.DigestMatches("sha256:" + shaAbc.ToUpperInvariant(), shaAbc),
                     "mismatch");
 
-                const string json = "{"
-                    + "\"tag_name\":\"v2.0.12\",\"name\":\"v2.0.12\","
-                    + "\"html_url\":\"https://github.com/tiny-andr/WallpaperChanger/releases/tag/v2.0.12\","
-                    + "\"assets\":["
-                    + "{\"name\":\"WallpaperChanger-Setup-2.0.12.exe\",\"size\":66631520,"
-                    + "\"browser_download_url\":\"https://github.com/tiny-andr/WallpaperChanger/releases/download/v2.0.12/WallpaperChanger-Setup-2.0.12.exe\","
-                    + "\"digest\":\"sha256:" + shaAbc + "\"},"
-                    + "{\"name\":\"source.zip\",\"size\":12,"
-                    + "\"browser_download_url\":\"https://example.com/source.zip\","
-                    + "\"digest\":null}"
-                    + "]}";
-                UpdateInfo info = Updater.ParseReleaseJson(json);
-                CheckUpdate(ref pass, ref fail, "release tag becomes a version",
-                    info.Version == "2.0.12", info.Version);
-                CheckUpdate(ref pass, ref fail, "setup asset is picked",
-                    info.AssetName == "WallpaperChanger-Setup-2.0.12.exe", info.AssetName);
-                CheckUpdate(ref pass, ref fail, "asset size is read",
+                CheckUpdate(ref pass, ref fail, "manifest endpoint is the fixed static URL",
+                    Updater.ManifestUrl == "https://github.com/tiny-andr/WallpaperChanger/releases/latest/download/latest.json",
+                    Updater.ManifestUrl);
+
+                string json = "{"
+                    + "\"version\":\"3.0.3\","
+                    + "\"notes\":\"line 1\\nline 2\","
+                    + "\"page_url\":\"https://github.com/tiny-andr/WallpaperChanger/releases/tag/v3.0.3\","
+                    + "\"assets\":{"
+                    + "\"windows-arm64\":{\"name\":\"WallpaperChanger-Setup-3.0.3-arm64.exe\","
+                    + "\"url\":\"https://example.com/arm64.exe\",\"size\":111,"
+                    + "\"sha256\":\"" + new string('b', 64) + "\"},"
+                    + "\"windows-x64\":{\"name\":\"WallpaperChanger-Setup-3.0.3.exe\","
+                    + "\"url\":\"https://github.com/tiny-andr/WallpaperChanger/releases/download/v3.0.3/WallpaperChanger-Setup-3.0.3.exe\","
+                    + "\"size\":66631520,\"sha256\":\"" + shaAbc + "\"}"
+                    + "}}";
+                UpdateInfo info = Updater.ParseManifestJson(json);
+                CheckUpdate(ref pass, ref fail, "manifest version is read",
+                    info.Version == "3.0.3", info.Version);
+                CheckUpdate(ref pass, ref fail, "manifest notes are read",
+                    info.Notes == "line 1\nline 2", info.Notes);
+                CheckUpdate(ref pass, ref fail, "manifest windows-x64 asset is picked",
+                    info.AssetName == "WallpaperChanger-Setup-3.0.3.exe", info.AssetName);
+                CheckUpdate(ref pass, ref fail, "manifest asset size is read",
                     info.AssetSize == 66631520, info.AssetSize.ToString());
-                CheckUpdate(ref pass, ref fail, "asset digest is kept",
-                    info.Digest == "sha256:" + shaAbc, info.Digest);
-                CheckUpdate(ref pass, ref fail, "newer release is detected",
-                    Updater.IsNewer(info, "2.0.11"), "false");
-                CheckUpdate(ref pass, ref fail, "same release is not newer",
-                    !Updater.IsNewer(info, "2.0.12"), "true");
+                CheckUpdate(ref pass, ref fail, "manifest asset sha256 is kept",
+                    info.Sha256 == shaAbc, info.Sha256);
+                CheckUpdate(ref pass, ref fail, "newer manifest version is detected",
+                    Updater.IsNewer(info, "3.0.2"), "false");
+                CheckUpdate(ref pass, ref fail, "same manifest version is not newer",
+                    !Updater.IsNewer(info, "3.0.3"), "true");
 
                 string[] candidates = Updater.CandidateUrls(info.AssetUrl);
                 CheckUpdate(ref pass, ref fail, "direct GitHub url comes first",
@@ -2891,16 +2904,109 @@ namespace WallpaperChanger
                     candidates.Length > 4 && candidates[4] == "https://ghproxy.site/" + info.AssetUrl,
                     candidates.Length > 4 ? candidates[4] : "<none>");
 
-                // A release with no installer must not be presented as
-                // auto-installable; the card falls back to the download page.
-                UpdateInfo bare = Updater.ParseReleaseJson(
-                    "{\"tag_name\":\"v3.0.0\",\"assets\":[]}");
-                CheckUpdate(ref pass, ref fail, "release without asset stays empty",
+                // Array form with a platform field works too.
+                UpdateInfo arr = Updater.ParseManifestJson(
+                    "{\"version\":\"3.0.4\",\"assets\":["
+                    + "{\"platform\":\"windows-arm64\",\"name\":\"arm64.exe\",\"url\":\"https://example.com/arm64.exe\",\"size\":1,\"sha256\":\"" + new string('b', 64) + "\"},"
+                    + "{\"platform\":\"windows-x64\",\"name\":\"x64.exe\",\"url\":\"https://example.com/x64.exe\",\"size\":2,\"sha256\":\"" + shaAbc + "\"}"
+                    + "]}");
+                CheckUpdate(ref pass, ref fail, "array manifest picks windows-x64",
+                    arr.Version == "3.0.4" && arr.AssetName == "x64.exe" && arr.AssetSize == 2,
+                    arr.AssetName + "/" + arr.AssetSize);
+
+                UpdateInfo bare = Updater.ParseManifestJson(
+                    "{\"version\":\"3.0.0\",\"assets\":{}}");
+                CheckUpdate(ref pass, ref fail, "manifest without this platform leaves asset empty",
                     bare.AssetUrl == "" && bare.Version == "3.0.0", bare.AssetUrl);
 
-                // ini round trip for check_updates=: it is a normal setting,
-                // written by Save and read back by Load, and a hand-edited
-                // value must never crash the parser.
+                bool missingVersionThrew = false;
+                try { Updater.ParseManifestJson("{\"assets\":{}}"); }
+                catch (UpdateException) { missingVersionThrew = true; }
+                CheckUpdate(ref pass, ref fail, "manifest without version is rejected",
+                    missingVersionThrew, "no exception");
+
+                CheckUpdate(ref pass, ref fail, "skipped version matches exactly",
+                    Updater.IsVersionSkipped(info, "v3.0.3") && !Updater.IsVersionSkipped(info, "3.0.2"),
+                    "v3.0.3/3.0.2");
+                UpdateInfo next = Updater.ParseManifestJson("{\"version\":\"3.0.4\",\"assets\":{}}");
+                CheckUpdate(ref pass, ref fail, "a newer version than the skipped one is offered",
+                    !Updater.IsVersionSkipped(next, "3.0.3"), "skipped newer");
+
+                // Missing verification fields must be refused before any
+                // network attempt: no URL, no size, no SHA-256.
+                string rejectDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                    "wc-update-reject-" + System.Guid.NewGuid().ToString("N").Substring(0, 8));
+                try
+                {
+                    System.IO.Directory.CreateDirectory(rejectDir);
+                    UpdateInfo noHash = new UpdateInfo();
+                    noHash.Version = "3.0.3";
+                    noHash.AssetUrl = "https://example.com/setup.exe";
+                    noHash.AssetSize = 10;
+                    bool threw = false;
+                    try { Updater.Download(noHash, rejectDir, null, System.Threading.CancellationToken.None); }
+                    catch (UpdateException) { threw = true; }
+                    CheckUpdate(ref pass, ref fail, "missing sha256 refuses download",
+                        threw, "no exception");
+
+                    UpdateInfo noSize = new UpdateInfo();
+                    noSize.Version = "3.0.3";
+                    noSize.AssetUrl = "https://example.com/setup.exe";
+                    noSize.Sha256 = "sha256:" + shaAbc;
+                    threw = false;
+                    try { Updater.Download(noSize, rejectDir, null, System.Threading.CancellationToken.None); }
+                    catch (UpdateException) { threw = true; }
+                    CheckUpdate(ref pass, ref fail, "missing size refuses download",
+                        threw, "no exception");
+
+                    UpdateInfo noUrl = new UpdateInfo();
+                    noUrl.Version = "3.0.3";
+                    noUrl.AssetSize = 10;
+                    noUrl.Sha256 = "sha256:" + shaAbc;
+                    threw = false;
+                    try { Updater.Download(noUrl, rejectDir, null, System.Threading.CancellationToken.None); }
+                    catch (UpdateException) { threw = true; }
+                    CheckUpdate(ref pass, ref fail, "missing url refuses download",
+                        threw, "no exception");
+                }
+                finally
+                {
+                    try { System.IO.Directory.Delete(rejectDir, true); } catch { }
+                }
+
+                // Downloaded file verification checks exact size AND SHA-256.
+                string verifyDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                    "wc-update-verify-" + System.Guid.NewGuid().ToString("N").Substring(0, 8));
+                try
+                {
+                    System.IO.Directory.CreateDirectory(verifyDir);
+                    string file = System.IO.Path.Combine(verifyDir, "installer.exe");
+                    byte[] data = System.Text.Encoding.UTF8.GetBytes("abc");
+                    System.IO.File.WriteAllBytes(file, data);
+                    UpdateInfo good = new UpdateInfo();
+                    good.AssetSize = data.Length;
+                    good.Sha256 = "sha256:" + shaAbc;
+                    CheckUpdate(ref pass, ref fail, "matching size and sha256 pass",
+                        Updater.FileMatchesManifest(good, file), "false");
+                    UpdateInfo wrongSize = new UpdateInfo();
+                    wrongSize.AssetSize = data.Length + 1;
+                    wrongSize.Sha256 = "sha256:" + shaAbc;
+                    CheckUpdate(ref pass, ref fail, "mismatched size fails",
+                        !Updater.FileMatchesManifest(wrongSize, file), "true");
+                    UpdateInfo wrongHash = new UpdateInfo();
+                    wrongHash.AssetSize = data.Length;
+                    wrongHash.Sha256 = "sha256:" + new string('0', 64);
+                    CheckUpdate(ref pass, ref fail, "mismatched sha256 fails",
+                        !Updater.FileMatchesManifest(wrongHash, file), "true");
+                }
+                finally
+                {
+                    try { System.IO.Directory.Delete(verifyDir, true); } catch { }
+                }
+
+                // ini round trip for check_updates= and skip_version=: they are
+                // normal settings, written by Save and read back by Load, and a
+                // hand-edited value must never crash the parser.
                 string cfgDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
                     "wc-updatetest-" + System.Guid.NewGuid().ToString("N").Substring(0, 8));
                 try
@@ -2909,17 +3015,35 @@ namespace WallpaperChanger
                     string ini = System.IO.Path.Combine(cfgDir, "WallpaperChanger.ini");
                     AppPaths.DataDirOverride = cfgDir;
                     Config.CheckUpdates = false;
+                    Config.SkipVersion = "3.0.3";
                     Config.Save();
                     Config.CheckUpdates = true;
+                    Config.SkipVersion = "";
                     Config.Load();
                     CheckUpdate(ref pass, ref fail, "check_updates=0 survives Save/Load",
                         !Config.CheckUpdates, "true");
+                    CheckUpdate(ref pass, ref fail, "skip_version= survives Save/Load",
+                        Config.SkipVersion == "3.0.3", Config.SkipVersion);
 
                     System.IO.File.WriteAllText(ini, "check_updates=1\n",
                         new System.Text.UTF8Encoding(false));
                     Config.Load();
                     CheckUpdate(ref pass, ref fail, "check_updates=1 reads as on",
                         Config.CheckUpdates, "false");
+                    CheckUpdate(ref pass, ref fail, "missing skip_version= clears the skip",
+                        Config.SkipVersion == "", Config.SkipVersion);
+
+                    System.IO.File.WriteAllText(ini, "skip_version=3.0.4\n",
+                        new System.Text.UTF8Encoding(false));
+                    Config.Load();
+                    CheckUpdate(ref pass, ref fail, "skip_version=3.0.4 reads back",
+                        Config.SkipVersion == "3.0.4", Config.SkipVersion);
+
+                    System.IO.File.WriteAllText(ini, "skip_version=bad version!\n",
+                        new System.Text.UTF8Encoding(false));
+                    Config.Load();
+                    CheckUpdate(ref pass, ref fail, "malformed skip_version= is ignored",
+                        Config.SkipVersion == "", Config.SkipVersion);
 
                     System.IO.File.WriteAllText(ini, "check_updates=garbage\n",
                         new System.Text.UTF8Encoding(false));
@@ -2930,9 +3054,34 @@ namespace WallpaperChanger
                 finally
                 {
                     Config.CheckUpdates = true;
+                    Config.SkipVersion = "";
                     AppPaths.DataDirOverride = null;
                     try { System.IO.Directory.Delete(cfgDir, true); } catch { }
                 }
+
+                // Every new popup string must exist in all three dictionaries:
+                // Loc falls back to En and then the key, so a missing translation
+                // shows as an English line or the literal key at runtime.
+                string origLang = Loc.Language;
+                string[] keys = {
+                    "update.popup.title", "update.popup.current", "update.popup.notes",
+                    "update.popup.nonotes", "update.popup.portable", "update.popup.noverify",
+                    "update.popup.later", "update.popup.skip", "update.notice.skipped",
+                    "update.err.http", "update.err.manifest", "update.err.missing",
+                    "update.err.nourl", "update.err.nodigest", "update.err.nosize",
+                    "update.err.size", "update.err.hash"
+                };
+                foreach (string lang in new string[] { Loc.Zh, Loc.En, Loc.Ja })
+                {
+                    Loc.SetLanguage(lang);
+                    bool all = true;
+                    foreach (string key in keys)
+                    {
+                        if (Loc.T(key) == key) { all = false; break; }
+                    }
+                    CheckUpdate(ref pass, ref fail, "popup strings present in " + lang, all, "missing key");
+                }
+                Loc.SetLanguage(origLang);
             }
             catch (Exception ex)
             {
@@ -2968,13 +3117,15 @@ namespace WallpaperChanger
                 Log.Write("updatecheck: current=" + Application.ProductVersion
                     + " latest=" + info.Version + " newer=" + newer
                     + " asset=" + info.AssetName + " size=" + info.AssetSize
-                    + " digest=" + info.Digest + " url=" + info.AssetUrl);
+                    + " sha256=" + info.Sha256 + " url=" + info.AssetUrl
+                    + " notes=" + info.Notes.Length + " chars");
                 Console.WriteLine("current  : " + Application.ProductVersion);
                 Console.WriteLine("latest   : " + info.Version);
                 Console.WriteLine("newer    : " + newer);
                 Console.WriteLine("asset    : " + info.AssetName + " (" + info.AssetSize + ")");
-                Console.WriteLine("digest   : " + info.Digest);
+                Console.WriteLine("sha256   : " + info.Sha256);
                 Console.WriteLine("url      : " + info.AssetUrl);
+                Console.WriteLine("notes    : " + info.Notes.Length + " chars");
                 return 0;
             }
             catch (Exception ex)
@@ -3009,9 +3160,10 @@ namespace WallpaperChanger
             try
             {
                 UpdateInfo info = Updater.QueryLatest(System.Threading.CancellationToken.None);
-                if (string.IsNullOrEmpty(info.AssetUrl))
+                if (string.IsNullOrEmpty(info.AssetUrl) || info.AssetSize <= 0
+                    || Updater.DigestHex(info.Sha256).Length != 64)
                 {
-                    Log.Write("updatedownload: release has no installer asset");
+                    Log.Write("updatedownload: manifest has no verified installer asset");
                     return 1;
                 }
                 int lastBucket = -2;
@@ -3026,8 +3178,9 @@ namespace WallpaperChanger
                 }, System.Threading.CancellationToken.None, mirrorOnly ? 1 : 0);
 
                 string hash = Updater.Sha256File(path);
-                bool ok = Updater.DigestMatches(info.Digest, hash);
+                bool ok = Updater.DigestMatches(info.Sha256, hash);
                 long size = new System.IO.FileInfo(path).Length;
+                if (size != info.AssetSize) ok = false;
                 Log.Write("updatedownload: " + (ok ? "OK" : "BAD")
                     + " mirror=" + (Updater.LastMirror.Length == 0 ? "GitHub" : Updater.LastMirror)
                     + " file=" + path + " size=" + size + " sha256=" + hash);

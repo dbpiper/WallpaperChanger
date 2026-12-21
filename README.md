@@ -37,7 +37,7 @@ The palette is a "print room": neutral plaster walls and warm-white mounts, with
 - **Manual wallpaper picker** — curate exactly which wallpapers rotate: **Pick wallpapers** on the Sources page opens the 16:9 grid (live file-name filter plus select-all / select-none / invert acting on the filtered set, and a source filter when several sources feed it; reopening starts on the checked view). Checking any wallpaper turns manual mode on; unchecking all of them turns it off. While active, auto rotation and "next" only draw from the checked set. Selections persist across restarts; newly added images default to unchecked
 - **Tray resident** — right-click the tray icon for pause / next / previous / manual picker / open / exit; closing the window just minimizes to tray
 - **Auto start with Windows** (optional) — when enabled, a **Minimize to tray immediately on startup** sub-option appears below it, checked by default. Leave it on to boot straight into the tray with no window; turn it off to open the main window at sign-in. Switching autostart off greys out the sub-option without losing its choice, so re-enabling autostart restores it. Launching the app yourself always opens its window; launching it again while it is running just brings the existing window to the front
-- **Built-in auto-update** — checks the GitHub release feed at startup (can be switched off on the General page), downloads the new installer through a fallback list of public GitHub mirrors with SHA256 verification, then upgrades silently after one UAC prompt. Portable copies open the download page instead
+- **Built-in auto-update** — reads the static `latest.json` manifest from the latest GitHub Release at startup (can be switched off on the General page). A newer version opens a prompt with the changelog and *Install update* / *Skip this version* / *Later*; skipped versions stay quiet until a newer release appears. Installed copies download the installer through a fallback list of public GitHub mirrors, verify its exact size and SHA-256 against the manifest, then upgrade silently after one UAC prompt. Portable copies open the download page instead
 - **Supported formats** — jpg / png / jfif / bmp / webp / gif / tiff; `Thumbs.db` and corrupt images are skipped automatically
 - Chinese, English and Japanese interface. **Every setting applies and saves itself the moment you change it** — drop-downs, switches, source edits, theme, language and hotkeys alike; there is no separate save step. Only if writing the config fails does a **Save settings** retry button appear at the right of the footer
 - The window is a fixed 948x668: it neither maximizes nor resizes, because the layout follows the design's fixed coordinates
@@ -48,7 +48,7 @@ Grab the latest installer from the [Releases](https://github.com/tiny-andr/Wallp
 
 No .NET runtime needed — the app is self-contained.
 
-> Current version: **v3.0.2**
+> Current version: **v3.0.3**
 
 ## Usage
 
@@ -69,6 +69,14 @@ dotnet publish native/WallpaperChanger/WallpaperChanger.csproj -c Release -r win
 ```
 
 The installer is produced with Inno Setup (`installer/WallpaperChanger.iss`) after that publish.
+
+The built-in updater reads the fixed manifest `https://github.com/tiny-andr/WallpaperChanger/releases/latest/download/latest.json` (a plain release asset, not the REST API). Each release that should be offered must attach both the installer and `latest.json`:
+
+- `version`: dotted version, e.g. `3.0.3`
+- `notes`: changelog text shown in the update prompt
+- `assets["windows-x64"]`: `name`, `url`, exact `size` in bytes, and `sha256` (64 hex chars; `sha256:<hex>` also accepted)
+
+The manifest is the only trusted source for the version, URL, size and checksum; installer downloads may fall back to mirrors, but a missing SHA-256 or size refuses automatic download.
 
 ## License
 

@@ -86,8 +86,8 @@ namespace WallpaperChanger
         // ---- general page: software update ---------------------------------
         // The card is a small state machine: idle -> checking -> up to date /
         // available -> downloading -> launching. Nothing is installed without
-        // the user pressing the update button; the startup check only reads the
-        // public release feed.
+        // the user choosing "Install update" in the startup prompt or on this
+        // card; the startup check only reads the static release manifest.
         private enum UpdateState { Idle, Checking, UpToDate, Available, Downloading, Launching, Failed }
 
         private CardPanel cardUpdate;
@@ -108,6 +108,7 @@ namespace WallpaperChanger
         private int updatePercent;
         private int installedCopy = -1;   // -1 unknown, 0 portable, 1 installed
         private bool testForceInstalled;  // /updatewindow only
+        private bool updatePromptOpen;    // modal startup prompt is on screen
 
         private NotifyIcon notifyIcon;
         private ContextMenuStrip trayMenu;
@@ -345,9 +346,10 @@ namespace WallpaperChanger
             }
             RestartTimer();
 
-            // The startup update check only reads the public release API and
-            // waits a few seconds so it never competes with the first wallpaper
-            // apply. Diagnostics are excluded: they must not touch the network.
+            // The startup update check only reads the fixed release manifest
+            // and waits a few seconds so it never competes with the first
+            // wallpaper apply. Diagnostics are excluded: they must not touch
+            // the network.
             if (Config.CheckUpdates && !Program.DiagnosticRun) StartUpdateAutoCheck();
         }
 
@@ -919,7 +921,8 @@ namespace WallpaperChanger
         {
             if (pendingUpdate == null) return false;
             if (string.IsNullOrEmpty(pendingUpdate.AssetUrl)) return false;
-            if (Updater.DigestHex(pendingUpdate.Digest).Length != 64) return false;
+            if (pendingUpdate.AssetSize <= 0) return false;
+            if (Updater.DigestHex(pendingUpdate.Sha256).Length != 64) return false;
             return (testForceInstalled || InstalledCopy);
         }
 
@@ -1066,17 +1069,31 @@ namespace WallpaperChanger
                     bool newer = Updater.IsNewer(info, current);
                     Log.Write("update: check current=" + current + " latest="
                         + (info != null ? info.Version : "<null>") + " newer=" + newer
-                        + (newer ? " asset=" + info.AssetName : ""));
+                        + (newer ? " asset=" + info.AssetName + " size=" + info.AssetSize : ""));
                     if (newer)
                     {
                         pendingUpdate = info;
                         updateState = UpdateState.Available;
                         RenderUpdateCard();
-                        SetStatus(delegate { return Loc.F("update.notice.available", info.Version); });
-                        if (!Visible && notifyIcon != null)
+                        bool skipped = Updater.IsVersionSkipped(info, Config.SkipVersion);
+                        if (!skipped)
                         {
-                            notifyIcon.ShowBalloonTip(3000, "WallpaperChanger",
-                                Loc.F("update.notice.available", info.Version), ToolTipIcon.Info);
+                            SetStatus(delegate { return Loc.F("update.notice.available", info.Version); });
+                            if (!Program.DiagnosticRun)
+                            {
+                                ShowUpdatePrompt(info);
+                            }
+                            else if (!Visible && notifyIcon != null)
+                            {
+                                notifyIcon.ShowBalloonTip(3000, "WallpaperChanger",
+                                    Loc.F("update.notice.available", info.Version), ToolTipIcon.Info);
+                            }
+                        }
+                        else if (manual)
+                        {
+                            // Skipped versions stay silent on startup; a manual
+                            // check still reports the result on the card.
+                            SetStatus(delegate { return Loc.F("update.notice.available", info.Version); });
                         }
                     }
                     else
@@ -1102,6 +1119,65 @@ namespace WallpaperChanger
                     if (!UpdateBusy) StartUpdateCheck(false);
                 });
             });
+        }
+
+        // Modal prompt for a newer manifest version. "Later" leaves the card
+        // in Available; "Skip this version" writes skip_version= so the next
+        // startup check stays quiet until a newer release appears; "Install
+        // update" closes the prompt, surfaces the General page so the progress
+        // card is visible, and starts the verified download-and-install flow.
+        private void ShowUpdatePrompt(UpdateInfo info)
+        {
+            if (updatePromptOpen || info == null) return;
+            UpdatePromptResult choice = UpdatePromptResult.Later;
+            updatePromptOpen = true;
+            try
+            {
+                bool installed = InstalledCopy;
+                bool autoInstall = CanAutoInstall();
+                using (UpdatePromptForm dlg = new UpdatePromptForm(info,
+                    Application.ProductVersion, installed, autoInstall))
+                {
+                    dlg.ShowDialog(this);
+                    choice = dlg.Result;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("update: prompt failed: " + ex);
+                return;
+            }
+            finally
+            {
+                updatePromptOpen = false;
+            }
+
+            if (choice == UpdatePromptResult.Update)
+            {
+                if (CanAutoInstall())
+                {
+                    ShowWindow();
+                    ShowPage(2);
+                    pages[2].RefreshLayout();
+                    pages[2].ScrollTo(1000000);
+                    StartDownload();
+                }
+                else
+                {
+                    OpenReleasesPage();
+                }
+            }
+            else if (choice == UpdatePromptResult.OpenPage)
+            {
+                OpenReleasesPage();
+            }
+            else if (choice == UpdatePromptResult.Skip)
+            {
+                Config.SkipVersion = info.Version;
+                bool ok = Config.Save();
+                if (!ok) SetStatus(delegate { return Loc.T("status.savefail"); }, true);
+                else SetStatus(delegate { return Loc.F("update.notice.skipped", info.Version); });
+            }
         }
 
         private void StartDownload()
@@ -3853,11 +3929,11 @@ namespace WallpaperChanger
             testForceInstalled = true;
             UpdateInfo fake = new UpdateInfo();
             fake.Version = "9.9.9";
-            fake.Tag = "v9.9.9";
+            fake.Notes = "Test release notes.";
             fake.PageUrl = Updater.ReleasesUrl;
             fake.AssetName = "WallpaperChanger-Setup-9.9.9.exe";
             fake.AssetUrl = "https://github.com/tiny-andr/WallpaperChanger/releases/download/v9.9.9/WallpaperChanger-Setup-9.9.9.exe";
-            fake.Digest = "sha256:" + new string('a', 64);
+            fake.Sha256 = "sha256:" + new string('a', 64);
             fake.AssetSize = 66631520;
             pendingUpdate = fake;
             updateDone = 29000000;

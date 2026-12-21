@@ -20,9 +20,9 @@
     <StripSymbols>true</StripSymbols>
     <DebugType>none</DebugType>
     <OptimizationPreference>Size</OptimizationPreference>
-    <Version>3.0.2</Version>
-    <FileVersion>3.0.2.0</FileVersion>
-    <AssemblyVersion>3.0.2.0</AssemblyVersion>
+    <Version>3.0.3</Version>
+    <FileVersion>3.0.3.0</FileVersion>
+    <AssemblyVersion>3.0.3.0</AssemblyVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>WallpaperChanger</Product>
     <Company>tiny-andr</Company>

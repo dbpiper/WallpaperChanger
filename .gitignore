@@ -3,9 +3,10 @@ bin/
 obj/
 dist_standalone/
 
-# installer artifacts (keep the .iss script, drop generated binaries)
+# installer artifacts (keep the .iss script, drop generated binaries and release manifest)
 installer/*.exe
 installer/*.exe.manifest
+installer/latest.json
 
 # runtime artifacts
 *.log
