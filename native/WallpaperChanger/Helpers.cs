@@ -55,11 +55,13 @@ namespace WallpaperChanger
         }
 
         // True only when the Startup shortcut already targets THIS executable
-        // with the tray argument. AutoStartExists() alone is not enough for
-        // the UI checkbox: a shortcut left behind by another copy (installed
-        // build, portable build, test copy) must not make this copy believe
-        // autostart is on -- SaveFromUi would turn that into auto_start=1 and
-        // the next start would silently repoint the user's shortcut here.
+        // in a launch mode this app writes: "/tray" (start in the tray) or no
+        // arguments at all ("start minimized to tray" is off, so the window
+        // shows). AutoStartExists() alone is not enough for the UI checkbox:
+        // a shortcut left behind by another copy (installed build, portable
+        // build, test copy) must not make this copy believe autostart is on --
+        // SaveFromUi would turn that into auto_start=1 and the next start
+        // would silently repoint the user's shortcut here.
         public static bool AutoStartPointsHere()
         {
             try
@@ -85,7 +87,17 @@ namespace WallpaperChanger
         // instead of dropping a window in the middle of the screen at boot.
         public const string TrayArgument = "/tray";
 
-        public static void SetAutoStart(bool enable)
+        // Helper-only flag selecting whether the shortcut carries /tray. The
+        // shortcut itself never contains this token.
+        private const string MinimizeMode = "minimize";
+        private const string ShowMode = "show";
+
+        // minimizeToTray is the General page's "minimize to tray on startup"
+        // option. On writes /tray into the shortcut; off leaves the arguments
+        // empty so the same exe opens its window at sign-in. Toggling the
+        // option while autostart is on rewrites an existing shortcut through
+        // the short-lived shell-link helper, as does enabling autostart.
+        public static void SetAutoStart(bool enable, bool minimizeToTray)
         {
             try
             {
@@ -95,7 +107,8 @@ namespace WallpaperChanger
                     if (File.Exists(lnk)) File.Delete(lnk);
                     return;
                 }
-                ProcessStartInfo psi = MakeHelperInfo("/lnkset", lnk, Application.ExecutablePath);
+                ProcessStartInfo psi = MakeHelperInfo("/lnkset", lnk, Application.ExecutablePath,
+                    minimizeToTray ? MinimizeMode : ShowMode);
                 using (Process p = Process.Start(psi))
                 {
                     if (p != null) p.WaitForExit(8000);
@@ -123,31 +136,36 @@ namespace WallpaperChanger
             if (mode.Equals("/lnkcheck", StringComparison.OrdinalIgnoreCase))
             {
                 if (args.Length < 3) return 2;
-                return ShortcutMatchesInProcess(args[1], args[2]) ? 0 : 1;
+                // null = either launch mode this app writes counts as ours.
+                return ShortcutMatchesInProcess(args[1], args[2], null) ? 0 : 1;
             }
             if (mode.Equals("/lnkset", StringComparison.OrdinalIgnoreCase))
             {
                 if (args.Length < 3) return 2;
-                SetAutoStartInProcess(args[1], args[2]);
+                bool minimizeToTray = args.Length < 4
+                    || !string.Equals(args[3], ShowMode, StringComparison.OrdinalIgnoreCase);
+                SetAutoStartInProcess(args[1], args[2], minimizeToTray);
                 return 0;
             }
             return 2;
         }
 
-        // Rewrite only when the shortcut is missing or stale (old install
-        // without the tray argument, or a moved executable).
-        private static void SetAutoStartInProcess(string lnk, string exe)
+        // Rewrite only when the shortcut is missing or stale (a moved
+        // executable, or arguments that no longer match the chosen launch
+        // mode). An unchanged shortcut is left alone.
+        private static void SetAutoStartInProcess(string lnk, string exe, bool minimizeToTray)
         {
             try
             {
-                if (ShortcutMatchesInProcess(lnk, exe)) return;
+                string wantArguments = minimizeToTray ? TrayArgument : "";
+                if (ShortcutMatchesInProcess(lnk, exe, wantArguments)) return;
                 IntPtr link = CreateShellLink();
                 if (link == IntPtr.Zero) return;
                 try
                 {
                     if (ShellLinkSetPath(link, exe) != 0) return;
                     ShellLinkSetWorkingDirectory(link, Path.GetDirectoryName(exe));
-                    ShellLinkSetArguments(link, TrayArgument);
+                    ShellLinkSetArguments(link, wantArguments);
                     ShellLinkSetDescription(link, "WallpaperChanger auto rotate");
 
                     IntPtr persist = ShellLinkQueryInterface(link, IID_IPersistFile);
@@ -172,8 +190,10 @@ namespace WallpaperChanger
         }
 
         // True when an existing shortcut already points at this executable
-        // with the tray argument.
-        private static bool ShortcutMatchesInProcess(string lnk, string exe)
+        // with the requested arguments ("" or TrayArgument). expectedArguments
+        // null accepts either of the two launch modes this app writes, which
+        // is what the UI asks: "is autostart configured to run this copy?".
+        private static bool ShortcutMatchesInProcess(string lnk, string exe, string expectedArguments)
         {
             if (!File.Exists(lnk)) return false;
             try
@@ -194,9 +214,12 @@ namespace WallpaperChanger
                     }
 
                     string target = ShellLinkGetPath(link);
-                    string arguments = ShellLinkGetArguments(link);
-                    return string.Equals(target, exe, StringComparison.OrdinalIgnoreCase)
-                        && string.Equals((arguments ?? "").Trim(), TrayArgument, StringComparison.OrdinalIgnoreCase);
+                    string arguments = (ShellLinkGetArguments(link) ?? "").Trim();
+                    if (!string.Equals(target, exe, StringComparison.OrdinalIgnoreCase)) return false;
+                    if (expectedArguments != null)
+                        return string.Equals(arguments, expectedArguments, StringComparison.OrdinalIgnoreCase);
+                    return arguments.Length == 0
+                        || string.Equals(arguments, TrayArgument, StringComparison.OrdinalIgnoreCase);
                 }
                 finally
                 {
@@ -206,6 +229,41 @@ namespace WallpaperChanger
             catch
             {
                 return false;
+            }
+        }
+
+        // /startuptest: the raw argument string stored in a shortcut, so the
+        // test can prove which launch mode SetAutoStart actually wrote rather
+        // than only that the shortcut still points somewhere.
+        internal static string Test_ReadShortcutArguments(string lnk)
+        {
+            if (string.IsNullOrEmpty(lnk) || !File.Exists(lnk)) return null;
+            try
+            {
+                IntPtr link = CreateShellLink();
+                if (link == IntPtr.Zero) return null;
+                try
+                {
+                    IntPtr persist = ShellLinkQueryInterface(link, IID_IPersistFile);
+                    if (persist == IntPtr.Zero) return null;
+                    try
+                    {
+                        if (PersistFileLoad(persist, lnk) != 0) return null;
+                    }
+                    finally
+                    {
+                        ComRelease(persist);
+                    }
+                    return ShellLinkGetArguments(link) ?? "";
+                }
+                finally
+                {
+                    ComRelease(link);
+                }
+            }
+            catch
+            {
+                return null;
             }
         }
 

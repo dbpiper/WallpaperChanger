@@ -16,7 +16,7 @@ One window, three pages in the left rail:
 |---|---|
 | **Overview** | A large preview of the current wallpaper (file name over the picture, source noted beside it); three facts (in rotation / images scanned / mode); the Previous and Next buttons with the hotkey hint; three drop-downs for fit style / interval / order (changes save themselves); a strip of the last five wallpapers below |
 | **Sources** | The source list (enable switch / name / path / image count / remove), add-folder, and the manual picker |
-| **General** | Start with Windows, light / dark theme, interface language, global hotkeys, config and log location, software update |
+| **General** | Start with Windows (and its "minimize to tray immediately on startup" sub-option), light / dark theme, interface language, global hotkeys, config and log location, software update |
 
 The card at the bottom of the rail is the **rotation status card**: it shows the state (**Rotating** / **Paused**) and what a click will do (**Click to pause** / **Click to resume**); click anywhere on it to toggle automatic rotation.
 
@@ -36,7 +36,7 @@ The palette is a "print room": neutral plaster walls and warm-white mounts, with
 - **History strip** — the overview keeps the **last 5** wallpapers as thumbnails: pictures only, no file names, with the one on screen ringed in accent. Click a tile to go back to it
 - **Manual wallpaper picker** — curate exactly which wallpapers rotate: **Pick wallpapers** on the Sources page opens the 16:9 grid (live file-name filter plus select-all / select-none / invert acting on the filtered set, and a source filter when several sources feed it; reopening starts on the checked view). Checking any wallpaper turns manual mode on; unchecking all of them turns it off. While active, auto rotation and "next" only draw from the checked set. Selections persist across restarts; newly added images default to unchecked
 - **Tray resident** — right-click the tray icon for pause / next / previous / manual picker / open / exit; closing the window just minimizes to tray
-- **Auto start with Windows** (optional) — boots straight into the tray with no window; launching the app again just brings the existing window to the front
+- **Auto start with Windows** (optional) — when enabled, a **Minimize to tray immediately on startup** sub-option appears below it, checked by default. Leave it on to boot straight into the tray with no window; turn it off to open the main window at sign-in. Switching autostart off greys out the sub-option without losing its choice, so re-enabling autostart restores it. Launching the app yourself always opens its window; launching it again while it is running just brings the existing window to the front
 - **Built-in auto-update** — checks the GitHub release feed at startup (can be switched off on the General page), downloads the new installer through a fallback list of public GitHub mirrors with SHA256 verification, then upgrades silently after one UAC prompt. Portable copies open the download page instead
 - **Supported formats** — jpg / png / jfif / bmp / webp / gif / tiff; `Thumbs.db` and corrupt images are skipped automatically
 - Chinese, English and Japanese interface. **Every setting applies and saves itself the moment you change it** — drop-downs, switches, source edits, theme, language and hotkeys alike; there is no separate save step. Only if writing the config fails does a **Save settings** retry button appear at the right of the footer
@@ -52,7 +52,7 @@ No .NET runtime needed — the app is self-contained.
 
 ## Usage
 
-1. Launch WallpaperChanger (starts minimized to the tray by default; click the tray icon to bring the window up).
+1. Launch WallpaperChanger — the window opens on Overview. Closing it only hides it back in the tray; click the tray icon or launch the app again to bring it back.
 2. On the **Sources** page, press **Add folder** and pick an image folder; each row can be toggled or removed.
 3. Back on **Overview**, press **Next wallpaper** beside the big preview to switch right away; the three drop-downs below it set fit style, interval and order, and save themselves.
 

@@ -2024,8 +2024,9 @@ namespace WallpaperChanger
 
         protected override void OnMouseEnter(EventArgs e)
         {
-            hover = true;
             base.OnMouseEnter(e);
+            if (!Enabled) return;
+            hover = true;
             if (hoverT.To(1f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
             Invalidate();
         }
@@ -2035,6 +2036,17 @@ namespace WallpaperChanger
             hover = false;
             base.OnMouseLeave(e);
             if (hoverT.To(0f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            Invalidate();
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            if (!Enabled)
+            {
+                hover = false;
+                hoverT.Snap(0f);
+            }
             Invalidate();
         }
 
@@ -4677,6 +4689,15 @@ namespace WallpaperChanger
             Invalidate();
         }
 
+        // Dependent rows grey their caption (and note) through the standard
+        // Control.Enabled flag, using the same disabled ink as buttons and
+        // fields. Repaint when that flag flips.
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            Invalidate();
+        }
+
         private Font ResolveFont()
         {
             switch (style)
@@ -4715,7 +4736,7 @@ namespace WallpaperChanger
             // Transparent: let the card behind show through.
             if (Parent != null) { g.Clear(Parent.BackColor); }
 
-            Color c = ink ?? (muted ? Theme.MutedStrong : Theme.Fore);
+            Color c = !Enabled ? Theme.DisabledText : (ink ?? (muted ? Theme.MutedStrong : Theme.Fore));
             Font f = ResolveFont();
             string draw = Text;
             if (countMode && countAnim)

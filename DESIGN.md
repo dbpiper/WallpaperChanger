@@ -106,7 +106,14 @@ on the amber fill in dark mode.
 - **General**: each concern is its own titled card - Start with Windows,
   Appearance (Light/Dark segmented), Interface language, Global hotkeys, Config
   & logs, Software update - stacked and scrollable. Header controls reserve
-  width so notes wrap instead of running underneath.
+  width so notes wrap instead of running underneath. The Start with Windows
+  card holds two rows: the master autostart switch sits on the header line,
+  then a 1px rule, then the dependent "Minimize to tray immediately on
+  startup" row (semibold body label, muted caption below, switch pinned to the
+  same right edge as the header switch). It is on by default. While autostart
+  is off, that row's label, caption and switch all use the disabled palette
+  and ignore pointer/keyboard, but keep their checked value so re-enabling
+  autostart restores the choice.
 - **Footer**: hairline; left = state dot (green when rotation is live, red
   when paused) + next-switch line + middle dot + pool caption; right = transient
   notice, then either "Changes save automatically" or (on write failure) the
@@ -124,7 +131,9 @@ on the amber fill in dark mode.
   outline Border (hover ForeMuted). List is an owner-drawn borderless popup with
   selected row in Fore + safelight check.
 - Toggle: off = Border track + paper knob; on = Solid track + AccentFore knob;
-  hover brightens the track.
+  hover brightens the track. Disabled = DisabledBorder track, greyed caption
+  and note (DisabledText), knob keeps its position to show the remembered
+  value, no hover or focus ring.
 - Focus: 2px `FocusRing` outline, keyboard-only (`InputMode.Keyboard`).
 - Icons: 24px-grid vector strokes drawn by `IconPainter` at 1.5-1.8 stroke,
   never glyphs or emoji.

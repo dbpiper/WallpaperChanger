@@ -88,6 +88,7 @@ namespace WallpaperChanger
                 Config.ManualPicked = new List<string>();
                 Config.DisabledFolders = new List<string>();
                 Config.AutoStart = false;
+                Config.AutoStartMinimized = true;
                 Config.CheckUpdates = false;
                 Log.Write("diag: sandbox " + dir);
             }
@@ -353,6 +354,17 @@ namespace WallpaperChanger
                 return;
             }
 
+            // Diagnostic:  WallpaperChanger.exe /startuptest
+            // Headless assertions for the "start minimized to tray" option:
+            // checked by default, greyed while Start with Windows is off, and
+            // the Startup shortcut's arguments follow the switch. The shortcut
+            // is written to a throwaway path, never the real Startup folder.
+            if (args.Length > 0 && args[0].Equals("/startuptest", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.Exit(RunStartupTest());
+                return;
+            }
+
             // Diagnostic:  WallpaperChanger.exe /foldertest
             // Exercises the folder picker's COM activation and vtable calls
             // without showing a dialog (no window, no focus stealing). Used to
@@ -396,7 +408,12 @@ namespace WallpaperChanger
                 // photographed without touching the real settings.
                 string seed = args.Length > 5 ? args[5] : "";
                 string langArg = args.Length > 6 ? args[6] : "";
-                Environment.Exit(RunDpiWindow(want, png, page, themeArg, seed, langArg));
+                // Optional screenshot-only preview of the startup switches:
+                // "on" (autostart on, tray option on and enabled) or "on-off"
+                // (autostart on, tray option off). Omitted = normal sandbox
+                // default, which leaves autostart off and the row greyed.
+                string startupPreview = args.Length > 7 ? args[7] : "";
+                Environment.Exit(RunDpiWindow(want, png, page, themeArg, seed, langArg, startupPreview));
                 return;
             }
 
@@ -1702,6 +1719,53 @@ namespace WallpaperChanger
                         "got " + Config.IntervalMinutes);
                 }
 
+                // ---- autostart_minimized: default on, independent of auto_start
+                string iniPath = System.IO.Path.Combine(dir, "WallpaperChanger.ini");
+                System.IO.File.WriteAllText(iniPath, "interval_minutes=10\r\n",
+                    new System.Text.UTF8Encoding(false));
+                Config.AutoStartMinimized = false;
+                Config.Load();
+                CheckCfg(ref pass, ref fail, "a config without autostart_minimized= reads as on",
+                    Config.AutoStartMinimized, "got off");
+
+                foreach (string junk in new string[] { "abc", "", "2" })
+                {
+                    System.IO.File.WriteAllText(iniPath,
+                        "autostart_minimized=" + junk + "\r\n", new System.Text.UTF8Encoding(false));
+                    Config.AutoStartMinimized = false;
+                    Config.Load();
+                    CheckCfg(ref pass, ref fail, "autostart_minimized=" + junk + " falls back to the default on",
+                        Config.AutoStartMinimized, "got off");
+                }
+
+                foreach (bool want in new bool[] { false, true })
+                {
+                    Config.AutoStartMinimized = want;
+                    Config.Save();
+                    Config.AutoStartMinimized = !want;
+                    Config.Load();
+                    CheckCfg(ref pass, ref fail,
+                        "autostart_minimized=" + (want ? "1" : "0") + " survives a save/load",
+                        Config.AutoStartMinimized == want, "got " + (Config.AutoStartMinimized ? "on" : "off"));
+                }
+
+                // Greyed while autostart is off, but the preference has to be
+                // kept for when autostart is switched back on.
+                Config.AutoStart = false;
+                Config.AutoStartMinimized = false;
+                Config.Save();
+                Config.AutoStartMinimized = true;
+                Config.Load();
+                CheckCfg(ref pass, ref fail, "the autostart launch mode is remembered while auto_start=0",
+                    !Config.AutoStart && !Config.AutoStartMinimized,
+                    "auto_start=" + Config.AutoStart + " autostart_minimized=" + Config.AutoStartMinimized);
+                string savedIni = System.IO.File.ReadAllText(iniPath, System.Text.Encoding.UTF8);
+                CheckCfg(ref pass, ref fail, "autostart_minimized= is written even while auto_start=0",
+                    savedIni.Contains("autostart_minimized=0"), savedIni);
+                Config.AutoStart = false;
+                Config.AutoStartMinimized = true;
+                Config.Save();
+
                 // ---- the decode ceiling
                 CheckCfg(ref pass, ref fail, "a 40000x40000 source is refused",
                     !ThumbCache.SourceSizeAllowed(40000, 40000), "allowed");
@@ -1886,6 +1950,15 @@ namespace WallpaperChanger
                         CheckLang(ref pass, ref fail, code + ": the manual badge follows",
                             form.Test_ManualBadgeText == wantBadge,
                             "[" + form.Test_ManualBadgeText + "] want [" + wantBadge + "]");
+
+                        // The dependent autostart row is a child label, not a
+                        // card caption, so it needs its own replay in ApplyTexts.
+                        CheckLang(ref pass, ref fail, code + ": the autostart tray option label follows",
+                            form.Test_StartTrayTitle == Loc.T("gen.startup.minimize"),
+                            "[" + form.Test_StartTrayTitle + "] want [" + Loc.T("gen.startup.minimize") + "]");
+                        CheckLang(ref pass, ref fail, code + ": the autostart tray option note follows",
+                            form.Test_StartTrayNote == Loc.T("gen.startup.minimize.note"),
+                            "[" + form.Test_StartTrayNote + "] want [" + Loc.T("gen.startup.minimize.note") + "]");
                     }
 
                     // The off state, in whichever language the loop ended on.
@@ -1925,6 +1998,197 @@ namespace WallpaperChanger
             {
                 fail++;
                 Log.Write("langtest FAIL " + what + " [got: " + got + "]");
+                Console.WriteLine("FAIL " + what + " [got: " + got + "]");
+            }
+        }
+
+        // Diagnostic:  WallpaperChanger.exe /startuptest
+        //
+        // Covers the "Minimize to tray immediately on startup" row under
+        // Start with Windows, entirely headless:
+        //   - checked by default, greyed (switch AND both texts) while
+        //     autostart is off;
+        //   - switching autostart on enables it without changing its value,
+        //     and the Startup shortcut written is the /tray form;
+        //   - unchecking it while autostart is on rewrites that shortcut to no
+        //     arguments, which still counts as autostart pointing here;
+        //   - switching autostart off deletes the shortcut, greys the row again
+        //     and keeps the stored choice for next time.
+        // The shortcut is redirected to a throwaway folder through the
+        // lnkPathOverride seam, so the real Startup folder is never touched.
+        private static int RunStartupTest()
+        {
+            int pass = 0, fail = 0;
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "wc-startuptest-" + System.Guid.NewGuid().ToString("N").Substring(0, 8));
+            string lnk = System.IO.Path.Combine(dir, "StartupProbe.lnk");
+            string ini = System.IO.Path.Combine(dir, "WallpaperChanger.ini");
+            System.Reflection.FieldInfo lnkField = typeof(AutoStartHelper).GetField("lnkPathOverride",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            object oldOverride = lnkField == null ? null : lnkField.GetValue(null);
+            try
+            {
+                if (lnkField == null) throw new InvalidOperationException("AutoStartHelper.lnkPathOverride missing");
+                System.IO.Directory.CreateDirectory(dir);
+                AppPaths.DataDirOverride = dir;
+                Config.Folders = new List<string>();
+                Config.DisabledFolders = new List<string>();
+                Config.ManualPicked = new List<string>();
+                Config.AutoStart = false;
+                Config.AutoStartMinimized = true;
+                Config.CheckUpdates = false;
+                Config.Hotkey = -1;
+                Config.HotkeyPrev = -1;
+                Config.Language = Loc.Zh;
+                Loc.SetLanguage(Loc.Zh);
+                Config.Save();
+                lnkField.SetValue(null, lnk);
+
+                MainForm form = new MainForm();
+                try
+                {
+                    CheckStartup(ref pass, ref fail, "the option is checked by default",
+                        form.Test_StartTrayChecked && Config.AutoStartMinimized,
+                        "checked=" + form.Test_StartTrayChecked + " config=" + Config.AutoStartMinimized);
+                    CheckStartup(ref pass, ref fail, "autostart is off in the fresh sandbox",
+                        !form.Test_AutoStartChecked && !Config.AutoStart,
+                        "switch=" + form.Test_AutoStartChecked + " config=" + Config.AutoStart);
+                    CheckStartup(ref pass, ref fail, "the option is greyed while autostart is off",
+                        !form.Test_StartTrayEnabled && !form.Test_StartTrayTextsEnabled,
+                        "switchEnabled=" + form.Test_StartTrayEnabled + " textsEnabled=" + form.Test_StartTrayTextsEnabled);
+                    CheckStartup(ref pass, ref fail, "the row texts are in the active language",
+                        form.Test_StartTrayTitle == Loc.T("gen.startup.minimize")
+                            && form.Test_StartTrayNote == Loc.T("gen.startup.minimize.note"),
+                        "[" + form.Test_StartTrayTitle + "] [" + form.Test_StartTrayNote + "]");
+                    CheckStartup(ref pass, ref fail, "no shortcut exists while autostart is off",
+                        !System.IO.File.Exists(lnk), lnk);
+
+                    // ---- turn Start with Windows on (same handler as a click)
+                    form.Test_SetAutoStart(true);
+                    CheckStartup(ref pass, ref fail, "turning autostart on enables the row",
+                        form.Test_StartTrayEnabled && form.Test_StartTrayTextsEnabled,
+                        "switchEnabled=" + form.Test_StartTrayEnabled + " textsEnabled=" + form.Test_StartTrayTextsEnabled);
+                    CheckStartup(ref pass, ref fail, "enabling autostart keeps the stored choice",
+                        form.Test_StartTrayChecked && Config.AutoStartMinimized,
+                        "checked=" + form.Test_StartTrayChecked + " config=" + Config.AutoStartMinimized);
+                    CheckStartup(ref pass, ref fail, "the shortcut exists and points at this copy",
+                        System.IO.File.Exists(lnk) && AutoStartHelper.AutoStartPointsHere(), lnk);
+                    string arg = AutoStartHelper.Test_ReadShortcutArguments(lnk);
+                    CheckStartup(ref pass, ref fail, "checked writes the /tray launch mode",
+                        arg == AutoStartHelper.TrayArgument, "[" + arg + "]");
+                    string text = System.IO.File.ReadAllText(ini, System.Text.Encoding.UTF8);
+                    CheckStartup(ref pass, ref fail, "auto_start=1 and autostart_minimized=1 are saved",
+                        text.Contains("auto_start=1") && text.Contains("autostart_minimized=1"), text);
+
+                    // ---- uncheck it while autostart stays on
+                    form.Test_SetStartTray(false);
+                    arg = AutoStartHelper.Test_ReadShortcutArguments(lnk);
+                    CheckStartup(ref pass, ref fail, "unchecking rewrites the shortcut with no arguments",
+                        arg != null && arg.Trim().Length == 0, "[" + arg + "]");
+                    CheckStartup(ref pass, ref fail, "the argument-less shortcut still counts as autostart here",
+                        AutoStartHelper.AutoStartPointsHere(), "not recognized");
+                    text = System.IO.File.ReadAllText(ini, System.Text.Encoding.UTF8);
+                    CheckStartup(ref pass, ref fail, "autostart stays on and the launch mode saves off",
+                        text.Contains("auto_start=1") && text.Contains("autostart_minimized=0"), text);
+                    Config.AutoStart = false;
+                    Config.AutoStartMinimized = true;
+                    Config.Load();
+                    CheckStartup(ref pass, ref fail, "reloading the ini reads the unchecked choice back",
+                        Config.AutoStart && !Config.AutoStartMinimized,
+                        "auto_start=" + Config.AutoStart + " autostart_minimized=" + Config.AutoStartMinimized);
+
+                    // ---- check it again
+                    form.Test_SetStartTray(true);
+                    arg = AutoStartHelper.Test_ReadShortcutArguments(lnk);
+                    CheckStartup(ref pass, ref fail, "checking again restores the /tray launch mode",
+                        arg == AutoStartHelper.TrayArgument, "[" + arg + "]");
+
+                    // ---- turn Start with Windows off
+                    form.Test_SetAutoStart(false);
+                    CheckStartup(ref pass, ref fail, "turning autostart off removes the shortcut",
+                        !System.IO.File.Exists(lnk), "still exists");
+                    CheckStartup(ref pass, ref fail, "the row is greyed again and still shows checked",
+                        !form.Test_StartTrayEnabled && !form.Test_StartTrayTextsEnabled
+                            && form.Test_StartTrayChecked && Config.AutoStartMinimized,
+                        "switchEnabled=" + form.Test_StartTrayEnabled + " textsEnabled=" + form.Test_StartTrayTextsEnabled
+                            + " checked=" + form.Test_StartTrayChecked + " config=" + Config.AutoStartMinimized);
+                    text = System.IO.File.ReadAllText(ini, System.Text.Encoding.UTF8);
+                    CheckStartup(ref pass, ref fail, "turning autostart off keeps the stored launch mode on disk",
+                        text.Contains("auto_start=0") && text.Contains("autostart_minimized=1"), text);
+
+                    // ---- reopen as the next launch would, still with autostart off
+                    MainForm reopened = new MainForm();
+                    try
+                    {
+                        CheckStartup(ref pass, ref fail, "reopened with autostart off: greyed, checked, remembered",
+                            !reopened.Test_AutoStartChecked && !reopened.Test_StartTrayEnabled
+                                && !reopened.Test_StartTrayTextsEnabled && reopened.Test_StartTrayChecked
+                                && Config.AutoStartMinimized,
+                            "auto=" + reopened.Test_AutoStartChecked + " enabled=" + reopened.Test_StartTrayEnabled
+                                + " checked=" + reopened.Test_StartTrayChecked);
+                    }
+                    finally
+                    {
+                        reopened.Dispose();
+                    }
+                }
+                finally
+                {
+                    form.Dispose();
+                }
+
+                // ---- an unchecked preference also survives the greyed state
+                Config.AutoStart = false;
+                Config.AutoStartMinimized = false;
+                Config.Save();
+                MainForm rememberedOff = new MainForm();
+                try
+                {
+                    CheckStartup(ref pass, ref fail, "an unchecked choice is remembered while greyed",
+                        !rememberedOff.Test_AutoStartChecked && !rememberedOff.Test_StartTrayEnabled
+                            && !rememberedOff.Test_StartTrayChecked && !Config.AutoStartMinimized,
+                        "enabled=" + rememberedOff.Test_StartTrayEnabled + " checked=" + rememberedOff.Test_StartTrayChecked);
+                    rememberedOff.Test_SetAutoStart(true);
+                    string arg = AutoStartHelper.Test_ReadShortcutArguments(lnk);
+                    CheckStartup(ref pass, ref fail, "re-enabling autostart honors the remembered unchecked choice",
+                        rememberedOff.Test_StartTrayEnabled && !rememberedOff.Test_StartTrayChecked
+                            && arg != null && arg.Trim().Length == 0,
+                        "enabled=" + rememberedOff.Test_StartTrayEnabled + " checked=" + rememberedOff.Test_StartTrayChecked
+                            + " args=[" + arg + "]");
+                }
+                finally
+                {
+                    rememberedOff.Dispose();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("startuptest error: " + ex);
+                Console.WriteLine("FAIL startuptest exception: " + ex.Message);
+                fail++;
+            }
+            finally
+            {
+                if (lnkField != null) lnkField.SetValue(null, oldOverride);
+                AppPaths.DataDirOverride = null;
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
+            Log.Write("startuptest: pass=" + pass + " fail=" + fail);
+            Console.WriteLine("RESULT startuptest pass=" + pass + " fail=" + fail);
+            return fail == 0 ? 0 : 1;
+        }
+
+        private static void CheckStartup(ref int pass, ref int fail, string what, bool ok, string got)
+        {
+            if (ok)
+            {
+                pass++;
+                Log.Write("startuptest PASS " + what);
+            }
+            else
+            {
+                fail++;
+                Log.Write("startuptest FAIL " + what + " [got: " + got + "]");
                 Console.WriteLine("FAIL " + what + " [got: " + got + "]");
             }
         }
@@ -2025,7 +2289,7 @@ namespace WallpaperChanger
         // look at a 150% window from a process that is not itself on that
         // monitor: the coordinate spaces of a caller sitting on a 100% screen do
         // not describe the 4K window at all.
-        private static int RunDpiWindow(int targetDpi, string pngPath, int pageIndex, string themeArg = "", string seedFolder = "", string langArg = "")
+        private static int RunDpiWindow(int targetDpi, string pngPath, int pageIndex, string themeArg = "", string seedFolder = "", string langArg = "", string startupPreview = "")
         {
             BeginDiagnosticSandbox();
             try
@@ -2115,6 +2379,15 @@ namespace WallpaperChanger
                         Pump(500);
                         Log.Write("dpiwindow: page=" + pageIndex);
                     }
+                }
+
+                // Screenshot-only preview of the enabled startup row; plain
+                // /dpiwindow runs keep the sandbox default (autostart off, so
+                // the dependent tray option is greyed).
+                if (startupPreview == "on" || startupPreview == "on-off")
+                {
+                    form.Test_PreviewStartupSwitches(true, startupPreview == "on");
+                    Pump(500);
                 }
 
                 Log.Write("dpiwindow: " + target.DeviceName + " formDpi=" + form.DeviceDpi

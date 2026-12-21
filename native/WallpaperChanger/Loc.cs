@@ -291,7 +291,9 @@ namespace WallpaperChanger
             m["rot.hk.note.next"] = "切换后立即生效";
             m["rot.hk.note.prev"] = "按本次会话历史逐级回退";
             m["gen.startup.title"] = "开机自动启动";
-            m["gen.startup.note"] = "开机时直接收进托盘、不弹出窗口，再次启动只是把窗口唤到前台。";
+            m["gen.startup.note"] = "登录 Windows 后自动运行本程序；再次启动只是把已有窗口唤到前台。";
+            m["gen.startup.minimize"] = "启动时候立刻缩小到托盘";
+            m["gen.startup.minimize.note"] = "开机自启动时直接留在托盘、不弹出主窗口。";
             m["gen.appearance"] = "外观";
             m["gen.appearance.note"] = "浅色 / 深色即时生效，所有窗口与托盘菜单一起跟随。";
             m["gen.language.title"] = "界面语言";
@@ -535,7 +537,9 @@ namespace WallpaperChanger
             m["rot.hk.note.next"] = "Takes effect immediately";
             m["rot.hk.note.prev"] = "Steps back through this session";
             m["gen.startup.title"] = "Start with Windows";
-            m["gen.startup.note"] = "Starts straight into the tray without a window; launching again just brings the window forward.";
+            m["gen.startup.note"] = "Runs automatically when you sign in to Windows; launching it again just brings the window forward.";
+            m["gen.startup.minimize"] = "Minimize to tray immediately on startup";
+            m["gen.startup.minimize.note"] = "When Windows launches the app, stay in the tray instead of opening the window.";
             m["gen.appearance"] = "Appearance";
             m["gen.appearance.note"] = "Light / dark applies instantly, and every window and the tray menu follow.";
             m["gen.language.title"] = "Interface language";
@@ -782,7 +786,9 @@ namespace WallpaperChanger
             m["rot.hk.note.next"] = "切り替え後すぐに反映されます";
             m["rot.hk.note.prev"] = "今回のセッション履歴を順に戻ります";
             m["gen.startup.title"] = "Windows 起動時に開始";
-            m["gen.startup.note"] = "起動時はウィンドウを出さずトレイに入ります。再起動するとウィンドウが前面に出るだけです。";
+            m["gen.startup.note"] = "サインイン時に自動で起動します。もう一度起動すると既存のウィンドウを前面に出すだけです。";
+            m["gen.startup.minimize"] = "起動時にすぐトレイへ最小化";
+            m["gen.startup.minimize.note"] = "Windows の起動時に実行されたときは、ウィンドウを開かずトレイに常駐します。";
             m["gen.appearance"] = "外観";
             m["gen.appearance.note"] = "ライト / ダークは即時反映され、すべてのウィンドウとトレイメニューが追従します。";
             m["gen.language.title"] = "表示言語";

@@ -73,6 +73,10 @@ namespace WallpaperChanger
 
         // ---- general page --------------------------------------------------
         private ToggleSwitch swAutoStart;
+        // Dependent on swAutoStart: greyed out while Start with Windows is off.
+        private ToggleSwitch swStartTray;
+        private KitLabel lblStartTrayTitle;
+        private KitLabel lblStartTrayNote;
         private SegmentedControl segTheme;
         private KitDropdown cmbLang;
         private KitLabel lblCfgPath;
@@ -307,7 +311,8 @@ namespace WallpaperChanger
             // Never from a diagnostic run: those read the ini next to the exe,
             // and acting on it would repoint the user's autostart shortcut at a
             // test build (see Program.DiagnosticRun).
-            if (Config.AutoStart && !Program.DiagnosticRun) AutoStartHelper.SetAutoStart(true);
+            if (Config.AutoStart && !Program.DiagnosticRun)
+                AutoStartHelper.SetAutoStart(true, Config.AutoStartMinimized);
 
             // Remember the wallpaper that was up at startup as the oldest
             // "previous" target, so going back can reach it.
@@ -728,14 +733,34 @@ namespace WallpaperChanger
             // Each concern gets its own card: startup, appearance, language,
             // hotkeys, config & logs, updates. Appearance used to live inside
             // the startup card, which made two unrelated switches read as one.
-            CardPanel cardStart = CardText(page.AddCard(84), "gen.startup.title", "gen.startup.note");
+            // Two rows, one concern: the master autostart switch on the header
+            // line, then the dependent launch mode below a hairline. The
+            // dependent row stays greyed (and keeps its stored value) while
+            // autostart is off, so re-enabling autostart restores the choice.
+            // Its switch is pinned right like the header one, and the text
+            // columns stop short of it so nothing runs underneath.
+            CardPanel cardStart = CardText(page.AddCard(132), "gen.startup.title", "gen.startup.note");
             cardStart.HeaderReservedWidth = 64;
             swAutoStart = cardStart.AddHeaderControl(new ToggleSwitch(), Theme.SwitchW, Theme.SwitchH);
             swAutoStart.CheckedChanged += delegate
             {
                 if (loadingUi) return;
                 ApplyLive(false);
-                AutoStartHelper.SetAutoStart(Config.AutoStart);
+                AutoStartHelper.SetAutoStart(Config.AutoStart, Config.AutoStartMinimized);
+                SyncStartTrayEnabled();
+            };
+
+            cardStart.AddChild(new Rule(), 0, 0, 684, 1);
+            lblStartTrayTitle = cardStart.AddChild(Txt(LabelStyle.BodyBold), 0, 10, 620, 20);
+            lblStartTrayNote = cardStart.AddChild(Txt(LabelStyle.Cap, true), 0, 30, 620, 18);
+            swStartTray = cardStart.AddRightChild(new ToggleSwitch(), 9, Theme.SwitchW, Theme.SwitchH);
+            swStartTray.CheckedChanged += delegate
+            {
+                if (loadingUi) return;
+                ApplyLive(false);
+                // Written by ApplyLive; the shortcut's arguments are what the
+                // next sign-in launch actually follows, so rewrite it now.
+                if (Config.AutoStart) AutoStartHelper.SetAutoStart(true, Config.AutoStartMinimized);
             };
 
             CardPanel cardLook = CardText(page.AddCard(84), "gen.appearance", "gen.appearance.note");
@@ -1308,6 +1333,8 @@ namespace WallpaperChanger
             keyPrev.CaptureText = Loc.T("rot.keycap.capture");
 
             // ---- general
+            lblStartTrayTitle.Text = Loc.T("gen.startup.minimize");
+            lblStartTrayNote.Text = Loc.T("gen.startup.minimize.note");
             SetSegItems(segTheme, new string[] { Loc.T("gen.light"), Loc.T("gen.dark") });
             btnOpenFolder.Text = Loc.T("gen.open.folder");
             lblCfgPath.Text = ConfigPathText();
@@ -2043,6 +2070,7 @@ namespace WallpaperChanger
             SyncLanguageCombo();
             RefreshStrip();
             swAutoStart.Checked = Config.AutoStart;
+            swStartTray.Checked = Config.AutoStartMinimized;
             if (swUpdateCheck != null) swUpdateCheck.Checked = Config.CheckUpdates;
             keyNext.Value = (Config.Hotkey >= 0 && Config.Hotkey <= 9) ? Config.Hotkey : -1;
             keyPrev.Value = (Config.HotkeyPrev >= 0 && Config.HotkeyPrev <= 9) ? Config.HotkeyPrev : -1;
@@ -2080,6 +2108,9 @@ namespace WallpaperChanger
             // never-populated dropdown cannot write a bogus index.
             Config.RotateOrder = Math.Max(0, Math.Min(2, cmbOrder.SelectedIndex));
             Config.AutoStart = swAutoStart.Checked;
+            // Kept even while the switch is greyed: it is the remembered
+            // choice autostart will use again once switched back on.
+            Config.AutoStartMinimized = swStartTray.Checked;
             if (swUpdateCheck != null) Config.CheckUpdates = swUpdateCheck.Checked;
             // Hotkeys are written straight to Config by the key caps on
             // commit, so there is nothing to collect for them here.
@@ -2106,6 +2137,19 @@ namespace WallpaperChanger
         private void SyncAutoStartCheckbox()
         {
             swAutoStart.Checked = AutoStartHelper.AutoStartPointsHere();
+            SyncStartTrayEnabled();
+        }
+
+        // "Minimize to tray on startup" only has a meaning while Windows
+        // autostart is on: with autostart off the option is visibly disabled
+        // (text ink and switch both use the disabled palette) and ignores the
+        // pointer and keyboard. Its checked state is deliberately untouched.
+        private void SyncStartTrayEnabled()
+        {
+            bool on = swAutoStart.Checked;
+            if (swStartTray != null) swStartTray.Enabled = on;
+            if (lblStartTrayTitle != null) lblStartTrayTitle.Enabled = on;
+            if (lblStartTrayNote != null) lblStartTrayNote.Enabled = on;
         }
 
         // (Re)register the system-wide hotkeys (next + previous) from config.
@@ -3810,6 +3854,40 @@ namespace WallpaperChanger
                     break;
             }
             RenderUpdateCard();
+        }
+
+        // ---- /startuptest: autostart launch-mode row ------------------------
+        internal bool Test_AutoStartChecked { get { return swAutoStart.Checked; } }
+        internal bool Test_StartTrayChecked { get { return swStartTray.Checked; } }
+        internal bool Test_StartTrayEnabled { get { return swStartTray.Enabled; } }
+        internal bool Test_StartTrayTextsEnabled
+        {
+            get { return lblStartTrayTitle.Enabled && lblStartTrayNote.Enabled; }
+        }
+        internal string Test_StartTrayTitle { get { return lblStartTrayTitle.Text; } }
+        internal string Test_StartTrayNote { get { return lblStartTrayNote.Text; } }
+
+        // Drive the same CheckedChanged handlers a click on each switch fires.
+        internal void Test_SetAutoStart(bool on) { swAutoStart.Checked = on; }
+        internal void Test_SetStartTray(bool on) { swStartTray.Checked = on; }
+
+        // /dpiwindow preview only: paint both switches in a chosen state
+        // without running their handlers, so a screenshot can show the row
+        // enabled alongside the greyed default. Nothing is saved or written.
+        internal void Test_PreviewStartupSwitches(bool autoStartOn, bool minimizeOn)
+        {
+            bool prev = loadingUi;
+            loadingUi = true;
+            try
+            {
+                swAutoStart.Checked = autoStartOn;
+                swStartTray.Checked = minimizeOn;
+                SyncStartTrayEnabled();
+            }
+            finally
+            {
+                loadingUi = prev;
+            }
         }
     }
 }

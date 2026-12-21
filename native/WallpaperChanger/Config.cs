@@ -189,6 +189,14 @@ namespace WallpaperChanger
             get { return RotateOrder == 0; }
         }
         public static bool AutoStart = false;
+
+        // When the Startup shortcut launches the app, hide straight into the
+        // tray instead of showing the window. Only meaningful while AutoStart
+        // is on (the General page greys it out otherwise); the preference is
+        // still kept while it is greyed so turning AutoStart back on restores
+        // it. Stored as autostart_minimized=; a missing key reads as on, which
+        // keeps configs written before this option existed behaving as before.
+        public static bool AutoStartMinimized = true;
         public static bool Recursive = true;
 
         // Background update check at startup. On by default: it only reads the
@@ -396,6 +404,13 @@ namespace WallpaperChanger
                 if (single.TryGetValue("last_applied", out v))
                     LastApplied = v.Length > 0 ? v.TrimEnd('\r') : "";
                 if (single.TryGetValue("auto_start", out v)) AutoStart = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                // Explicitly off only for a recognised "off" spelling. A missing key
+                // restores the compiled default (on), and junk falls back to it
+                // too instead of silently flipping the option.
+                if (single.TryGetValue("autostart_minimized", out v))
+                    AutoStartMinimized = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
+                else
+                    AutoStartMinimized = true;
                 if (single.TryGetValue("check_updates", out v)) CheckUpdates = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                 if (single.TryGetValue("recursive", out v)) Recursive = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                 if (single.TryGetValue("sort", out v))
@@ -493,6 +508,7 @@ namespace WallpaperChanger
                 // Where rotation stopped, so the next session resumes there.
                 if (LastApplied.Length > 0) sb.AppendLine("last_applied=" + LastApplied);
                 sb.AppendLine("auto_start=" + (AutoStart ? "1" : "0"));
+                sb.AppendLine("autostart_minimized=" + (AutoStartMinimized ? "1" : "0"));
                 sb.AppendLine("check_updates=" + (CheckUpdates ? "1" : "0"));
                 sb.AppendLine("recursive=" + (Recursive ? "1" : "0"));
                 sb.AppendLine("sort=" + PickerSort);
