@@ -184,6 +184,13 @@ namespace WallpaperChanger
         // on load. RandomOrder is derived from it so the two cannot drift.
         public static int RotateOrder = 0;
 
+        // User-initiated pause of automatic rotation. Stored as
+        // rotation_paused=; pressing pause/resume writes it straight away (like
+        // language and theme), because a tray quit or a restart never presses
+        // the footer save button. A missing key reads as off, which keeps
+        // configs written before this option existed rotating as before.
+        public static bool RotationPaused = false;
+
         public static bool RandomOrder
         {
             get { return RotateOrder == 0; }
@@ -396,6 +403,12 @@ namespace WallpaperChanger
                     // gets after this upgrade.
                     RotateOrder = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase)) ? 0 : 1;
                 }
+                // Only an explicit on spelling pauses rotation; a missing key or
+                // junk falls back to the compiled default (rotating).
+                if (single.TryGetValue("rotation_paused", out v))
+                    RotationPaused = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                else
+                    RotationPaused = false;
 
                 // Where the last session stopped switching. A missing or blank
                 // value means "no record", and the walk starts at the front.
@@ -505,6 +518,8 @@ namespace WallpaperChanger
                 // rotate_order= is what this build reads back.
                 sb.AppendLine("random=" + (RandomOrder ? "1" : "0"));
                 sb.AppendLine("rotate_order=" + RotateOrder);
+                // Whether the user paused rotation; a restart must stay paused.
+                sb.AppendLine("rotation_paused=" + (RotationPaused ? "1" : "0"));
                 // Where rotation stopped, so the next session resumes there.
                 if (LastApplied.Length > 0) sb.AppendLine("last_applied=" + LastApplied);
                 sb.AppendLine("auto_start=" + (AutoStart ? "1" : "0"));

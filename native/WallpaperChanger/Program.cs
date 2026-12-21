@@ -365,6 +365,17 @@ namespace WallpaperChanger
                 return;
             }
 
+            // Diagnostic:  WallpaperChanger.exe /pausetest
+            // Headless assertions that a user pause is written to the ini at
+            // once and that a freshly constructed window stays paused instead of
+            // restarting the timer on launch. No window is shown, no wallpaper
+            // is applied, and the config lives in a throwaway directory.
+            if (args.Length > 0 && args[0].Equals("/pausetest", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.Exit(RunPauseTest());
+                return;
+            }
+
             // Diagnostic:  WallpaperChanger.exe /foldertest
             // Exercises the folder picker's COM activation and vtable calls
             // without showing a dialog (no window, no focus stealing). Used to
@@ -2189,6 +2200,220 @@ namespace WallpaperChanger
             {
                 fail++;
                 Log.Write("startuptest FAIL " + what + " [got: " + got + "]");
+                Console.WriteLine("FAIL " + what + " [got: " + got + "]");
+            }
+        }
+
+        // Diagnostic:  WallpaperChanger.exe /pausetest
+        //
+        // The reported bug: pause rotation, restart the app, and rotation is
+        // running again. TogglePause used to stop only the in-memory timer, so
+        // nothing about the pause reached the ini. These assertions cover the
+        // whole chain: the new key's default and parsing, the immediate write
+        // when pausing, the real window's timer state after a reopen
+        // (constructor -> Config.Load -> RestartTimer), and resuming again.
+        // Headless: no window is shown and no wallpaper is applied (the
+        // sources are throwaway stub files and DiagnosticRun skips the
+        // constructor's start-up swap). The real ini is never touched.
+        private static int RunPauseTest()
+        {
+            int pass = 0, fail = 0;
+            string dir = Path.Combine(Path.GetTempPath(),
+                "wc-pausetest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                string cfg = Path.Combine(dir, "cfg");
+                string shots = Path.Combine(dir, "shots");
+                Directory.CreateDirectory(cfg);
+                Directory.CreateDirectory(shots);
+                MakeFile(shots, "one.jpg", 64, new DateTime(2026, 1, 1));
+                MakeFile(shots, "two.jpg", 64, new DateTime(2026, 1, 2));
+                AppPaths.DataDirOverride = cfg;
+                string ini = Path.Combine(cfg, "WallpaperChanger.ini");
+                System.Text.UTF8Encoding utf8 = new System.Text.UTF8Encoding(false);
+
+                // ---- the key's default, accepted spellings and fallbacks
+                File.WriteAllText(ini, "interval_minutes=10\r\n", utf8);
+                Config.RotationPaused = true;   // stale memory must not win over the file
+                Config.Load();
+                CheckPause(ref pass, ref fail, "a config without rotation_paused= reads as rotating",
+                    !Config.RotationPaused, "paused");
+
+                foreach (string junk in new string[] { "", "0", "false", "abc", "2" })
+                {
+                    File.WriteAllText(ini, "rotation_paused=" + junk + "\r\n", utf8);
+                    Config.RotationPaused = true;
+                    Config.Load();
+                    CheckPause(ref pass, ref fail, "rotation_paused=" + junk + " does not pause",
+                        !Config.RotationPaused, "paused");
+                }
+                foreach (string on in new string[] { "1", "true", "True" })
+                {
+                    File.WriteAllText(ini, "rotation_paused=" + on + "\r\n", utf8);
+                    Config.RotationPaused = false;
+                    Config.Load();
+                    CheckPause(ref pass, ref fail, "rotation_paused=" + on + " reads as paused",
+                        Config.RotationPaused, "rotating");
+                }
+
+                // ---- the key round-trips through Save
+                foreach (bool want in new bool[] { false, true })
+                {
+                    Config.Folders = new List<string>();
+                    Config.RotationPaused = want;
+                    Config.Save();
+                    string text = File.ReadAllText(ini, System.Text.Encoding.UTF8);
+                    CheckPause(ref pass, ref fail, "Save writes rotation_paused=" + (want ? "1" : "0"),
+                        text.Contains("rotation_paused=" + (want ? "1" : "0")), text);
+                    Config.RotationPaused = !want;
+                    Config.Load();
+                    CheckPause(ref pass, ref fail, "rotation_paused=" + (want ? "1" : "0") + " survives a save/load",
+                        Config.RotationPaused == want, "got " + (Config.RotationPaused ? "paused" : "rotating"));
+                }
+
+                // ---- pausing a live window persists at once, with no footer save
+                SeedPauseSandbox(shots, false);
+                MainForm form = new MainForm();
+                try
+                {
+                    CheckPause(ref pass, ref fail, "a fresh rotating config starts with the timer running",
+                        form.Test_Rotating, "timer stopped");
+                    CheckPause(ref pass, ref fail, "while rotating the tray menu offers pause",
+                        form.Test_PauseMenuText == Loc.T("tray.pause"), "[" + form.Test_PauseMenuText + "]");
+
+                    form.Test_TogglePause();
+                    CheckPause(ref pass, ref fail, "pressing pause stops the timer",
+                        !form.Test_Rotating, "timer still running");
+                    CheckPause(ref pass, ref fail, "pressing pause records the user's choice in memory",
+                        Config.RotationPaused, "rotation_paused=false");
+                    CheckPause(ref pass, ref fail, "pressing pause writes rotation_paused=1 straight away",
+                        File.ReadAllText(ini, System.Text.Encoding.UTF8).Contains("rotation_paused=1"),
+                        File.ReadAllText(ini, System.Text.Encoding.UTF8));
+                    CheckPause(ref pass, ref fail, "the tray menu switches to resume while paused",
+                        form.Test_PauseMenuText == Loc.T("tray.resume"), "[" + form.Test_PauseMenuText + "]");
+                    CheckPause(ref pass, ref fail, "the rail card shows paused",
+                        !form.Test_RailRotating, "rail still rotating");
+                }
+                finally
+                {
+                    form.Dispose();
+                }
+
+                // ---- a restart must stay paused (the reported bug)
+                Config.RotationPaused = false;   // forget it: only the ini can bring it back
+                MainForm reopened = new MainForm();
+                try
+                {
+                    CheckPause(ref pass, ref fail, "a restart loads rotation_paused=1 from the ini",
+                        Config.RotationPaused, "rotating");
+                    CheckPause(ref pass, ref fail, "a restarted paused session does not start the timer",
+                        !reopened.Test_Rotating, "timer running");
+                    CheckPause(ref pass, ref fail, "a restarted paused session says resume in the tray",
+                        reopened.Test_PauseMenuText == Loc.T("tray.resume"), "[" + reopened.Test_PauseMenuText + "]");
+                    CheckPause(ref pass, ref fail, "a restarted paused session shows paused on the rail",
+                        !reopened.Test_RailRotating, "rail rotating");
+
+                    // ---- resuming is remembered the same way
+                    reopened.Test_TogglePause();
+                    CheckPause(ref pass, ref fail, "resuming starts the timer again",
+                        reopened.Test_Rotating, "timer stopped");
+                    CheckPause(ref pass, ref fail, "resuming clears the pause in memory",
+                        !Config.RotationPaused, "still paused");
+                    CheckPause(ref pass, ref fail, "resuming writes rotation_paused=0 straight away",
+                        File.ReadAllText(ini, System.Text.Encoding.UTF8).Contains("rotation_paused=0"),
+                        File.ReadAllText(ini, System.Text.Encoding.UTF8));
+                    CheckPause(ref pass, ref fail, "resuming switches the tray menu back to pause",
+                        reopened.Test_PauseMenuText == Loc.T("tray.pause"), "[" + reopened.Test_PauseMenuText + "]");
+                    CheckPause(ref pass, ref fail, "resuming shows rotating on the rail",
+                        reopened.Test_RailRotating, "rail paused");
+                }
+                finally
+                {
+                    reopened.Dispose();
+                }
+
+                Config.RotationPaused = true;   // stale value again; the ini says rotating now
+                MainForm resumed = new MainForm();
+                try
+                {
+                    CheckPause(ref pass, ref fail, "a restart after resuming loads rotation_paused=0",
+                        !Config.RotationPaused, "still paused");
+                    CheckPause(ref pass, ref fail, "a restart after resuming runs the timer",
+                        resumed.Test_Rotating, "timer stopped");
+                }
+                finally
+                {
+                    resumed.Dispose();
+                }
+
+                // ---- configs written before this key existed keep rotating
+                File.WriteAllText(ini,
+                    "folder=" + shots + "\r\ninterval_minutes=10\r\n", utf8);
+                Config.RotationPaused = true;
+                Config.LastApplied = "";
+                MainForm upgraded = new MainForm();
+                try
+                {
+                    CheckPause(ref pass, ref fail, "an old config without the key still rotates",
+                        !Config.RotationPaused && upgraded.Test_Rotating,
+                        "paused=" + Config.RotationPaused + " timer=" + upgraded.Test_Rotating);
+                    CheckPause(ref pass, ref fail, "the upgraded config is rewritten with rotation_paused=0",
+                        File.ReadAllText(ini, System.Text.Encoding.UTF8).Contains("rotation_paused=0"),
+                        File.ReadAllText(ini, System.Text.Encoding.UTF8));
+                }
+                finally
+                {
+                    upgraded.Dispose();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("pausetest error: " + ex);
+                Console.WriteLine("FAIL pausetest exception: " + ex.Message);
+                fail++;
+            }
+            finally
+            {
+                AppPaths.DataDirOverride = null;
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
+            Log.Write("pausetest: pass=" + pass + " fail=" + fail);
+            Console.WriteLine("RESULT pausetest pass=" + pass + " fail=" + fail);
+            return fail == 0 ? 0 : 1;
+        }
+
+        // A throwaway sandbox with real (stub) pictures so HasValidFolders is
+        // true and the rotate timer has something it is allowed to start over.
+        private static void SeedPauseSandbox(string shots, bool paused)
+        {
+            Config.Folders = new List<string>(new string[] { shots });
+            Config.DisabledFolders = new List<string>();
+            Config.ManualPicked = new List<string>();
+            Config.IntervalMinutes = 1440;
+            Config.RotateOrder = 0;
+            Config.AutoStart = false;
+            Config.AutoStartMinimized = true;
+            Config.CheckUpdates = false;
+            Config.Hotkey = -1;
+            Config.HotkeyPrev = -1;
+            Config.LastApplied = "";
+            Config.Language = Loc.Zh;
+            Config.RotationPaused = paused;
+            Loc.SetLanguage(Loc.Zh);
+            Config.Save();
+        }
+
+        private static void CheckPause(ref int pass, ref int fail, string what, bool ok, string got)
+        {
+            if (ok)
+            {
+                pass++;
+                Log.Write("pausetest PASS " + what);
+            }
+            else
+            {
+                fail++;
+                Log.Write("pausetest FAIL " + what + " [got: " + got + "]");
                 Console.WriteLine("FAIL " + what + " [got: " + got + "]");
             }
         }

@@ -334,9 +334,12 @@ namespace WallpaperChanger
 
             // If the current desktop wallpaper is already one from the configured
             // sources, don't immediately swap it - just start the timer.
+            // A session the user paused stays hands-off from launch: neither the
+            // start-up swap below nor the timer in RestartTimer may fire.
             // Diagnostic runs never swap the live wallpaper: a seeded sandbox
             // form is for layout inspection only.
-            if (!Program.DiagnosticRun && HasValidFolders() && !CurrentWallpaperInSource())
+            if (!Program.DiagnosticRun && !Config.RotationPaused
+                && HasValidFolders() && !CurrentWallpaperInSource())
             {
                 NextWallpaper();
             }
@@ -1343,7 +1346,7 @@ namespace WallpaperChanger
 
             miNext.Text = Loc.T("tray.next");
             miPrev.Text = Loc.T("tray.prev");
-            miPause.Text = rotateTimer != null && !rotateTimer.Enabled ? Loc.T("tray.resume") : Loc.T("tray.pause");
+            SyncPauseMenuText();
             miManual.Text = Loc.T("tray.manual");
             miOpen.Text = Loc.T("tray.open");
             miExit.Text = Loc.T("tray.exit");
@@ -1784,7 +1787,9 @@ namespace WallpaperChanger
             RestartTimer();
             StartSourceCounts(false);
             RefreshSourceSummary();
-            if (!hadValid && HasValidFolders()) NextWallpaper();
+            // Gaining a first usable source normally starts the rotation with
+            // one wallpaper, but not while the user has paused it.
+            if (!hadValid && HasValidFolders() && !Config.RotationPaused) NextWallpaper();
             notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.saved"), ToolTipIcon.Info);
         }
 
@@ -2218,13 +2223,28 @@ namespace WallpaperChanger
         private void RestartTimer()
         {
             rotateTimer.Stop();
-            if (Config.IntervalMinutes > 0 && HasValidFolders())
+            // RestartTimer runs on launch and after every settings save. A
+            // pause is a user decision that outlives both, so it is checked
+            // here rather than only being represented by the timer being off.
+            if (!Config.RotationPaused && Config.IntervalMinutes > 0 && HasValidFolders())
             {
                 rotateTimer.Interval = Config.IntervalMinutes * 60000;
                 nextSwitchAt = DateTime.Now + TimeSpan.FromMilliseconds(rotateTimer.Interval);
                 rotateTimer.Start();
             }
+            SyncPauseMenuText();
             RefreshStatusLine();
+        }
+
+        // The tray caption follows the timer: "pause" while rotation is live,
+        // "resume" while it is stopped. ApplyTexts also runs while the form is
+        // still being built and rotateTimer is null; treating that as live
+        // keeps construction from stamping a bogus "resume" on the menu.
+        private void SyncPauseMenuText()
+        {
+            if (miPause == null) return;
+            bool running = rotateTimer == null || rotateTimer.Enabled;
+            miPause.Text = running ? Loc.T("tray.pause") : Loc.T("tray.resume");
         }
 
         private void TogglePause()
@@ -2232,21 +2252,37 @@ namespace WallpaperChanger
             if (rotateTimer.Enabled)
             {
                 rotateTimer.Stop();
-                miPause.Text = Loc.T("tray.resume");
+                // Pausing is a one-click decision like the theme or language:
+                // save it straight away so quitting from the tray or closing
+                // the app never loses it, and the next launch stays paused.
+                Config.RotationPaused = true;
+                Config.Save();
                 SetStatus(delegate { return Loc.T("status.rotate.paused"); });
                 notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.paused"), ToolTipIcon.Info);
             }
             else
             {
-                // Resuming starts a fresh full interval - the time spent
-                // paused should not count towards the next switch.
-                rotateTimer.Interval = Config.IntervalMinutes * 60000;
-                nextSwitchAt = DateTime.Now + TimeSpan.FromMilliseconds(rotateTimer.Interval);
-                rotateTimer.Start();
-                miPause.Text = Loc.T("tray.pause");
-                SetStatus(delegate { return Loc.T("status.rotate.resumed"); });
-                notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.rotate.resumed"), ToolTipIcon.Info);
+                Config.RotationPaused = false;
+                Config.Save();
+                if (Config.IntervalMinutes > 0 && HasValidFolders())
+                {
+                    // Resuming starts a fresh full interval - the time spent
+                    // paused should not count towards the next switch.
+                    rotateTimer.Interval = Config.IntervalMinutes * 60000;
+                    nextSwitchAt = DateTime.Now + TimeSpan.FromMilliseconds(rotateTimer.Interval);
+                    rotateTimer.Start();
+                    SetStatus(delegate { return Loc.T("status.rotate.resumed"); });
+                    notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.rotate.resumed"), ToolTipIcon.Info);
+                }
+                else
+                {
+                    // Stopped because there is nothing to rotate over (no
+                    // enabled source on disk). Say so instead of claiming
+                    // rotation resumed when the timer could not start.
+                    SetStatus(delegate { return Loc.T("status.novalidfolder"); }, true);
+                }
             }
+            SyncPauseMenuText();
             RenderStatus();
         }
 
@@ -2357,6 +2393,7 @@ namespace WallpaperChanger
         private void AutoRotate()
         {
             if (busy) return;   // a tick during an in-flight switch is simply skipped
+            if (Config.RotationPaused) return;   // a stray tick after pausing must not switch
             if (!HasValidFolders()) return;
             busy = true;
             StartFreshPickTask();
@@ -3889,5 +3926,15 @@ namespace WallpaperChanger
                 loadingUi = prev;
             }
         }
+
+        // ---- /pausetest: persisted rotation pause --------------------------
+        // The real timer state, the tray caption and the rail state, read back
+        // from a form whose constructor ran the normal load-and-resume path.
+        internal bool Test_Rotating { get { return rotateTimer != null && rotateTimer.Enabled; } }
+        internal string Test_PauseMenuText { get { return miPause == null ? "<no pause item>" : miPause.Text; } }
+        internal bool Test_RailRotating { get { return rail != null && rail.Rotating; } }
+
+        // Drive the same handler a click on the rail card or tray item fires.
+        internal void Test_TogglePause() { TogglePause(); }
     }
 }
