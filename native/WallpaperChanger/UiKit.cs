@@ -4913,6 +4913,36 @@ namespace WallpaperChanger
             return !off.Contains(folder);
         }
 
+        // Single-row semantic toggle (same state change the mouse row click
+        // performs): updates off / animation / repaint and returns whether the
+        // row exists. Does not raise Changed; callers save/apply explicitly.
+        private bool SetOnCore(string folder, bool on)
+        {
+            if (folder == null) return false;
+            string want = folder.Trim();
+            int idx = -1;
+            for (int i = 0; i < folders.Count; i++)
+            {
+                if (string.Equals(folders[i], want, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) return false;
+            string f = folders[idx];
+            if (on) off.Remove(f);
+            else off.Add(f);
+            SetRowOn(f, on);
+            Invalidate();
+            return true;
+        }
+
+        public bool SetOn(string folder, bool on)
+        {
+            return SetOnCore(folder, on);
+        }
+
         public IList<string> Sources { get { return folders; } }
 
         // Off folders in list order, which is also the order they are written
@@ -5139,10 +5169,8 @@ namespace WallpaperChanger
             else
             {
                 string f = folders[r];
-                bool on = off.Contains(f);
-                if (on) off.Remove(f);
-                else off.Add(f);
-                SetRowOn(f, on);
+                bool currentlyOff = off.Contains(f);
+                SetOnCore(f, currentlyOff);
             }
             EventHandler h = Changed;
             if (h != null) h(this, EventArgs.Empty);

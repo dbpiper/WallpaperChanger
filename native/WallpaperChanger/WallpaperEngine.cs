@@ -127,6 +127,9 @@ namespace WallpaperChanger
 
         public static bool Apply(string imagePath, WallpaperStyle style)
         {
+            // The only seam for tests: null in production, a dry-run recorder in
+            // --test-mode. No SPI/COM/registry call happens below when set.
+            if (TestHooks.ApplyOverride != null) return TestHooks.ApplyOverride(imagePath, style);
             if (string.IsNullOrEmpty(imagePath) || !System.IO.File.Exists(imagePath)) return false;
 
             // Phase timings, or null when nobody is measuring. Set by the

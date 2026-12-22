@@ -22,9 +22,11 @@ namespace WallpaperChanger
     // maximizing stay fast regardless of source image size.
     internal static class ThumbCache
     {
-        private static readonly string CacheDir = Path.Combine(
-            AppPaths.KnownFolder(Environment.SpecialFolder.LocalApplicationData),
-            "WallpaperChanger", "thumbs");
+        private static readonly string CacheDir = !string.IsNullOrEmpty(TestHooks.ThumbCacheDir)
+            ? TestHooks.ThumbCacheDir
+            : Path.Combine(
+                AppPaths.KnownFolder(Environment.SpecialFolder.LocalApplicationData),
+                "WallpaperChanger", "thumbs");
 
         private static readonly HashSet<string> Generating =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -51,7 +53,12 @@ namespace WallpaperChanger
         static ThumbCache()
         {
             try { Directory.CreateDirectory(CacheDir); } catch { }
-            try { PruneIfDue(); } catch { }
+            // Test mode only prepares its sandbox thumbs directory; pruning is
+            // never run against a real cache.
+            if (!Program.TestMode)
+            {
+                try { PruneIfDue(); } catch { }
+            }
         }
 
         // Oldest-first eviction down to three quarters of the cap, so this does
@@ -140,7 +147,10 @@ namespace WallpaperChanger
             }
             try
             {
-                GenerateOutOfProcess(sourcePath, w, h);
+                // Test mode generates in-process inside the sandbox cache; the
+                // /thumb helper child process is production-only.
+                if (Program.TestMode) GenerateCore(sourcePath, w, h, cp);
+                else GenerateOutOfProcess(sourcePath, w, h);
             }
             finally
             {

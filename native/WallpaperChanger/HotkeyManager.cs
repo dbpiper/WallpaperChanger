@@ -80,6 +80,17 @@ namespace WallpaperChanger
                 return msg;
             }
 
+            // Test mode keeps the same validation/conflict semantics but only
+            // records the pair in memory; RegisterHotKey is never called.
+            if (Program.TestMode)
+            {
+                nextDigit = next;
+                prevDigit = prev;
+                boundHandle = owner.Handle;
+                Log.Write("hotkey: test-mode next=" + next + ", prev=" + prev);
+                return null;
+            }
+
             string problem = null;
             bool nextBound = false;
             bool prevBound = false;
@@ -170,6 +181,13 @@ namespace WallpaperChanger
 
         public void Unregister()
         {
+            if (Program.TestMode)
+            {
+                nextDigit = -1;
+                prevDigit = -1;
+                boundHandle = IntPtr.Zero;
+                return;
+            }
             if (nextDigit >= 0)
             {
                 UnregisterHotKey(owner.Handle, ID_NEXT_MAIN + nextDigit);

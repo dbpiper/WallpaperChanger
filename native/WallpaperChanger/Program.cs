@@ -23,6 +23,11 @@ namespace WallpaperChanger
         // auto_start=1 (see MainForm's SetAutoStart call).
         internal static bool DiagnosticRun;
 
+        // Set only when args[0] is --test-mode. TestHost clears it on the way
+        // out; production code paths branch on this at the few side-effect
+        // boundaries (tray icon, autostart, hotkeys, thumbnails).
+        internal static bool TestMode;
+
         // This is a WinExe, which does not own a console: Console.WriteLine goes
         // to an invalid handle and every assert the diagnostic switches print is
         // silently discarded, leaving only an exit code. Attaching to the parent
@@ -172,6 +177,17 @@ namespace WallpaperChanger
                 Log.Write("unhandled exception: "
                     + (e.ExceptionObject == null ? "<null>" : e.ExceptionObject.ToString()));
             };
+
+            // Explicit test host: dispatched before Config.Load / Loc.Init /
+            // the single-instance mutex / MainForm, in its own sandbox. Without
+            // --test-mode in args[0] nothing below changes.
+            if (args != null && args.Length > 0
+                && args[0].Equals("--test-mode", StringComparison.OrdinalIgnoreCase))
+            {
+                TestMode = true;
+                Environment.Exit(TestHost.Run(args));
+                return;
+            }
 
             Config.Load();
             Loc.Init();

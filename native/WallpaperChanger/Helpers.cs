@@ -64,6 +64,9 @@ namespace WallpaperChanger
         // would silently repoint the user's shortcut here.
         public static bool AutoStartPointsHere()
         {
+            // Test mode mirrors the loaded preference instead of probing the
+            // real Startup shortcut (and never spawns /lnkcheck).
+            if (Program.TestMode) return Config.AutoStart;
             try
             {
                 string lnk = LnkPath;
@@ -99,6 +102,9 @@ namespace WallpaperChanger
         // the short-lived shell-link helper, as does enabling autostart.
         public static void SetAutoStart(bool enable, bool minimizeToTray)
         {
+            // Test mode writes only the sandbox ini; the Startup shortcut and
+            // the /lnkset helper are production-only.
+            if (Program.TestMode) return;
             try
             {
                 string lnk = LnkPath;

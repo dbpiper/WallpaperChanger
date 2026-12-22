@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace WallpaperChanger
 {
-    public class MainForm : Form, IMotionHost
+    public partial class MainForm : Form, IMotionHost
     {
         // ---- shell ---------------------------------------------------------
         private TitleBar bar;
@@ -316,21 +316,25 @@ namespace WallpaperChanger
                 AutoStartHelper.SetAutoStart(true, Config.AutoStartMinimized);
 
             // Remember the wallpaper that was up at startup as the oldest
-            // "previous" target, so going back can reach it.
-            try
+            // "previous" target, so going back can reach it. Test mode never
+            // reads the real desktop.
+            if (!Program.TestMode)
             {
-                List<string> startWalls = WallpaperEngine.GetCurrentWallpaperPaths();
-                foreach (string p in startWalls)
+                try
                 {
-                    if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                    List<string> startWalls = WallpaperEngine.GetCurrentWallpaperPaths();
+                    foreach (string p in startWalls)
                     {
-                        PushHistory(p);
-                        break;
+                        if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                        {
+                            PushHistory(p);
+                            break;
+                        }
                     }
                 }
-            }
-            catch
-            {
+                catch
+                {
+                }
             }
 
             // If the current desktop wallpaper is already one from the configured
@@ -1085,7 +1089,7 @@ namespace WallpaperChanger
                             }
                             else if (!Visible && notifyIcon != null)
                             {
-                                notifyIcon.ShowBalloonTip(3000, "WallpaperChanger",
+                                NotifyBalloon(3000, "WallpaperChanger",
                                     Loc.F("update.notice.available", info.Version), ToolTipIcon.Info);
                             }
                         }
@@ -1647,10 +1651,21 @@ namespace WallpaperChanger
             notifyIcon.Icon = LoadAppIcon();
             notifyIcon.ContextMenuStrip = trayMenu;
             notifyIcon.DoubleClick += delegate { ShowWindow(); };
-            notifyIcon.Visible = true;
+            // Test mode never adds a tray icon; the menu still exists so the
+            // pause caption state can be read back from the real MainForm.
+            notifyIcon.Visible = !Program.TestMode;
 
             // Fill every caption (controls + tray) in the active language.
             ApplyTexts();
+        }
+
+        // All tray balloons go through here so test mode can suppress them
+        // without touching any production call site behaviour.
+        private void NotifyBalloon(int timeout, string title, string text, ToolTipIcon icon)
+        {
+            if (Program.TestMode || notifyIcon == null) return;
+            try { notifyIcon.ShowBalloonTip(timeout, title, text, icon); }
+            catch { }
         }
 
         // Use the exe's own icon (the nice one embedded via ApplicationIcon)
@@ -1866,7 +1881,7 @@ namespace WallpaperChanger
             // Gaining a first usable source normally starts the rotation with
             // one wallpaper, but not while the user has paused it.
             if (!hadValid && HasValidFolders() && !Config.RotationPaused) NextWallpaper();
-            notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.saved"), ToolTipIcon.Info);
+            NotifyBalloon(1200, "WallpaperChanger", Loc.T("status.saved"), ToolTipIcon.Info);
         }
 
         // With settings saving themselves, the footer's save button is only a
@@ -2254,7 +2269,7 @@ namespace WallpaperChanger
         // seconds in the footer and every later launch reproduced it, with the
         // working binding already gone. On failure the previous digits are put
         // back in the config and in the ini, so the click is a no-op.
-        private void CommitHotkey(int next, int prev)
+        private bool CommitHotkey(int next, int prev)
         {
             int oldNext = Config.Hotkey;
             int oldPrev = Config.HotkeyPrev;
@@ -2268,7 +2283,7 @@ namespace WallpaperChanger
                 Config.Save();
                 RefreshHotkeyButtons();
                 RefreshNowLabels();
-                return;
+                return true;
             }
             Config.Hotkey = oldNext;
             Config.HotkeyPrev = oldPrev;
@@ -2277,6 +2292,7 @@ namespace WallpaperChanger
             RefreshHotkeyButtons();
             RefreshNowLabels();
             SetStatus(problem, true);
+            return false;
         }
 
         // The key buttons read their label from Config, so a rejected change has
@@ -2334,7 +2350,7 @@ namespace WallpaperChanger
                 Config.RotationPaused = true;
                 Config.Save();
                 SetStatus(delegate { return Loc.T("status.rotate.paused"); });
-                notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.paused"), ToolTipIcon.Info);
+                NotifyBalloon(1200, "WallpaperChanger", Loc.T("status.paused"), ToolTipIcon.Info);
             }
             else
             {
@@ -2348,7 +2364,7 @@ namespace WallpaperChanger
                     nextSwitchAt = DateTime.Now + TimeSpan.FromMilliseconds(rotateTimer.Interval);
                     rotateTimer.Start();
                     SetStatus(delegate { return Loc.T("status.rotate.resumed"); });
-                    notifyIcon.ShowBalloonTip(1200, "WallpaperChanger", Loc.T("status.rotate.resumed"), ToolTipIcon.Info);
+                    NotifyBalloon(1200, "WallpaperChanger", Loc.T("status.rotate.resumed"), ToolTipIcon.Info);
                 }
                 else
                 {
@@ -2431,11 +2447,11 @@ namespace WallpaperChanger
             {
                 RefreshStatusLine();
                 if (nowOn)
-                    notifyIcon.ShowBalloonTip(1800, "WallpaperChanger",
+                    NotifyBalloon(1800, "WallpaperChanger",
                         Loc.F("balloon.manual.on", Config.ManualPicked.Count),
                         ToolTipIcon.Info);
                 else
-                    notifyIcon.ShowBalloonTip(1800, "WallpaperChanger",
+                    NotifyBalloon(1800, "WallpaperChanger",
                         Loc.T("balloon.manual.off"), ToolTipIcon.Info);
             }
         }
@@ -3332,7 +3348,7 @@ namespace WallpaperChanger
                 if (!trayNotified)
                 {
                     trayNotified = true;
-                    notifyIcon.ShowBalloonTip(2000, "WallpaperChanger",
+                    NotifyBalloon(2000, "WallpaperChanger",
                         Loc.T("balloon.stillrunning"), ToolTipIcon.Info);
                 }
                 return;

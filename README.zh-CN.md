@@ -68,6 +68,10 @@ dotnet publish native/WallpaperChanger/WallpaperChanger.csproj -c Release -r win
 
 安装包由 Inno Setup 生成（`installer/WallpaperChanger.iss`），需要先完成上面的发布。
 
+### 测试模式（开发）
+
+仅面向开发与自动化测试：`WallpaperChanger.exe --test-mode` 启动回环 HTTP 测试宿主（隐藏窗口、沙箱配置、dry-run 壁纸应用），默认关闭，不影响正常启动与发布。启动参数、退出码、协议与 PowerShell 示例见 [docs/test-mode.md](docs/test-mode.md)，自动化测试位于 `tests/`。
+
 内置更新读取固定地址 `https://github.com/tiny-andr/WallpaperChanger/releases/latest/download/latest.json`（普通 Release 资产，不走 REST API）。每次需要推送更新的发布，都必须同时上传安装包和 `latest.json`：
 
 - `version`：点分版本号，如 `3.0.3`
