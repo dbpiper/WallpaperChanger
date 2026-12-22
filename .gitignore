@@ -20,8 +20,7 @@ WallpaperChanger.ini.tmp
 .idea/
 *.user
 
-# agent instructions (local working notes, deliberately not tracked)
-AGENTS.md
+# local agent notes (AGENTS.md is tracked; local overrides stay ignored)
 AGENTS.local.md
 
 # temporary files: UI-driving harnesses, release notes, push logs
