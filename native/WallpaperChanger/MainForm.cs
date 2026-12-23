@@ -2495,46 +2495,29 @@ namespace WallpaperChanger
         private void StartRedoTask()
         {
             string path = forward[forward.Count - 1];
-            forward.RemoveAt(forward.Count - 1);
             int total = lastTotal;
-            Task.Run(delegate
+            string name = Path.GetFileName(path);
+            // Pop only after the write lands. Removing it up front lost the
+            // entry when Apply failed, so a retry could not restore that image.
+            ApplyNavigation(path, delegate (bool ok)
             {
-                bool ok = false;
-                try
+                if (ok)
                 {
-                    ok = WallpaperEngine.Apply(path, Config.Style);
+                    forward.RemoveAt(forward.Count - 1);
+                    sweepDir = 1;
+                    historySweep = true;
+                    PushHistory(path);
+                    RefreshNowCard();
+                    Log.Write("next(redo): " + path);
+                    string n1 = name; int t1 = total;
+                    SetStatus(delegate { return Loc.F("status.current", n1, t1); });
                 }
-                catch
+                else
                 {
-                    ok = false;
+                    Log.Write("redo apply failed: " + path);
+                    string n2 = name;
+                    SetStatus(delegate { return Loc.F("status.applyfail", n2); }, true);
                 }
-                string name = Path.GetFileName(path);
-                SafeUi(delegate
-                {
-                    try
-                    {
-                        if (ok)
-                        {
-                            sweepDir = 1;
-                            historySweep = true;
-                            PushHistory(path);
-                            RefreshNowCard();
-                            Log.Write("next(redo): " + path);
-                            string n1 = name; int t1 = total;
-                            SetStatus(delegate { return Loc.F("status.current", n1, t1); });
-                        }
-                        else
-                        {
-                            Log.Write("redo apply failed: " + path);
-                            string n2 = name;
-                            SetStatus(delegate { return Loc.F("status.applyfail", n2); }, true);
-                        }
-                    }
-                    finally
-                    {
-                        busy = false;
-                    }
-                });
             });
         }
 
@@ -2578,9 +2561,10 @@ namespace WallpaperChanger
 
                 if (picked != null)
                 {
-                    // Already on a worker thread: the write must not be handed
-                    // back to the UI thread from here.
-                    ApplyOnBackground(picked, count);
+                    // Already on a worker thread: continue the write here and
+                    // let the shared pipeline commit + return to the UI thread.
+                    int pickedCount = count;
+                    ApplyOnWorkerThen(picked, delegate (bool ok) { FinishApply(picked, pickedCount, ok); });
                 }
                 else
                 {
@@ -2642,55 +2626,75 @@ namespace WallpaperChanger
         // On the UI thread that froze this window, the tray menu and the whole
         // desktop for the duration - Windows then reported "not responding",
         // and closing that dialog killed the app with no trace in the log.
-        private void ApplyOnBackground(string path, int total)
+        //
+        // Every navigation path that lands a wallpaper ends here: fresh pick,
+        // redo, previous and timeline jump. Applying and committing the resume
+        // cursor are one operation, so a success path cannot forget to persist
+        // last_applied. The write stays on the calling worker thread; only the
+        // commit and the path-specific callback cross to the UI thread.
+        private void ApplyOnWorkerThen(string path, Action<bool> onApplied)
         {
             bool ok = false;
             try { ok = WallpaperEngine.Apply(path, Config.Style); }
             catch { ok = false; }
-            SafeUi(delegate { FinishApply(path, total, ok); });
+            SafeUi(delegate
+            {
+                try
+                {
+                    if (ok) CommitApplied(path);
+                    if (onApplied != null) onApplied(ok);
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("apply error: " + ex.Message);
+                    string em = ex.Message;
+                    SetStatus(delegate { return Loc.F("status.error", em); }, true);
+                }
+                finally
+                {
+                    busy = false;
+                }
+            });
         }
 
-        // Everything that has to touch the UI, once the wallpaper is in place.
+        private void ApplyNavigation(string path, Action<bool> onApplied)
+        {
+            Task.Run(delegate { ApplyOnWorkerThen(path, onApplied); });
+        }
+
+        // The only place a landed wallpaper advances the resume cursor. Runs
+        // on the UI thread and saves immediately so tray quit, upgrade or a
+        // crash keeps the position the screen actually shows.
+        private void CommitApplied(string path)
+        {
+            lastApplied = path;
+            RememberApplied(path);
+        }
+
+        // Everything that has to touch the UI for a fresh pick once the shared
+        // pipeline above reports the result. The cursor is already committed
+        // on success; a failed pick never moves it.
         private void FinishApply(string path, int total, bool ok)
         {
-            try
+            if (ok)
             {
-                if (ok)
-                {
-                    Log.Write("applied: " + path);
-                    sweepDir = 1;
-                    historySweep = true;
-                    PushHistory(path);
-                    lastApplied = path;
-                    RememberApplied(path);
-                    lastTotal = total;
-                    // The overview's picture and caption must follow the switch
-                    // that just landed; before this the preview kept showing
-                    // the previous wallpaper until some unrelated status event.
-                    RefreshNowCard();
-                    string n3 = Path.GetFileName(path); int t3 = total;
-                    SetStatus(delegate { return Loc.F("status.current", n3, t3); });
-                }
-                else
-                {
-                    // The cursor was never moved for this pick (PickNext does not
-                    // write lastApplied any more), so there is nothing to roll
-                    // back - the next attempt walks on from whatever is actually
-                    // on screen.
-                    Log.Write("apply failed: " + path);
-                    string n4 = Path.GetFileName(path);
-                    SetStatus(delegate { return Loc.F("status.applyfail", n4); }, true);
-                }
+                Log.Write("applied: " + path);
+                sweepDir = 1;
+                historySweep = true;
+                PushHistory(path);
+                lastTotal = total;
+                // The overview's picture and caption must follow the switch
+                // that just landed; before this the preview kept showing
+                // the previous wallpaper until some unrelated status event.
+                RefreshNowCard();
+                string n3 = Path.GetFileName(path); int t3 = total;
+                SetStatus(delegate { return Loc.F("status.current", n3, t3); });
             }
-            catch (Exception ex)
+            else
             {
-                Log.Write("apply error: " + ex.Message);
-                string em = ex.Message;
-                SetStatus(delegate { return Loc.F("status.error", em); }, true);
-            }
-            finally
-            {
-                busy = false;
+                Log.Write("apply failed: " + path);
+                string n4 = Path.GetFileName(path);
+                SetStatus(delegate { return Loc.F("status.applyfail", n4); }, true);
             }
         }
 
@@ -3031,51 +3035,36 @@ namespace WallpaperChanger
             string path = t[target];
 
             busy = true;
-            Task.Run(delegate
+            string name = Path.GetFileName(path);
+            ApplyNavigation(path, delegate (bool ok)
             {
-                bool ok = false;
-                try { ok = WallpaperEngine.Apply(path, Config.Style); }
-                catch { ok = false; }
-                string name = Path.GetFileName(path);
-                SafeUi(delegate
+                if (ok)
                 {
-                    try
+                    if (target < cur)
                     {
-                        if (ok)
-                        {
-                            if (target < cur)
-                            {
-                                // Walking back: the nearest departure has to
-                                // end up on top of the stack, so push from
-                                // the current end downwards.
-                                for (int k = cur; k > target; k--) forward.Add(t[k]);
-                                history.RemoveRange(target + 1, history.Count - (target + 1));
-                            }
-                            else
-                            {
-                                for (int k = cur + 1; k <= target; k++) history.Add(t[k]);
-                                int drop = target - cur;
-                                if (drop > 0 && forward.Count >= drop)
-                                    forward.RemoveRange(forward.Count - drop, drop);
-                            }
-                            lastApplied = path;
-                            RememberApplied(path);
-                            sweepDir = target < cur ? -1 : 1;
-                            historySweep = true;
-                            RebuildHistory();
-                            RefreshNowCard();
-                            SetStatus(delegate { return Loc.F("status.current", name, lastTotal); });
-                        }
-                        else
-                        {
-                            SetStatus(delegate { return Loc.F("status.applyfail", name); }, true);
-                        }
+                        // Walking back: the nearest departure has to
+                        // end up on top of the stack, so push from
+                        // the current end downwards.
+                        for (int k = cur; k > target; k--) forward.Add(t[k]);
+                        history.RemoveRange(target + 1, history.Count - (target + 1));
                     }
-                    finally
+                    else
                     {
-                        busy = false;
+                        for (int k = cur + 1; k <= target; k++) history.Add(t[k]);
+                        int drop = target - cur;
+                        if (drop > 0 && forward.Count >= drop)
+                            forward.RemoveRange(forward.Count - drop, drop);
                     }
-                });
+                    sweepDir = target < cur ? -1 : 1;
+                    historySweep = true;
+                    RebuildHistory();
+                    RefreshNowCard();
+                    SetStatus(delegate { return Loc.F("status.current", name, lastTotal); });
+                }
+                else
+                {
+                    SetStatus(delegate { return Loc.F("status.applyfail", name); }, true);
+                }
             });
         }
 
@@ -3098,56 +3087,28 @@ namespace WallpaperChanger
             // read the same pre-pop state twice.
             busy = true;
             string target = history[history.Count - 2];
-            Task.Run(delegate
+            string name = Path.GetFileName(target);
+            ApplyNavigation(target, delegate (bool ok)
             {
-                bool ok = false;
-                try
+                if (ok)
                 {
-                    ok = WallpaperEngine.Apply(target, Config.Style);
+                    // Park the wallpaper we just stepped away from so a
+                    // following "next" can return to it (redo).
+                    string departed = history[history.Count - 1];
+                    history.RemoveAt(history.Count - 1);   // drop the current entry
+                    sweepDir = -1;
+                    historySweep = true;
+                    PushForward(departed);
+                    RefreshNowCard();
+                    Log.Write("previous: " + target);
+                    string n5 = name;
+                    SetStatus(delegate { return Loc.F("status.current.prev", n5); });
                 }
-                catch
+                else
                 {
-                    ok = false;
+                    string n6 = name;
+                    SetStatus(delegate { return Loc.F("status.prevfail", n6); }, true);
                 }
-
-                string name = Path.GetFileName(target);
-                SafeUi(delegate
-                {
-                    try
-                    {
-                        if (ok)
-                        {
-                            // Park the wallpaper we just stepped away from so a
-                            // following "next" can return to it (redo).
-                            string departed = history[history.Count - 1];
-                            history.RemoveAt(history.Count - 1);   // drop the current entry
-                            sweepDir = -1;
-                            historySweep = true;
-                            PushForward(departed);
-                            // Same bookkeeping the other two success paths do
-                            // (FinishApply, JumpToTimeline): without it the ini
-                            // kept pointing at the wallpaper the user stepped
-                            // away FROM, so a restart resumed the sequence in the
-                            // wrong place - stepping back three times and
-                            // restarting landed three positions ahead.
-                            lastApplied = target;
-                            RememberApplied(target);
-                            RefreshNowCard();
-                            Log.Write("previous: " + target);
-                            string n5 = name;
-                            SetStatus(delegate { return Loc.F("status.current.prev", n5); });
-                        }
-                        else
-                        {
-                            string n6 = name;
-                            SetStatus(delegate { return Loc.F("status.prevfail", n6); }, true);
-                        }
-                    }
-                    finally
-                    {
-                        busy = false;
-                    }
-                });
             });
         }
 

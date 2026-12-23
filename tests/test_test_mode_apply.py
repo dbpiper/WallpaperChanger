@@ -119,6 +119,36 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(r4["state"]["history"]["forward"], [])
             self.assertIs(r4["state"]["rotation"]["busy"], False)
             self.assertEqual(len(r4["state"]["history"]["entries"]), 2)
+            # Redo is a real navigation success: it must move the persisted
+            # resume cursor too, or a restart resumes from the wallpaper the
+            # user just stepped away from.
+            self.assertEqual(Path(r4["state"]["config"]["lastApplied"]).resolve(), p2)
+            last_lines = [
+                ln for ln in tp.read_ini().splitlines() if ln.startswith("last_applied=")
+            ]
+            self.assertEqual(len(last_lines), 1)
+            self.assertEqual(Path(last_lines[0].split("=", 1)[1]).resolve(), p2)
+
+            # A failed redo must leave both the screen cursor and the redo stack
+            # alone so the user can retry.
+            r5 = tp.action("ui.click", {"target": "overview.prev"}, wait_ms=5000)
+            self.assertEqual(r5.status, 200, r5.raw)
+            self.assertEqual(r5.json["action"]["status"], "completed")
+            self.assertEqual(Path(r5.json["state"]["config"]["lastApplied"]).resolve(), p1)
+            fwd = [Path(x).resolve() for x in r5.json["state"]["history"]["forward"]]
+            self.assertEqual(fwd, [p2])
+            self._ok(tp.action("simulate.apply", {"mode": "fail"}))
+            r6 = tp.action("ui.click", {"target": "overview.next"}, wait_ms=5000)
+            self.assertEqual(r6.status, 200, r6.raw)
+            self.assertEqual(r6.json["action"]["status"], "failed")
+            self.assertEqual(Path(r6.json["state"]["config"]["lastApplied"]).resolve(), p1)
+            fwd = [Path(x).resolve() for x in r6.json["state"]["history"]["forward"]]
+            self.assertEqual(fwd, [p2], "failed redo must not consume the forward entry")
+            self.assertEqual(Path(r6.json["state"]["history"]["current"]).resolve(), p1)
+            self._ok(tp.action("simulate.apply", {"mode": "success"}))
+            r7 = tp.action("ui.click", {"target": "overview.next"}, wait_ms=5000)
+            self.assertEqual(r7.json["action"]["status"], "completed")
+            self.assertEqual(Path(r7.json["state"]["config"]["lastApplied"]).resolve(), p2)
 
     def test_apply_failure_is_action_failed_no_history_growth(self):
         fixtures = self._fixture_dir(3)
