@@ -73,9 +73,11 @@ namespace WallpaperChanger
         // switches all build a real MainForm, and its constructor reads the ini,
         // rewrites it with SaveFromUi(), and - when the source list is non-empty
         // and the current wallpaper is not in it - switches the user's wallpaper
-        // for real. Each switch used to be trusted to isolate itself; most did
-        // not. This does it once, for every caller, and it is idempotent so the
-        // switches that already set up their own directory keep working.
+        // for real. Main calls this once before Config.Load for EVERY diagnostic
+        // switch; individual switches are not trusted to remember. It is
+        // idempotent so switches that then set up a more specific temp dir keep
+        // working. /apply is not a diagnostic (IsDiagnosticRun excludes it) and
+        // keeps using the live settings it was asked to apply.
         internal static void BeginDiagnosticSandbox()
         {
             if (sandboxDir != null) return;
@@ -95,6 +97,9 @@ namespace WallpaperChanger
                 Config.AutoStart = false;
                 Config.AutoStartMinimized = true;
                 Config.CheckUpdates = false;
+                // Restore the real data-dir choice for any cleanup Log.Write,
+                // then remove the throwaway directory when the process exits.
+                AppDomain.CurrentDomain.ProcessExit += delegate { EndDiagnosticSandbox(); };
                 Log.Write("diag: sandbox " + dir);
             }
             catch (Exception ex)
@@ -189,10 +194,19 @@ namespace WallpaperChanger
                 return;
             }
 
+            // Decide this before reading any config and isolate every slash
+            // diagnostic here, at the single dispatch boundary. Individual
+            // switches used to be trusted to call BeginDiagnosticSandbox:
+            // /pickersort and /pickerwindow forgot, so the former rewrote the
+            // live ini and the latter loaded the user's real folders/cache.
+            DiagnosticRun = IsDiagnosticRun(args);
+            if (DiagnosticRun)
+            {
+                BeginDiagnosticSandbox();
+                AttachParentConsoleIfAny();
+            }
             Config.Load();
             Loc.Init();
-            DiagnosticRun = IsDiagnosticRun(args);
-            if (DiagnosticRun) AttachParentConsoleIfAny();
 
             // Silent apply mode:  WallpaperChanger.exe /apply [file-or-folder]
             // exit codes: 0 ok, 1 apply failed, 2 bad argument, 3 no images
@@ -281,10 +295,11 @@ namespace WallpaperChanger
             }
 
             // Diagnostic:  WallpaperChanger.exe /pickersort <0..5>
-            // Exercises the sort setting against the REAL config file, the way
-            // the picker does: read what a fresh load sees, write the new value,
-            // then re-read it as the next launch would. Prints one line per step
-            // so a missing round trip is visible without guessing.
+            // Exercises the sort setting through the same ini load/save the
+            // picker uses, inside the diagnostic sandbox created before
+            // dispatch: read what a fresh load sees, write the new value, then
+            // re-read it as the next launch would. The live ini is never the
+            // test subject.
             if (args.Length > 0 && args[0].Equals("/pickersort", StringComparison.OrdinalIgnoreCase))
             {
                 int want = 0;
