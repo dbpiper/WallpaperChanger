@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
 using Microsoft.Win32;
 
 namespace WallpaperChanger
@@ -12,14 +15,16 @@ namespace WallpaperChanger
     // where the legacy call cannot express the request (Span across monitors) or
     // when it fails.
     //
-    // That ordering was learned the hard way. IDesktopWallpaper.SetWallpaper
-    // returns S_OK on this machine and the desktop keeps the old picture: the
-    // measured proof is the transcoded wallpaper file, whose timestamp moved
-    // while its hash stayed identical, i.e. nothing was repainted. The log said
-    // "applied: <path>" for every one of those calls. Reading the wallpaper back
-    // through the same API does not catch it either - it reports the new path
-    // while the screen still shows the old image. Only the legacy call changed
-    // the hash.
+    // That ordering and the verification rules below were learned the hard
+    // way. IDesktopWallpaper.SetWallpaper can return S_OK while the screen
+    // still shows the old picture, and its read-back can name the new file
+    // before anything repainted. A timestamp is no proof either: it moved when
+    // nothing was repainted. So success needs the transcoded content hash to
+    // change (corroborated by every monitor's read-back), or, when the target
+    // was already displayed, an acknowledged legacy SPI call. Measured on this
+    // machine 2026-12-24: COM does repaint asynchronously (~250 ms), and
+    // switching back to a cached image restores an OLDER transcode mtime, so
+    // both the async wait and the hash-only rule are required.
     public static class WallpaperEngine
     {
         // ---- IDesktopWallpaper COM ----
@@ -125,6 +130,13 @@ namespace WallpaperChanger
         private const uint SMTO_ABORTIFHUNG = 0x0002;
         private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
 
+        // How long to let the shell settle after a write before calling it a
+        // failure. Legacy SPI normally lands before it returns; COM updates the
+        // desktop asynchronously (measured ~250 ms), so give it more room.
+        private const int LegacyVerifyWaitMs = 1500;
+        private const int ComVerifyWaitMs = 2500;
+        private const int FailedVerifyWaitMs = 500;
+
         public static bool Apply(string imagePath, WallpaperStyle style)
         {
             // The only seam for tests: null in production, a dry-run recorder in
@@ -142,12 +154,10 @@ namespace WallpaperChanger
                 sw = System.Diagnostics.Stopwatch.StartNew();
             }
 
-            // Snapshot BEFORE the first call. The transcoded file's stamp only
-            // proves anything when it is compared against a value taken before
-            // the write: the old check asked "was this file written in the last
-            // 8 seconds", which any other program touching it satisfies and
-            // which says nothing about THIS call.
-            DateTime baseline = TranscodeStamp();
+            // Baseline the shell's transcoded content BEFORE the first call.
+            // Its timestamp is not evidence: a cached image comes back with an
+            // older stamp, and the shell may bump the stamp without repainting.
+            TranscodeState baseline = TranscodeState.Capture();
 
             try
             {
@@ -159,14 +169,15 @@ namespace WallpaperChanger
                     Mark(trace, sw, "notify");
                     if (!PersistStyleRegistry(style)) Mark(trace, sw, "reg:FAILED");
                     Mark(trace, sw, "reg");
-                    ApplyViaSystemParameters(imagePath, trace, sw);
-                    if (DesktopAdvanced(baseline))
+                    bool spiAck = ApplyViaSystemParameters(imagePath, trace, sw);
+                    if (spiAck && VerifyApplied(imagePath, baseline, true, LegacyVerifyWaitMs, trace, sw))
                     {
                         Mark(trace, sw, "spi:ok");
                         Finish(trace);
                         return true;
                     }
-                    Mark(trace, sw, "spi:no-change");
+                    if (!spiAck) Mark(trace, sw, "spi:FAIL");
+                    Mark(trace, sw, "spi:unverified");
                 }
 
                 IDesktopWallpaper dw = CreateDesktopWallpaper();
@@ -174,9 +185,10 @@ namespace WallpaperChanger
                 {
                     // No COM at all: the legacy call is all that ran, so ask the
                     // verifier rather than announcing success unconditionally.
-                    FallbackApply(imagePath, style, trace, sw);
+                    bool ack = FallbackApply(imagePath, style, trace, sw);
                     Mark(trace, sw, "fallback");
-                    bool okNoCom = VerifyApplied(imagePath, baseline, trace, sw);
+                    bool okNoCom = VerifyApplied(imagePath, baseline, ack,
+                        ack ? LegacyVerifyWaitMs : FailedVerifyWaitMs, trace, sw);
                     Finish(trace);
                     return okNoCom;
                 }
@@ -222,21 +234,22 @@ namespace WallpaperChanger
                 if (!PersistStyleRegistry(style)) Mark(trace, sw, "reg2:FAILED");
                 Mark(trace, sw, "reg2");
 
-                // Only Span lands here on a healthy machine, so this read-back
-                // is the Span path's own sanity check.
-                string now = ReadBackWallpaper(dw);
-                Mark(trace, sw, "read:" + (string.IsNullOrEmpty(now) ? "<empty>" : System.IO.Path.GetFileName(now)));
-                if (!SameFile(now, imagePath))
+                // COM returns S_OK before the repaint is visible; poll for real
+                // output instead of trusting its return code or a read-back.
+                bool comOk = VerifyApplied(imagePath, baseline, false, ComVerifyWaitMs, trace, sw);
+                if (comOk)
                 {
-                    Mark(trace, sw, "MISMATCH -> spi again");
-                    FallbackApply(imagePath, style, trace, sw);
+                    Finish(trace);
+                    return true;
                 }
+                Mark(trace, sw, "com:unverified");
 
-                // The read-back being right is not enough on its own (the header
-                // comment records a case where the API reported the new path
-                // while the screen still showed the old picture), so the desktop
-                // itself gets the final word.
-                bool ok = VerifyApplied(imagePath, baseline, trace, sw);
+                // COM did not produce verifiable output. The legacy call is the
+                // actual repaint path, so try it before reporting failure.
+                bool fallbackAck = FallbackApply(imagePath, style, trace, sw);
+                Mark(trace, sw, "fallback");
+                bool ok = VerifyApplied(imagePath, baseline, fallbackAck,
+                    fallbackAck ? LegacyVerifyWaitMs : FailedVerifyWaitMs, trace, sw);
                 Finish(trace);
                 return ok;
             }
@@ -256,9 +269,10 @@ namespace WallpaperChanger
                 catch { }
                 try
                 {
-                    FallbackApply(imagePath, style, trace, sw);
+                    bool ack = FallbackApply(imagePath, style, trace, sw);
                     Mark(trace, sw, "fallback");
-                    bool okCatch = VerifyApplied(imagePath, baseline, trace, sw);
+                    bool okCatch = VerifyApplied(imagePath, baseline, ack,
+                        ack ? LegacyVerifyWaitMs : FailedVerifyWaitMs, trace, sw);
                     Finish(trace);
                     return okCatch;
                 }
@@ -271,50 +285,97 @@ namespace WallpaperChanger
             }
         }
 
-        // True when the desktop really shows this image. This is the only place
-        // allowed to answer "did the apply work": it combines the two honest
-        // signals available from inside the process (the shell's own read-back
-        // of the path, and the transcoded file the shell rewrites on a genuine
-        // repaint) with the baseline captured before the write.
-        private static bool VerifyApplied(string imagePath, DateTime baseline,
-            List<string> trace, System.Diagnostics.Stopwatch sw)
+        // The sole success predicate. It needs positive evidence from the live
+        // shell, not a missing exception:
+        //   - the transcoded content changed from the baseline, AND every
+        //     monitor's API read-back names the requested file; or
+        //   - content is unchanged (the picture was already displayed) and the
+        //     legacy SPI call, the one API that actually repaints, acknowledged
+        //     this request, AND the read-back names the requested file.
+        // Timestamps are deliberately absent: cached images come back with old
+        // stamps. A read-back alone is absent too: a lie from COM is exactly
+        // how a failed write used to be reported as success.
+        internal static bool EvidenceConfirms(string baselineHash, string currentHash,
+            bool apiShowsTarget, bool legacyAcknowledged)
         {
-            if (DesktopAdvanced(baseline))
-            {
-                Mark(trace, sw, "verify:transcoded");
-                return true;
-            }
+            if (!apiShowsTarget || string.IsNullOrEmpty(currentHash)) return false;
+            if (!string.Equals(baselineHash ?? "", currentHash, StringComparison.OrdinalIgnoreCase)) return true;
+            return legacyAcknowledged;
+        }
 
-            IDesktopWallpaper dw = CreateDesktopWallpaper();
-            if (dw != null)
+        // True only when the desktop really shows this image. Poll briefly: COM
+        // updates the transcoded file and read-back asynchronously (~250 ms on
+        // the test machine), and a half-written transcode must not count, so
+        // the same content hash/length/mtime must be seen twice with the API
+        // naming the target on every monitor.
+        private static bool VerifyApplied(string imagePath, TranscodeState baseline,
+            bool legacyAcknowledged, int timeoutMs, List<string> trace, System.Diagnostics.Stopwatch sw)
+        {
+            System.Diagnostics.Stopwatch wait = System.Diagnostics.Stopwatch.StartNew();
+            TranscodeState previous = default(TranscodeState);
+            bool havePrevious = false;
+            string lastReason = "no-output";
+            int polls = 0;
+
+            while (true)
             {
-                try
+                polls++;
+                TranscodeState now = TranscodeState.Capture();
+                bool verified = false;
+                if (now.Present && !string.IsNullOrEmpty(now.Hash))
                 {
-                    string shown = ReadBackWallpaper(dw);
-                    Mark(trace, sw, "verify:readback=" +
-                        (string.IsNullOrEmpty(shown) ? "<empty>" : System.IO.Path.GetFileName(shown)));
-                    if (SameFile(shown, imagePath))
+                    bool pathOk = ApiShowsTarget(imagePath);
+                    if (EvidenceConfirms(baseline.Hash, now.Hash, pathOk, legacyAcknowledged))
                     {
-                        Mark(trace, sw, "verify:path");
-                        return true;
+                        if (havePrevious && now.Same(previous))
+                        {
+                            verified = true;
+                        }
+                        else
+                        {
+                            lastReason = "settling";
+                        }
+                    }
+                    else
+                    {
+                        lastReason = !string.Equals(baseline.Hash, now.Hash, StringComparison.OrdinalIgnoreCase)
+                            ? "path-not-confirmed"
+                            : "no-change";
                     }
                 }
-                catch { }
-                // A per-monitor read-back only covers monitor 0; on a multi-monitor
-                // Span setup it can disagree while the desktop is in fact correct.
-                try
+                else
                 {
-                    if (AllMonitorsShow(dw, imagePath))
-                    {
-                        Mark(trace, sw, "verify:allmonitors");
-                        return true;
-                    }
+                    lastReason = "no-transcoded-file";
                 }
-                catch { }
+
+                if (verified)
+                {
+                    bool changed = !string.Equals(baseline.Hash ?? "", now.Hash, StringComparison.OrdinalIgnoreCase);
+                    Mark(trace, sw, changed ? "verify:hash+path" : "verify:legacy+path");
+                    return true;
+                }
+                previous = now;
+                havePrevious = true;
+                if (wait.ElapsedMilliseconds >= timeoutMs) break;
+                Thread.Sleep(40);
             }
 
-            Mark(trace, sw, "verify:failed");
+            Mark(trace, sw, "verify:failed[" + lastReason + ":" + polls + "]");
             return false;
+        }
+
+        private static bool ApiShowsTarget(string imagePath)
+        {
+            IDesktopWallpaper dw = CreateDesktopWallpaper();
+            if (dw == null) return false;
+            try
+            {
+                return AllMonitorsShow(dw, imagePath);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static bool AllMonitorsShow(IDesktopWallpaper dw, string imagePath)
@@ -328,7 +389,9 @@ namespace WallpaperChanger
                 dw.GetMonitorDevicePathAt(i, out idPtr);
                 string id = Marshal.PtrToStringUni(idPtr);
                 Marshal.FreeCoTaskMem(idPtr);
-                if (string.IsNullOrEmpty(id)) continue;
+                // An unusable id means this monitor was not observed; never
+                // let the remaining monitors stand in for it.
+                if (string.IsNullOrEmpty(id)) return false;
                 if (!SameFile(dw.GetWallpaper(id), imagePath)) return false;
             }
             return true;
@@ -338,26 +401,6 @@ namespace WallpaperChanger
         // and hands the finished list to this action. Nothing in the product
         // sets it, so the normal path is one null check per phase.
         public static Action<List<string>> MeasureTrace;
-
-        // What the shell says is on the desktop right now (first monitor).
-        private static string ReadBackWallpaper(IDesktopWallpaper dw)
-        {
-            try
-            {
-                uint count;
-                dw.GetMonitorDevicePathCount(out count);
-                if (count == 0) return dw.GetWallpaper("");
-                IntPtr idPtr;
-                dw.GetMonitorDevicePathAt(0, out idPtr);
-                string id = Marshal.PtrToStringUni(idPtr);
-                Marshal.FreeCoTaskMem(idPtr);
-                return dw.GetWallpaper(id);
-            }
-            catch
-            {
-                return null;
-            }
-        }
 
         private static bool SameFile(string a, string b)
         {
@@ -435,72 +478,92 @@ namespace WallpaperChanger
             }
         }
 
-        // The legacy path, timed when a trace is running.
-        private static void ApplyViaSystemParameters(string imagePath, List<string> trace,
+        // The legacy path. Its BOOL return is part of the evidence: ignoring it
+        // was how a rejected legacy write still reached the old "no exception"
+        // success path.
+        private static bool ApplyViaSystemParameters(string imagePath, List<string> trace,
             System.Diagnostics.Stopwatch sw)
         {
-            SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, imagePath,
+            bool ok = SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, imagePath,
                 SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-            Mark(trace, sw, "spi");
+            if (ok) Mark(trace, sw, "spi");
+            else Mark(trace, sw, "spi!failed:" + Marshal.GetLastWin32Error());
+            return ok;
         }
 
         // Legacy path: SystemParametersInfo sets the wallpaper on every monitor.
-        private static void FallbackApply(string imagePath, WallpaperStyle style)
+        private static bool FallbackApply(string imagePath, WallpaperStyle style)
         {
-            FallbackApply(imagePath, style, null, null);
+            return FallbackApply(imagePath, style, null, null);
         }
 
-        private static void FallbackApply(string imagePath, WallpaperStyle style,
+        private static bool FallbackApply(string imagePath, WallpaperStyle style,
             List<string> trace, System.Diagnostics.Stopwatch sw)
         {
             if (!PersistStyleRegistry(style)) Mark(trace, sw, "reg:FAILED");
             Mark(trace, sw, "reg");
-            ApplyViaSystemParameters(imagePath, trace, sw);
+            bool ack = ApplyViaSystemParameters(imagePath, trace, sw);
             NotifyShell();
             Mark(trace, sw, "notify");
+            return ack;
         }
 
-        // What the DESKTOP says, not what the API says: the transcoded file the
-        // shell writes when the wallpaper really changes. A SetWallpaper that
-        // returns S_OK without repainting leaves this file's content alone, so
-        // its timestamp is the only honest check available from inside the
-        // process.
-        //
-        // The comparison is against a baseline taken BEFORE the write. The
-        // earlier version of this check compared the stamp against "now minus 8
-        // seconds", which is true for anything that touched the file recently -
-        // including another wallpaper program, or an earlier apply in the same
-        // rotation tick - so it reported success for writes that never landed.
-        private static DateTime TranscodeStamp()
+        // Snapshot of the shell's transcoded wallpaper. Only Hash and Present
+        // are evidence; Length/WriteUtc make sure two consecutive polls saw the
+        // same finished file rather than a write in progress. Timestamps are
+        // explicitly NOT evidence: switching back to a cached image restores an
+        // older mtime (measured: target written earlier than baseline), while
+        // the shell can update the stamp again asynchronously afterwards.
+        internal struct TranscodeState
         {
-            try
-            {
-                string tp = TranscodePath();
-                if (tp == null || !System.IO.File.Exists(tp)) return DateTime.MinValue;
-                return System.IO.File.GetLastWriteTimeUtc(tp);
-            }
-            catch
-            {
-                return DateTime.MinValue;
-            }
-        }
+            public bool Present;
+            public long Length;
+            public DateTime WriteUtc;
+            public string Hash;
 
-        // True when the shell rewrote the transcoded file after the baseline.
-        // DateTime.MinValue means "there was no file", and then any existing
-        // stamp counts as an advance (the shell created it, which only happens
-        // on a genuine repaint).
-        private static bool DesktopAdvanced(DateTime baseline)
-        {
-            try
+            public bool Same(TranscodeState other)
+            {
+                return Present && other.Present
+                    && Length == other.Length
+                    && WriteUtc == other.WriteUtc
+                    && string.Equals(Hash, other.Hash, StringComparison.OrdinalIgnoreCase);
+            }
+
+            public static TranscodeState Capture()
             {
                 string tp = TranscodePath();
-                if (tp == null || !System.IO.File.Exists(tp)) return false;
-                DateTime stamp = System.IO.File.GetLastWriteTimeUtc(tp);
-                return stamp > baseline;
-            }
-            catch
-            {
-                return false;
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    try
+                    {
+                        if (!File.Exists(tp)) return default(TranscodeState);
+                        using (FileStream fs = new FileStream(tp, FileMode.Open, FileAccess.Read,
+                            FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan))
+                        using (SHA256 sha = SHA256.Create())
+                        {
+                            byte[] digest = sha.ComputeHash(fs);
+                            TranscodeState state = new TranscodeState();
+                            state.Present = true;
+                            state.Length = fs.Length;
+                            state.WriteUtc = File.GetLastWriteTimeUtc(tp);
+                            state.Hash = Convert.ToHexString(digest);
+                            return state;
+                        }
+                    }
+                    catch (IOException)
+                    {
+                        Thread.Sleep(10);   // shell was replacing the file; retry the snapshot
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        Thread.Sleep(10);
+                    }
+                    catch
+                    {
+                        return default(TranscodeState);
+                    }
+                }
+                return default(TranscodeState);
             }
         }
 

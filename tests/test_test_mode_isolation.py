@@ -470,7 +470,7 @@ class IsolationTests(unittest.TestCase):
             / "thumbs"
         )
         thumbs_before = snapshot_tree(real_thumbs)
-        names = ["pickertest", "ordertest", "cfgtest", "langtest", "startuptest", "pausetest", "updatetest"]
+        names = ["pickertest", "ordertest", "cfgtest", "langtest", "startuptest", "pausetest", "updatetest", "wallverifytest"]
         for name in names:
             with self.subTest(diag=name):
                 r = h.run_cli(

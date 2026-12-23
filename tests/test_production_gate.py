@@ -36,6 +36,7 @@ DIAGNOSTICS = [
     "startuptest",
     "pausetest",
     "updatetest",
+    "wallverifytest",
 ]
 
 

@@ -478,6 +478,15 @@ namespace WallpaperChanger
                 return;
             }
 
+            // Diagnostic:  WallpaperChanger.exe /wallverifytest
+            // Headless truth table for "did the apply really work". No desktop
+            // write: the real-shell check is exercised only by Apply itself.
+            if (args.Length > 0 && args[0].Equals("/wallverifytest", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.Exit(RunWallpaperVerifyTest());
+                return;
+            }
+
             // Diagnostic:  WallpaperChanger.exe /updatecheck
             // Live query of the latest release, printing what the update card
             // would show (including the digest the asset is verified against).
@@ -3137,6 +3146,54 @@ namespace WallpaperChanger
                 Log.Write("updatetest FAIL " + what + " [got: " + got + "]");
                 Console.WriteLine("FAIL " + what + " [got: " + got + "]");
             }
+        }
+
+        // Headless truth table for the only predicate allowed to report a
+        // wallpaper apply as successful. Every false row below is a real
+        // failure mode of the old checks: timestamp-only, API read-back-only,
+        // and "COM returned S_OK" with unchanged transcode.
+        private static int RunWallpaperVerifyTest()
+        {
+            int pass = 0, fail = 0;
+            Action<string, bool> check = delegate (string what, bool ok)
+            {
+                if (ok) pass++;
+                else
+                {
+                    fail++;
+                    Log.Write("wallverifytest FAIL " + what);
+                    Console.WriteLine("FAIL " + what);
+                }
+            };
+
+            check("changed transcode hash + all monitors name target",
+                WallpaperEngine.EvidenceConfirms("OLDHASH", "NEWHASH", true, false));
+            check("first transcode (no baseline file)",
+                WallpaperEngine.EvidenceConfirms(null, "NEWHASH", true, false));
+            check("empty baseline hash + output",
+                WallpaperEngine.EvidenceConfirms("", "NEWHASH", true, false));
+            check("already displayed: legacy acknowledged + unchanged + target",
+                WallpaperEngine.EvidenceConfirms("SAME", "SAME", true, true));
+            check("hash comparison ignores hex case",
+                WallpaperEngine.EvidenceConfirms("abc123", "ABC123", true, true));
+
+            check("REJECT read-back target alone (COM S_OK lie)",
+                !WallpaperEngine.EvidenceConfirms("SAME", "SAME", true, false));
+            check("REJECT unchanged transcode with legacy flag but wrong read-back",
+                !WallpaperEngine.EvidenceConfirms("SAME", "SAME", false, true));
+            check("REJECT changed hash not bound to target on every monitor",
+                !WallpaperEngine.EvidenceConfirms("OLDHASH", "NEWHASH", false, false));
+            check("REJECT changed hash with wrong read-back even if legacy ack",
+                !WallpaperEngine.EvidenceConfirms("OLDHASH", "NEWHASH", false, true));
+            check("REJECT missing transcode after write",
+                !WallpaperEngine.EvidenceConfirms("OLDHASH", null, true, true));
+            check("REJECT empty transcode after write",
+                !WallpaperEngine.EvidenceConfirms("OLDHASH", "", true, true));
+            check("REJECT no content and no legacy acknowledgement",
+                !WallpaperEngine.EvidenceConfirms(null, null, false, false));
+
+            Console.WriteLine("RESULT wallverifytest pass=" + pass + " fail=" + fail);
+            return fail == 0 ? 0 : 1;
         }
 
         private static int RunUpdateCheck()

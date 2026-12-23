@@ -34,7 +34,7 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 | `TestMode\*.cs` | — | 显式 `--test-mode` 进程内宿主：回环 HTTP、dry-run Apply、沙箱状态；协议见 `docs\test-mode.md` |
 | `..\..\tests\*.py` | — | Python 黑盒回归，起 Debug exe；`tools\check_repo.py` 查版本/文档不变式 |
 
-`UiKit.cs` / `MainForm.cs` / `Program.cs` 是巨型单文件：**用 grep 定位，不要整体重排、重格式化或"顺手整理"**——会产出无法审阅的 diff，也会和并发会话冲突。
+`UiKit.cs` / `MainForm.cs` / `Program.cs` 是巨型单文件：**用 grep 定位，别整体重排、重格式化或"顺手整理"**——diff 无法审阅且易撞并发会话。
 
 ## 3. 铁律
 
@@ -46,7 +46,7 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 6. **ini 只增不改**：键名/枚举值不改名不重排，解析容错。`sort=` 0..5；`rotate_order=` 0..2（越界 0）；`interval_minutes=` 上限 `Config.MaxIntervalMinutes=35791`（`*60000` 进 int，别回 525600）；`window_size=` 400x300..10000x10000。`manual_enabled` 忽略；`random=` 只写不读，仅 `rotate_order=` 缺失时映射（1 随机/0 最新）；`Config.RandomOrder` 派生只读。`last_applied=` 仅重启续走；`check_updates=` 默认开（仅 `1`/`true` 开）；`skip_version=` 只跳过完全同版本，非法回空不写空键；`autostart_minimized=` 默认开（仅 `0`/`false` 关）管 `/tray`，`auto_start=0` 置灰但照存；`rotation_paused=` 默认 0（仅 `1`/`true` 暂停），暂停跨重启不启计时器/不首换，手动仍可用。
 7. **保存**：主窗改设置走 `ApplyLive(restartTimer)`（`ApplyFromUi()`→`Config.Save()`；失败标 dirty 显示页脚重试；成功按需 `RestartTimer()`；间隔/来源传 `true`）。`SaveFromFooter()`=失败重试+托盘退出，非常规保存。语言/主题/热键/`TogglePause`/`last_applied=`/`skip_version=` 立即 `Config.Save()`。构造期 `loadingUi=true` 抑制回调，末尾只 `SaveFromUi()` 一次；改顺序易把 `hotkey=` 覆盖成 -1。
 8. **线程**：耗时 `Task.Run`（扫描/缩略图/应用壁纸），回 UI 走 `SafeUi`（吞异常）。不绕过 `SafeUi` 碰控件；`busy`/`workList`/`lastApplied` 共享可变无锁。**壁纸写入绝不回 UI 线程**：fresh pick、redo、上一张、时间线跳转四条成功路径全走 `ApplyOnWorkerThen`（工作线程 `Apply` → `SafeUi`；成功先 `CommitApplied` 持久化 `last_applied=`，再跑各路径回调；失败不改游标、不消费 redo 栈）。别 `SafeUi(Apply…)`，也别在回调里手写 `lastApplied`/`RememberApplied`；一次 Apply 2-5 秒，放 UI 线程会卡死并闪退。
-9. **应用顺序**：先 `SystemParametersInfoW(SPI_SETDESKWALLPAPER, ..., SPIF_UPDATEINIFILE|SPIF_SENDCHANGE)`，只有 Span 或失败才用 `IDesktopWallpaper`。`TrySetPosition` 失败只记录跳过，**绝不重放整张图**。高频路径别重复 `Apply`。
+9. **应用与证据**：先 `SystemParametersInfoW(SPI_SETDESKWALLPAPER, …, SPIF_UPDATEINIFILE|SPIF_SENDCHANGE)`，仅 Span 或失败才用 `IDesktopWallpaper`；`TrySetPosition` 失败只记录跳过，**绝不重放整张图**。成功只认 `EvidenceConfirms`（§4），mtime/`S_OK`/单独 read-back 不算；高频路径别重复 `Apply`。
 10. **手工布局非 Dock**：`LayoutChrome()` 按 `GetClientRect` 摆四块；卡片坐标是 `CardPanel.Body` 设计坐标，内容宽 **684px**；固定宽用 `AddRightChild`；`AddHeaderControl` 可重复（从右往左），放了就设 `HeaderReservedWidth`。别给现有控件加 AutoScroll/Dock/缩放；`PageStack` 只纵向滚动；`PreviewBox`/`HistoryList`/`SourceList`/卡片高度自算。
 11. **零依赖/不越界**：不引第三方 NuGet；不加 XAML；`Nullable`/`ImplicitUsings` 关闭，显式 using/类型，沿用匿名方法、老式 out 声明；不顺手升级 TFM/C#/依赖；不重写自绘控件换框架；不给主窗恢复缩放/最大化；不写死绝对路径。
 12. **更新安全**：唯一可信源固定 `https://github.com/tiny-andr/WallpaperChanger/releases/latest/download/latest.json`（不走 REST API）。`version`/`notes`/`assets["windows-x64"]`（`name`/`url`/精确 `size`/`sha256`）为唯一来源；**缺 SHA-256 或有效大小直接抛错拒绝下载**。先写 `.part`，大小精确等于 `size` 且 SHA-256 匹配才 `File.Move`；失败删掉换镜像。镜像只搬安装包，清单直连 GitHub。首字节 6 秒超时；`TaskCanceledException` 也是 `OperationCanceledException`，只有 `ct.IsCancellationRequested` 才是取消。安装只由用户点立即更新/卡片触发；`check_updates=` 只管启动检查，无后台静默安装。
@@ -59,6 +59,7 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 | 导航成功必持久化 `last_applied=`；失败不动游标/redo 栈 | `ApplyOnWorkerThen`→`CommitApplied`；`test_test_mode_apply` 失败注入 |
 | 诊断不写真实 ini/启动项/缓存 | `Main` 在 `Config.Load` 前 `BeginDiagnosticSandbox`；`test_diagnostic_isolation` |
 | 版本单一来源；当前文档/测试声明跟代码 | `version.txt`→csproj/.iss；`tools/check_repo.py`；`test_repo_invariants` |
+| Apply 成功须内容或 SPI 证据，全显示器指向目标；不信 mtime/S_OK/单独 read-back | `EvidenceConfirms`+稳定轮询；`/wallverifytest`；`test_wallpaper_verification` |
 | 本地=CI 门禁；新检查先证旧错失败 | `.github/workflows/ci.yml`；协议 `docs/test-mode.md` |
 
 ## 4. 关键机制
@@ -80,8 +81,8 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 
 **壁纸引擎**（`WallpaperEngine.cs`）
 
-- 生效判定：`Apply` 写前取 `TranscodedWallpaper` mtime 作 baseline；`VerifyApplied` 先 `DesktopAdvanced(baseline)`（写后 mtime 前进），否则回退 API read-back/全显示器；已无“8 秒内即成功”旧判据。
-- 多显示器逐台 `SetWallpaper`+`TrySetPosition`；`count==0` 或 Span 用空 monitorID。样式 `WallpaperStyle{Fill,Fit,Stretch,Tile,Center,Span}`→DWP+注册表 `WallpaperStyle/TileWallpaper`（字符串）。源码头注：API read-back 可能报新路径但桌面未重绘，别无条件信；不一致走 legacy 回退。
+- 生效证据：唯一谓词 `EvidenceConfirms`＝全显示器 read-back 指向目标且（`TranscodedWallpaper` SHA-256 较写前变化，或未变但 SPI 返回 TRUE）。约 40ms 轮询，两次 `Present/Length/mtime/hash` 相同才稳定；mtime、`S_OK`、单独 read-back 不算成功。超时 SPI/COM 1500/2500ms，失败 500ms。
+- 路径/样式：非 Span 先 SPI，无证据才 COM（异步约 250ms），再无证据 SPI fallback；Span 直接 COM。逐台 `SetWallpaper`+`TrySetPosition`；`count==0`/Span 用空 monitorID；`WallpaperStyle{Fill,Fit,Stretch,Tile,Center,Span}`→DWP+注册表 `WallpaperStyle/TileWallpaper`（字符串）。
 - COM 每次新建、不 `Marshal.ReleaseComObject`；`MeasureTrace` 静态可变（并发 `Apply` 互踩）。
 
 **扫描 / 缩略图**
@@ -118,17 +119,17 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 
 - **环境**：SDK 8.0.428 在 PATH（便携 `C:\Users\Administrator\.dotnet8\dotnet.exe`）；NuGet 还原代理 `HTTP_PROXY=HTTPS_PROXY=http://127.0.0.1:7897`；publish 报 `vswhere.exe` 找不到就把 `C:\Program Files (x86)\Microsoft Visual Studio\Installer` 前置 `PATH`。
 - **Debug**：`dotnet build native\WallpaperChanger\WallpaperChanger.csproj -c Debug -p:PublishAot=false`（默认 `PublishAot=true`，必须显式关）。
-- **发布**：`dotnet publish native\WallpaperChanger\WallpaperChanger.csproj -c Release -r win-x64 -o dist_standalone` → `& "C:\Users\Administrator\InnoSetup6\ISCC.exe" installer\WallpaperChanger.iss`。发版把 Setup 复制为 `WallpaperChanger-Setup-<version>.exe` 并生成 `installer\latest.json` 一起上传（3.0.3：exe 7,742,976 / 安装包 4,755,888 字节）。
+- **发布**：`dotnet publish native\WallpaperChanger\WallpaperChanger.csproj -c Release -r win-x64 -o dist_standalone` → `& "C:\Users\Administrator\InnoSetup6\ISCC.exe" installer\WallpaperChanger.iss`。发版把 Setup 复制为 `WallpaperChanger-Setup-<version>.exe` 并生成 `installer\latest.json` 一起上传。
 - **版本号单一来源**：根 `version.txt`（`X.Y.Z`）。csproj `ReadAllText` 派生 Version/FileVersion/AssemblyVersion；`.iss` ISPP `FileOpen`/`FileRead` 得 `MyAppVersion`；界面读 `Application.ProductVersion`。改版本只改 `version.txt`，再同步两份 README 当前版本行和本文「最后核实」，跑 `python tools\check_repo.py`；别把字面版本抄回 csproj/.iss。`IncludeSourceRevisionInInformationalVersion=false` 不可删（否则带 `+gitsha`）。发版提交 `Release X.Y.Z`，tag 由 GitHub Release 创建（不自己 POST refs）；Release 同时传 Setup exe + `latest.json`（固定地址只跟 latest 正式版，schema 见 README）。
 - **`.iss` 要点**：`AppId={{...}}` 双花括号是 Inno 转义，别改；唯一输入 `..\dist_standalone\WallpaperChanger.exe`；`SetupIconFile=..\icon.ico`；无 `[UninstallDelete]`（卸载保留 `%LocalAppData%` 配置）。`[Run]` **不能加 `skipifsilent`**（静默更新装完靠它重启），要带 `runasoriginaluser`；`CloseApplications=force` / `RestartApplications=no`。
 - **图标 / README**：`make_icon.py`（Pillow，7 尺寸 ico，写根 `icon.ico`）只在改图标时跑，之后重新 publish + 打安装包。中英 README 结构一致同步改；`docs/screenshot-overview.png` 共用，界面大改后重拍。`NuGet.config` 只留 `api.nuget.org`。
 - **测试**：`--test-mode --test-ready-file <绝对路径>` 起隐藏真实 `MainForm`，回环 HTTP+令牌+dry-run，不碰真实配置/桌面/启动项/热键；协议/动作/隔离见 `docs\test-mode.md`。回归：Debug build，设 `WC_EXE`=`native\WallpaperChanger\bin\Debug\net8.0-windows\win-x64\WallpaperChanger.exe`，跑 `python -m unittest discover -s tests -t . -v`；静态门禁 `python tools\check_repo.py`；CI 同命令。不改断言迎合实现；失败注入也验状态/INI。
-- **旧诊断开关**（退出码 0 全过，Main 统一沙箱）：无窗口 `/cfgtest` `/updatetest` `/langtest` `/ordertest` `/pickertest` `/startuptest` `/pausetest` `/foldertest` `/pickersort <0..5>` `/probe`；弹窗/截图 `/layout`、`/dpiwindow <dpi> <png> [page] [light|dark] [seed] [lang]`（page 0/1/2 走 `ShowPage`）、`/pickerwindow <dpi> <png>`、`/updatewindow <png> [state] [lang] [dpi] [dark]`、`/ddtest`。`/flowtest <folder> [n]` 量化耗时且真换壁纸；`/updatecheck`、`/updatedownload [dir] [--mirror] [--keep]` 真联网；`/current` 只读。新增诊断在 Main 加分支，别写真实配置/启动项。
-- ⚠️ **真实窗口/托盘/对话框验证前必须先征得用户同意**，不可静默弹窗抢占焦点。暗色托盘菜单弹层 `DrawToBitmap` 抓不到，只能目视。`/dpiwindow` `/updatewindow` 等不覆盖 `UpdatePromptForm` 弹窗。内存测量场景见 `docs\measure-REPORT.md`（稳态 WS ≤50.0 MB，禁止人为 trim）。
+- **旧诊断**（退出 0 全过，Main 统一沙箱）：无窗口 `/cfgtest` `/updatetest` `/wallverifytest` `/langtest` `/ordertest` `/pickertest` `/startuptest` `/pausetest` `/foldertest` `/pickersort <0..5>` `/probe`；弹窗/截图 `/layout`、`/dpiwindow <dpi> <png> [page] [light|dark] [seed] [lang]`（page 0/1/2 走 `ShowPage`）、`/pickerwindow <dpi> <png>`、`/updatewindow <png> [state] [lang] [dpi] [dark]`、`/ddtest`。`/flowtest <folder> [n]` 量化耗时且真换壁纸；`/updatecheck`、`/updatedownload [dir] [--mirror] [--keep]` 真联网；`/current` 只读。新增诊断在 Main 加分支，别写真实配置/启动项。
+- ⚠️ **真实窗口/托盘/对话框验证前须用户同意**，不可静默弹窗抢焦点。暗色托盘菜单弹层 `DrawToBitmap` 抓不到，只能目视。`/dpiwindow` `/updatewindow` 不覆盖 `UpdatePromptForm` 弹窗。内存测量见 `docs\measure-REPORT.md`（稳态 WS ≤50.0 MB，禁止人为 trim）。
 
 ## 6. 多会话协作（同一工作区可能有别的会话在改代码）
 
-DSH 会话间无通知/文件锁，唯一共享面磁盘，后写覆盖先写。开工前 `git status --porcelain=v1`、`git log --oneline -5`、`git fetch --tags`；未提交改动可能是别人的在途，别抢先问；落后远端且工作树干净就 `git merge --ff-only origin/main`。运行 exe 版本看 `VersionInfo.ProductVersion`。兄弟会话情报在 `%USERPROFILE%\.dsh\sessions\--<编码路径>--\<id>\session.v4.jsonl.zstd`（追加 zstd 帧）与 `%USERPROFILE%\.dsh\storages\workspace.json`；只是情报。
+DSH 会话无通知/文件锁，只共享磁盘，后写覆盖先写。开工前 `git status --porcelain=v1`、`git log --oneline -5`、`git fetch --tags`；未提交改动可能是在途，别抢先问；落后远端且工作树干净就 `git merge --ff-only origin/main`。运行 exe 版本看 `VersionInfo.ProductVersion`。兄弟会话情报在 `%USERPROFILE%\.dsh\sessions\--<编码路径>--\<id>\session.v4.jsonl.zstd`（追加 zstd 帧）与 `%USERPROFILE%\.dsh\storages\workspace.json`；只是情报。
 
 ## 7. 已知债务 / 别照抄的地方
 
@@ -139,4 +140,4 @@ DSH 会话间无通知/文件锁，唯一共享面磁盘，后写覆盖先写。
 
 ## 8. 维护约定
 
-**谁维护**：改代码的人；让文档失真就在同次改回。宿主插件只读，本文手工维护；与代码冲突以代码为准并清过期条目。**必须维护**：发版（§1/§5）；增改 ini 键/枚举/CLI/退出码/配置位置（§3.6、§4）；新跨文件约定（§3）；环境变化（SDK/代理/Inno）；每轮合并同类项。**不要写**一次性调试细节、短期状态、纯复述代码。**预算**：注入上限 65,536 字节，本文目标 **≤24 KB**，只压缩不追加。
+**谁维护**：改代码的人；文档失真随改动回改，冲突以代码为准并清过期条目。**必须维护**：发版（§1/§5）、ini 键/枚举/CLI/退出码/配置位置（§3.6、§4）、新跨文件约定（§3）、环境变化（SDK/代理/Inno）、合并同类项。**不要写**一次性调试/短期状态/复述代码。**预算**：注入上限 65,536 字节，本文目标 **≤24 KB**，只压缩不追加。
