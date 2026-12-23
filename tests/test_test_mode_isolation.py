@@ -29,6 +29,20 @@ def snapshot_tree(root):
     return entries
 
 
+def pointer_is_moving(samples=5, interval=0.06):
+    """True when another process/user is physically moving the desktop pointer.
+
+    A hidden-window test shares the input desktop with real activity. Comparing
+    two cursor samples then fails even when the app never called SetCursorPos,
+    so the cursor guard is only attributable while the pointer was quiet.
+    """
+    seen = {h.get_cursor_pos()}
+    for _ in range(samples - 1):
+        time.sleep(interval)
+        seen.add(h.get_cursor_pos())
+    return len(seen) > 1
+
+
 def snapshot_file_rich(p):
     p = Path(p)
     try:
@@ -131,6 +145,7 @@ def probe_hotkey(vk):
 class IsolationTests(unittest.TestCase):
     def test_host_attaches_hidden_window_without_visible_windows(self):
         fg_before = h.get_foreground_window()
+        pointer_was_quiet = not pointer_is_moving()
         cur_before = h.get_cursor_pos()
         with h.TestProcess() as tp:
             r = tp.health()
@@ -139,7 +154,8 @@ class IsolationTests(unittest.TestCase):
             fg_ready = h.get_foreground_window()
             cur_ready = h.get_cursor_pos()
             self.assertEqual(fg_ready, fg_before, "starting test mode must not change the foreground window")
-            self.assertEqual(cur_ready, cur_before, "starting test mode must not move the mouse cursor")
+            if pointer_was_quiet and not pointer_is_moving():
+                self.assertEqual(cur_ready, cur_before, "starting test mode must not move the mouse cursor")
             windows = h.get_process_windows(tp.proc.pid)
             self.assertTrue(len(windows) > 0, "the hidden MainForm should own a top-level window")
             visible = [w for w in windows if w[1]]
@@ -151,7 +167,8 @@ class IsolationTests(unittest.TestCase):
             )
             # Still hidden and still not focused after a request round trip.
             self.assertEqual(h.get_foreground_window(), fg_before)
-            self.assertEqual(h.get_cursor_pos(), cur_before)
+            if pointer_was_quiet and not pointer_is_moving():
+                self.assertEqual(h.get_cursor_pos(), cur_before)
             self.assertEqual([w for w in h.get_process_windows(tp.proc.pid) if w[1]], [])
 
     def test_seed_auto_start_does_not_create_shortcut(self):
@@ -230,6 +247,7 @@ class IsolationTests(unittest.TestCase):
             files.append(p)
 
         fg_before = h.get_foreground_window()
+        pointer_was_quiet = not pointer_is_moving()
         cur_before = h.get_cursor_pos()
         reg_before = snapshot_registry_desktop()
         local_before = snapshot_tree(real_dir)
@@ -322,7 +340,8 @@ class IsolationTests(unittest.TestCase):
             # Hidden window / focus / cursor guards hold after the full script.
             self.assertEqual([w for w in h.get_process_windows(tp.proc.pid) if w[1]], [])
             self.assertEqual(h.get_foreground_window(), fg_before)
-            self.assertEqual(h.get_cursor_pos(), cur_before)
+            if pointer_was_quiet and not pointer_is_moving():
+                self.assertEqual(h.get_cursor_pos(), cur_before)
             self.assertEqual(child_processes(tp.proc.pid), [], "no helper child process should be running")
 
             code = tp.shutdown()
@@ -335,7 +354,8 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(snapshot_wallpaper_file(reg_before), wall_before, "real wallpaper file changed")
         self.assertEqual(snapshot_paths(exe_candidates), exe_before, "files next to the exe changed")
         self.assertEqual(h.get_foreground_window(), fg_before)
-        self.assertEqual(h.get_cursor_pos(), cur_before)
+        if pointer_was_quiet and not pointer_is_moving():
+            self.assertEqual(h.get_cursor_pos(), cur_before)
 
     def test_shutdown_during_delayed_job_exits_cleanly_and_no_orphans(self):
         fixture_root = Path(tempfile.mkdtemp(prefix="wc-iso-delay-"))
