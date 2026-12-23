@@ -2,7 +2,12 @@
 ; Build:  "C:\Users\Administrator\InnoSetup6\ISCC.exe" WallpaperChanger.iss
 
 #define MyAppName "WallpaperChanger"
-#define MyAppVersion "3.0.3"
+#define MyAppVersionFile FileOpen(AddBackslash(SourcePath) + "..\version.txt")
+#if !MyAppVersionFile
+  #error Cannot open ..\version.txt for the release version
+#endif
+#define MyAppVersion Trim(FileRead(MyAppVersionFile))
+#expr FileClose(MyAppVersionFile)
 #define MyAppExe "WallpaperChanger.exe"
 
 [Setup]

@@ -20,6 +20,9 @@ WallpaperChanger.ini.tmp
 .idea/
 *.user
 
+# local code intelligence index (CodeGraph)
+.codegraph/
+
 # local agent notes (AGENTS.md is tracked; local overrides stay ignored)
 AGENTS.local.md
 

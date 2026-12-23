@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: "1"
+      WC_EXE: native\WallpaperChanger\bin\Debug\net8.0-windows\win-x64\WallpaperChanger.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Same commands as the local gate in AGENTS.md §5.
+      - name: Repository invariants
+        run: python tools/check_repo.py
+
+      - name: Build Debug
+        run: dotnet build native\WallpaperChanger\WallpaperChanger.csproj -c Debug -p:PublishAot=false --nologo
+
+      - name: Tests
+        run: python -m unittest discover -s tests -t . -v

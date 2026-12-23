@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Repository invariants that are not exercised by the Windows test harness.
+
+Run locally and in CI:
+
+    python tools/check_repo.py
+
+Pass --root to check another checkout (used by the regression tests).
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+
+def read(path: Path, errors: list[str]) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        errors.append(f"{path.name}: cannot read ({exc})")
+        return ""
+
+
+def check(root: Path) -> list[str]:
+    errors: list[str] = []
+
+    version = read(root / "version.txt", errors).strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        errors.append("version.txt: expected one X.Y.Z release version")
+
+    csproj_rel = Path("native/WallpaperChanger/WallpaperChanger.csproj")
+    csproj = read(root / csproj_rel, errors)
+    m = re.search(r"<Version>(.*?)</Version>", csproj, re.S)
+    if not m:
+        errors.append(f"{csproj_rel}: missing <Version>")
+    elif "version.txt" not in m.group(1) or "ReadAllText" not in m.group(1):
+        errors.append(
+            f"{csproj_rel}: <Version> must read version.txt, not {m.group(1).strip()!r}"
+        )
+    for prop in ("FileVersion", "AssemblyVersion"):
+        m = re.search(rf"<{prop}>(.*?)</{prop}>", csproj, re.S)
+        if not m or m.group(1).strip() != "$(Version).0":
+            errors.append(f"{csproj_rel}: <{prop}> must be $(Version).0")
+
+    iss_rel = Path("installer/WallpaperChanger.iss")
+    iss = read(root / iss_rel, errors)
+    if "version.txt" not in iss or not re.search(
+        r"#define\s+MyAppVersion\s+Trim\(FileRead\(", iss
+    ):
+        errors.append(f"{iss_rel}: MyAppVersion must be read from ..\\version.txt via FileRead")
+    if re.search(r'#define\s+MyAppVersion\s+"', iss):
+        errors.append(f"{iss_rel}: MyAppVersion is hard-coded; read version.txt instead")
+
+    for rel, pattern, label in (
+        (Path("README.md"), r"Current version:\s*\*\*v?([0-9][^\s*]*)", "Current version"),
+        (Path("README.zh-CN.md"), r"当前版本[：:]\s*\*\*v?([0-9][^\s*]*)", "当前版本"),
+    ):
+        text = read(root / rel, errors)
+        m = re.search(pattern, text)
+        if not m:
+            errors.append(f"{rel}: missing {label} line")
+        elif m.group(1) != version:
+            errors.append(f"{rel}: {label} says {m.group(1)}, version.txt says {version}")
+
+    agents = read(root / "AGENTS.md", errors)
+    m = re.search(r"native AOT (\d+\.\d+\.\d+)", agents)
+    if agents and (not m or m.group(1) != version):
+        errors.append(
+            f"AGENTS.md: '最后核实' version must match version.txt ({version})"
+        )
+    tests_dir = root / "tests"
+    if tests_dir.is_dir() and any(tests_dir.glob("test_*.py")):
+        if "无测试工程" in agents:
+            errors.append("AGENTS.md: says there is no test project, but tests/test_*.py exists")
+        if "docs/test-mode.md" not in agents:
+            errors.append("AGENTS.md: test seam exists; point agents to docs/test-mode.md")
+
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    errors = check(root)
+    if errors:
+        for error in errors:
+            print(f"FAIL {error}")
+        return 1
+    version = (root / "version.txt").read_text(encoding="utf-8").strip()
+    print(f"OK repo invariants: version {version} is single-source")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
