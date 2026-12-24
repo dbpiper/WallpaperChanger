@@ -3128,6 +3128,25 @@ namespace WallpaperChanger
             BackColor = Theme.FormBack;
         }
 
+        // Scrolling repositions every card HWND with SetWindowPos. Without
+        // composition the system moves and copies each child surface on its
+        // own, and a screen capture during a wheel notch catches half-moved
+        // frames: old card fragments and stale controls sitting on top of the
+        // new position (the "flash" when scrolling up or down). Compositing
+        // paints the whole page bottom-up off-screen and presents one finished
+        // frame, so the intermediate positions are never visible. Costs about
+        // 3 MB of working set on the cards-heavy General page while it exists;
+        // that is the price of the atomic frame.
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Win32.WS_EX_COMPOSITED;
+                return cp;
+            }
+        }
+
         // Optional page header ("h2.ph" + "p.ph-sub").
         public PageHead Head
         {

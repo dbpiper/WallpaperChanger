@@ -120,6 +120,7 @@ namespace System.Windows.Forms
         public const int WS_MAXIMIZEBOX = 0x00010000;
         public const int WS_OVERLAPPEDWINDOW = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 
+        public const int WS_EX_COMPOSITED = 0x02000000;
         public const int WS_EX_TOPMOST = 0x00000008;
         public const int WS_EX_ACCEPTFILES = 0x00000010;
         public const int WS_EX_TRANSPARENT = 0x00000020;
