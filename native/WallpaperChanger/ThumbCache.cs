@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Windows.Media.Imaging;
 
 namespace WallpaperChanger
@@ -137,16 +138,32 @@ namespace WallpaperChanger
 
         // Generates the thumbnail synchronously on the calling thread. The
         // caller is expected to run this on a background thread.
+        //
+        // "Synchronously" includes a tile another caller is already building:
+        // the background filmstrip prewarm and the overview's foreground
+        // preview ask for the same key at the same moment. Returning at once
+        // in that case left the preview's Get() with no file yet, so it drew
+        // "no wallpaper" and cached that miss for the rest of the rotation.
+        // Only the owner decodes; everyone else waits for it to finish.
         public static void Generate(string sourcePath, int w, int h)
         {
             string cp = CachePath(sourcePath, w, h);
             lock (Generating)
             {
-                if (Generating.Contains(cp) || File.Exists(cp)) return;
+                if (Generating.Contains(cp))
+                {
+                    while (Generating.Contains(cp)) Monitor.Wait(Generating);
+                    return;
+                }
+                if (File.Exists(cp)) return;
                 Generating.Add(cp);
             }
             try
             {
+                Action<string> gate = TestHooks.ThumbGenerateGate;
+                if (gate != null) gate(cp);
+                int hold = TestHooks.ThumbGenerateDelayMs;
+                if (hold > 0) Thread.Sleep(hold);
                 // Test mode generates in-process inside the sandbox cache; the
                 // /thumb helper child process is production-only.
                 if (Program.TestMode) GenerateCore(sourcePath, w, h, cp);
@@ -154,7 +171,11 @@ namespace WallpaperChanger
             }
             finally
             {
-                lock (Generating) { Generating.Remove(cp); }
+                lock (Generating)
+                {
+                    Generating.Remove(cp);
+                    Monitor.PulseAll(Generating);
+                }
             }
         }
 
@@ -209,7 +230,11 @@ namespace WallpaperChanger
                 try { GenerateCore(source, w, h, cp); }
                 finally
                 {
-                    lock (Generating) { Generating.Remove(cp); }
+                    lock (Generating)
+                    {
+                        Generating.Remove(cp);
+                        Monitor.PulseAll(Generating);
+                    }
                 }
                 return File.Exists(cp) ? 0 : 1;
             }

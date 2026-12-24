@@ -35,6 +35,12 @@ namespace WallpaperChanger
         internal bool Test_Busy { get { return busy; } }
         internal DateTime Test_NextSwitchAt { get { return nextSwitchAt; } }
 
+        // The overview preview paints its empty-state text until it holds a
+        // decoded bitmap. Exposed so the test suite can assert that a landed
+        // wallpaper is actually visible there, not just present in history.
+        internal bool Test_PreviewHasImage { get { return nowPreview != null && nowPreview.Image != null; } }
+        internal string Test_PreviewCaption { get { return nowPreview == null ? "" : nowPreview.Caption; } }
+
         internal List<string> Test_HistoryEntries { get { return new List<string>(history); } }
         internal List<string> Test_ForwardEntries { get { return new List<string>(forward); } }
 

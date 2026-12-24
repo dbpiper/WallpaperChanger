@@ -48,6 +48,8 @@ namespace WallpaperChanger
                         return RotationTogglePause(form);
                     case "simulate.apply":
                         return SimulateApply(dryRun, args);
+                    case "simulate.thumbnail":
+                        return SimulateThumbnail(args);
                     case "sources.add":
                         return SourcesAdd(form, args, dataDir, fixturesDir);
                     case "sources.remove":
@@ -146,6 +148,28 @@ namespace WallpaperChanger
             return Success(Json(delegate (Utf8JsonWriter w)
             {
                 w.WriteString("mode", mode);
+                w.WriteNumber("delayMs", delayMs);
+            }));
+        }
+
+        // Test mode only: hold every thumbnail generation in this process for
+        // delayMs before it writes its tile. The dry-run Apply already simulates
+        // a slow wallpaper write; this does the same for the thumbnail child,
+        // so tests can prove the UI thread does not wait for it.
+        private static TestActionOutcome SimulateThumbnail(JsonElement args)
+        {
+            int delayMs = 0;
+            JsonElement el;
+            if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("delayMs", out el))
+            {
+                int v;
+                if (el.ValueKind != JsonValueKind.Number || !el.TryGetInt32(out v) || v < 0 || v > 5000)
+                    return Error(422, "invalid_argument", "delayMs must be 0..5000", "delayMs");
+                delayMs = v;
+            }
+            TestHooks.ThumbGenerateDelayMs = delayMs;
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
                 w.WriteNumber("delayMs", delayMs);
             }));
         }

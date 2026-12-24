@@ -4,15 +4,24 @@ namespace WallpaperChanger
 {
     // Static test-only seams. Everything is empty in production; only TestHost
     // installs them for an explicit --test-mode run and clears them on exit.
+    // Headless diagnostics may also arm one for the duration of a single check.
     internal static class TestHooks
     {
         public static volatile Func<string, WallpaperStyle, bool> ApplyOverride;
         public static volatile string ThumbCacheDir;
+        // Called by the thread that has claimed a thumbnail key, before it
+        // decodes; lets /cfgtest hold one generation in flight on purpose.
+        public static volatile Action<string> ThumbGenerateGate;
+        // Test mode only: makes the tile owner take this long before writing
+        // it, so a test can tell a non-blocking UI from one that waits on it.
+        public static volatile int ThumbGenerateDelayMs;
 
         internal static void Reset()
         {
             ApplyOverride = null;
             ThumbCacheDir = null;
+            ThumbGenerateGate = null;
+            ThumbGenerateDelayMs = 0;
         }
     }
 }

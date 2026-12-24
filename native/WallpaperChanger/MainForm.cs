@@ -1940,6 +1940,9 @@ namespace WallpaperChanger
 
         // ---- "now showing" card ---------------------------------------------
 
+        // Path of the bitmap currently held by nowPreview, not merely the last
+        // one asked for: a miss while its tile is still being generated must
+        // not be mistaken for "already showing".
         private string lastPreviewPath;
 
         private void RefreshNowCard()
@@ -1958,18 +1961,57 @@ namespace WallpaperChanger
             // switch's scan count, so "Images scanned" dropped back to 0 right
             // after a source count had reported the real total.
             SyncOverviewFacts();
-            RefreshNowLabels();
 
             if (!has)
             {
+                RefreshNowLabels();
                 nowPreview.Image = null;
                 lastPreviewPath = null;
                 return;
             }
-            if (string.Equals(cur, lastPreviewPath, StringComparison.OrdinalIgnoreCase)) return;
+            if (string.Equals(cur, lastPreviewPath, StringComparison.OrdinalIgnoreCase))
+            {
+                // Same picture, new language or hotkey text around it.
+                RefreshNowLabels();
+                return;
+            }
+
+            Image ready = PreviewThumb(cur);
+            if (ready == null)
+            {
+                // Never decode or wait for a thumbnail on the UI thread here.
+                // A fresh wallpaper needs a new tile; the old code generated
+                // it inline (and, after Generate learned to wait for an
+                // in-flight key, parked the UI on it), which froze the window
+                // and the mouse for the length of the decode. Leave the
+                // outgoing print and its labels untouched until the
+                // background request lands, then RefreshNowCard runs again
+                // and plays the normal sweep into the new picture.
+                RequestPreviewThumb(cur);
+                return;
+            }
+
             lastPreviewPath = cur;
+            RefreshNowLabels();
             nowPreview.SweepDirection = sweepDir;
-            nowPreview.Image = PreviewThumb(cur);
+            nowPreview.Image = ready;
+        }
+
+        // Makes sure the current print's filmstrip tile is on its way without
+        // blocking the caller. RequestMissingThumbs usually queued it moments
+        // earlier (RebuildHistory runs before RefreshNowCard); this covers a
+        // miss from any other refresh path. thumbRequested keeps a tile that
+        // cannot be decoded from being retried on every tick.
+        private void RequestPreviewThumb(string path)
+        {
+            if (thumbRequested.Contains(path)) return;
+            thumbRequested.Add(path);
+            Task.Run(delegate
+            {
+                try { ThumbCache.Generate(path, HistThumbW, HistThumbH); }
+                catch { }
+                SafeUi(delegate { RebuildHistory(); RefreshNowCard(); });
+            });
         }
 
         // Text around the preview: the file name over the picture, the source
@@ -1997,28 +2039,17 @@ namespace WallpaperChanger
 
         // The preview needs a 16:9-ish thumbnail at the box's own size.
         //
-        // This used to hand back null on a cache miss and show the picture only
-        // when a background task finished, which is what the user saw as "it
-        // takes five or six seconds to change". It is synchronous now, in this
-        // order:
-        //
-        //   1. the preview size, if it was cached;
-        //   2. the history tile size - the filmstrip shows the same picture and
-        //      generates its tiles at startup, so this is the common hit;
-        //   3. the tile generated right here (measured 171-753 ms for the
-        //      user's 11-22 MB originals) rather than "later, maybe".
-        //
-        // A miss can no longer leave the box empty, and the tile that gets
-        // generated is the one the filmstrip wants, so the two share it.
+        // Cache hits only: the preview size if it was cached, otherwise the
+        // filmstrip's 264x148 tile, which is generated in the background and
+        // shared with the history strip. A miss returns null immediately and
+        // RequestPreviewThumb / RequestMissingThumbs fills it in later; this
+        // method must never generate on the UI thread (a fresh /thumb child
+        // measured up to ~0.4 s here, and the window does not repaint or
+        // dispatch input meanwhile).
         private Image PreviewThumb(string path)
         {
             Bitmap exact = ThumbCache.Get(path, 374, 210);
             if (exact != null) return exact;
-
-            Bitmap tile = ThumbCache.Get(path, HistThumbW, HistThumbH);
-            if (tile != null) return tile;
-
-            ThumbCache.Generate(path, HistThumbW, HistThumbH);
             return ThumbCache.Get(path, HistThumbW, HistThumbH);
         }
 
@@ -3011,7 +3042,9 @@ namespace WallpaperChanger
                     try { ThumbCache.Generate(p, HistThumbW, HistThumbH); }
                     catch { }
                 }
-                SafeUi(delegate { RebuildHistory(); });
+                // The strip and the overview preview both waited on these
+                // tiles; repaint the tiles and let the preview sweep in.
+                SafeUi(delegate { RebuildHistory(); RefreshNowCard(); });
             });
         }
 

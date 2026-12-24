@@ -90,6 +90,84 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(len(last_lines), 1, ini_lines)
             self.assertEqual(Path(last_lines[0].split("=", 1)[1]).resolve(), path.resolve())
 
+    def test_every_fresh_wallpaper_lands_in_the_overview_preview(self):
+        # Regression: the filmstrip prewarms a missing tile in the background
+        # while the overview asks for the same tile. Generate used to return
+        # early just because that key was in flight, PreviewThumb got null and
+        # cached the miss, and the box kept saying "no wallpaper" although the
+        # switch had succeeded and the history tile appeared moments later.
+        fixtures = self._fixture_dir(4)
+        with h.TestProcess(seed_text=self._seed_for(fixtures), fixtures_dir=fixtures) as tp:
+            self._wait_counts(tp, 4)
+            self.assertEqual(tp.state().json["ui"]["preview"], {"hasImage": False, "caption": ""})
+
+            for _ in range(3):
+                r = tp.action("ui.click", {"target": "overview.next"}, wait_ms=5000)
+                j = self._ok(r)
+                self.assertEqual(j["action"]["status"], "completed", j)
+                path = Path(j["action"]["result"]["path"])
+                st = j["state"]
+                self.assertEqual(Path(st["history"]["current"]).resolve(), path.resolve())
+                # A fresh tile is generated off the UI thread; the preview must
+                # fill in by itself when it lands, without another user action.
+                want = {"hasImage": True, "caption": path.name}
+                rr = h.poll_state(
+                    tp,
+                    lambda s: s.get("ui", {}).get("preview") == want,
+                    timeout=10,
+                )
+                self.assertEqual(
+                    rr.json["ui"]["preview"],
+                    want,
+                    f"overview preview stayed empty after switching to {path.name}",
+                )
+                thumbs = list((Path(tp.data_dir) / "thumbs").glob("*.png"))
+                self.assertTrue(thumbs, "sandbox thumbnail cache is empty after a switch")
+
+    def test_slow_thumbnail_generation_does_not_block_the_ui_action(self):
+        # Regression: the fix for the empty preview first waited for the tile
+        # on the UI thread, which froze window painting and mouse input for
+        # the decode (reported as a sub-second stutter with a system beep).
+        # Hold the tile for 1.2 s: the apply job must still answer promptly,
+        # and the preview must fill in on its own when the tile is released.
+        fixtures = self._fixture_dir(2)
+        with h.TestProcess(seed_text=self._seed_for(fixtures), fixtures_dir=fixtures) as tp:
+            self._wait_counts(tp, 2)
+            for bad in ({"delayMs": -1}, {"delayMs": 5001}, {"delayMs": "x"}, {"delayMs": 1.5}):
+                self._err(tp.action("simulate.thumbnail", bad), 422, "invalid_argument", "delayMs")
+            hold = self._ok(tp.action("simulate.thumbnail", {"delayMs": 1200}))
+            self.assertEqual(hold["action"]["result"], {"delayMs": 1200})
+
+            t0 = time.monotonic()
+            r = tp.action("ui.click", {"target": "overview.next"}, wait_ms=5000)
+            elapsed = time.monotonic() - t0
+            j = self._ok(r)
+            self.assertEqual(j["action"]["status"], "completed", j)
+            path = Path(j["action"]["result"]["path"])
+            want = {"hasImage": True, "caption": path.name}
+            self.assertLess(
+                elapsed,
+                0.7,
+                f"UI action took {elapsed:.2f}s while the thumbnail was held for 1.2s",
+            )
+            self.assertNotEqual(
+                j["state"]["ui"]["preview"],
+                want,
+                "preview showed the new tile before the held generation could finish",
+            )
+
+            rr = h.poll_state(
+                tp,
+                lambda s: s.get("ui", {}).get("preview") == want,
+                timeout=10,
+            )
+            self.assertEqual(rr.json["ui"]["preview"], want)
+            self.assertGreaterEqual(
+                time.monotonic() - t0,
+                1.0,
+                "preview filled before the deliberately slow tile could exist",
+            )
+
     def test_previous_and_repeat_actions_advance_and_retain_redo(self):
         fixtures = self._fixture_dir(3)
         with h.TestProcess(seed_text=self._seed_for(fixtures), fixtures_dir=fixtures) as tp:

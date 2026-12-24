@@ -1860,6 +1860,75 @@ namespace WallpaperChanger
                     }
                 }
 
+                // ---- concurrent Generate calls for one tile
+                // The filmstrip prewarms a missing tile in the background while
+                // the overview asks for the same tile on the UI thread. The
+                // second caller must wait for the tile to exist: it used to
+                // return at once just because the key was in flight, so the
+                // preview got null and showed "no wallpaper" until the next
+                // switch. Gate the owner so the overlap is certain.
+                string raceShot = System.IO.Path.Combine(dir, "race.png");
+                using (Bitmap src = new Bitmap(320, 180))
+                {
+                    using (Graphics g = Graphics.FromImage(src)) g.Clear(Color.SeaGreen);
+                    src.Save(raceShot, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                ManualResetEventSlim ownerInside = new ManualResetEventSlim(false);
+                ManualResetEventSlim releaseOwner = new ManualResetEventSlim(false);
+                ManualResetEventSlim followerDone = new ManualResetEventSlim(false);
+                bool ownerDone = false;
+                bool followerSawTile = false;
+                bool reachedGate = false;
+                bool followerReturnedEarly = false;
+                Thread raceOwner = null;
+                Thread raceFollower = null;
+                try
+                {
+                    TestHooks.ThumbGenerateGate = delegate (string key)
+                    {
+                        ownerInside.Set();
+                        releaseOwner.Wait(15000);
+                    };
+                    raceOwner = new Thread(delegate ()
+                    {
+                        ThumbCache.Generate(raceShot, 192, 108);
+                        ownerDone = true;
+                    });
+                    raceOwner.IsBackground = true;
+                    raceOwner.Start();
+                    reachedGate = ownerInside.Wait(10000);
+                    if (reachedGate)
+                    {
+                        raceFollower = new Thread(delegate ()
+                        {
+                            ThumbCache.Generate(raceShot, 192, 108);
+                            followerSawTile = ThumbCache.Exists(raceShot, 192, 108);
+                            followerDone.Set();
+                        });
+                        raceFollower.IsBackground = true;
+                        raceFollower.Start();
+                        // The old implementation finished this almost at once
+                        // (no tile on disk). The fixed one is still parked.
+                        followerReturnedEarly = followerDone.Wait(1500);
+                    }
+                }
+                finally
+                {
+                    TestHooks.ThumbGenerateGate = null;
+                    releaseOwner.Set();
+                }
+                bool ownerJoined = raceOwner != null && raceOwner.Join(20000);
+                bool followerJoined = raceFollower != null && followerDone.Wait(20000);
+                CheckCfg(ref pass, ref fail, "the background tile owner reaches the gate",
+                    reachedGate && ownerJoined && ownerDone,
+                    "gate=" + reachedGate + " joined=" + ownerJoined + " done=" + ownerDone);
+                CheckCfg(ref pass, ref fail, "a second Generate for an in-flight tile waits instead of returning early",
+                    reachedGate && followerJoined && !followerReturnedEarly,
+                    "gate=" + reachedGate + " returnedEarly=" + followerReturnedEarly + " joined=" + followerJoined);
+                CheckCfg(ref pass, ref fail, "the waiting Generate returns only once the tile exists",
+                    followerJoined && followerSawTile && ThumbCache.Exists(raceShot, 192, 108),
+                    "joined=" + followerJoined + " sawTile=" + followerSawTile);
+
                 AppPaths.DataDirOverride = null;
                 Config.IntervalMinutes = 10;
             }

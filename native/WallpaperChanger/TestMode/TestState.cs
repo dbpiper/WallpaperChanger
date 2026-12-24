@@ -80,6 +80,10 @@ namespace WallpaperChanger
                     w.WriteString("notice", form.Test_StatusNotice);
                     w.WriteBoolean("isError", form.Test_StatusNoticeIsError);
                     w.WriteEndObject();
+                    w.WriteStartObject("preview");
+                    w.WriteBoolean("hasImage", form.Test_PreviewHasImage);
+                    w.WriteString("caption", form.Test_PreviewCaption);
+                    w.WriteEndObject();
                     w.WriteEndObject();
 
                     w.WriteStartObject("config");

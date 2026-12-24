@@ -141,6 +141,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
     "visible": false, "page": 0,
     "pageTitles": ["", "壁纸源", "常规"],
     "labels": {"manualBadge": "关闭", "pauseMenu": "暂停轮换"},
+    "preview": {"hasImage": false, "caption": ""},
     "status": {"main": "...", "sub": "...", "notice": "", "isError": false}
   },
   "config": {
@@ -160,6 +161,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 - `capabilities` 恒为全 `false`：测试模式禁用真实托盘、全局热键、更新网络与原生对话框。
 - `ui.visible` 恒为 `false`（窗口隐藏）；`page` 为 0/1/2；`pageTitles[0]` 为空字符串。
+- `ui.preview` 是概览页当前壁纸预览框的真实状态：`hasImage` 仅在预览持有已解码位图时为 `true`（否则界面显示"未设置壁纸"）；`caption` 为当前历史条目的文件名，无历史时为空字符串。预览位图或标题变化时推进 `revision`。
 - `sources[].count` / `pending` 来自真实源列表的后台计数；计数未完成时 `pending=true`，完成后 `false`。
 - `rotation.nextSwitchAt` 仅在计时器启用时返回带本地偏移的 ISO8601 时间，否则为 `null`。
 - `apply.mode` 恒为 `dry-run`；`behavior` 为 `simulate.apply` 设置的故障注入参数；`attempts` 包含失败尝试；`last` 为 `null` 或 `{"path":"...","style":"Fill","ok":true,"at":"<ISO8601 UTC>"}`。
@@ -213,6 +215,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `manual.set` | `{"paths":["<绝对文件>",...]}` | `[]` 清除；每项须在允许根内、存在且为支持的图片；去重并忽略空项/空白项；保存失败 500 `save_failed`；之后 next 只从勾选池挑选 |
 | `hotkey.set` | `{"next":-1..9,"prev":-1..9}` | 委托 `CommitHotkey`；测试模式只做逻辑校验和内存更新，不调用 `RegisterHotKey`；冲突/拒绝 422 `hotkey_rejected` 且配置回滚；越界/非整数 422 `invalid_argument`（`field` 为 `next`/`prev`） |
 | `simulate.apply` | `{"mode":"success\|fail","delayMs":0..5000}` | 设置 dry-run 行为（默认 `success`/0）；`delayMs` 模拟耗时；不影响生产引擎；非法参数 422 |
+| `simulate.thumbnail` | `{"delayMs":0..5000}` | 仅测试：本进程每次缩略图生成在写盘前等待 `delayMs`（默认 0）；用于验证慢缩略图不会阻塞 UI 线程；不改变预览内容；非法参数 422 |
 
 ### 路径规则
 
