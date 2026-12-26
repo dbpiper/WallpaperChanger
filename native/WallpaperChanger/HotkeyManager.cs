@@ -91,15 +91,17 @@ namespace WallpaperChanger
                 return null;
             }
 
+            bool nextHeld = boundHandle == owner.Handle && next == nextDigit;
+            bool prevHeld = boundHandle == owner.Handle && prev == prevDigit;
             string problem = null;
             bool nextBound = false;
             bool prevBound = false;
-            if (next >= 0 && next <= 9)
+            if (next >= 0 && next <= 9 && !nextHeld)
             {
                 nextBound = RegisterOne(ID_NEXT_MAIN + next, ID_NEXT_PAD + next, next);
                 if (!nextBound) problem = Loc.F("hotkey.err.next", next);
             }
-            if (prev >= 0 && prev <= 9)
+            if (prev >= 0 && prev <= 9 && !prevHeld)
             {
                 prevBound = RegisterOne(ID_PREV_MAIN + prev, ID_PREV_PAD + prev, prev);
                 if (!prevBound)
