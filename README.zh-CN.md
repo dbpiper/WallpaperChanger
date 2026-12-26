@@ -60,13 +60,18 @@
 
 ## 从源码构建
 
-需要 .NET 8 SDK 和 MSVC C++ 生成工具（NativeAOT 链接器需要）：
+需要 .NET 8 SDK、MSVC C++ 生成工具（NativeAOT 链接器需要）、Inno Setup 6 和 Python 3：
 
 ```bash
-dotnet publish native/WallpaperChanger/WallpaperChanger.csproj -c Release -r win-x64 -o dist_standalone
+python tools/build_dist.py --notes-file release-notes.txt
 ```
 
-安装包由 Inno Setup 生成（`installer/WallpaperChanger.iss`），需要先完成上面的发布。
+脚本依次执行 NativeAOT 发布、用 `tools/WallpaperChanger.iss` 编译安装包、生成更新清单。最终的交付物只出现在根目录 `dist/`：
+
+- `dist/WallpaperChanger-Setup-<version>.exe`：带版本号的安装包
+- `dist/latest.json`：内置更新读取的清单（版本、更新日志、下载地址、精确大小和 SHA-256）；`--notes-file` 或 `--notes "更新说明"` 提供更新日志，不传时 `notes` 为空
+
+每次构建会替换 `dist/` 里旧的安装包和清单，混入其他文件时脚本直接报错、不会删除它。`dotnet publish` 的中间产物留在 `native/WallpaperChanger/bin/Release/net8.0-windows/win-x64/publish/`，不进入 `dist/`；受版本控制的 Inno Setup 源脚本放在 `tools/` 下，仓库根目录不再单设 `installer/`。`--skip-publish` 可复用已有发布输出，只重打安装包和清单；Inno Setup 不在常见安装位置时用 `--iscc <ISCC.exe 路径>` 指定，或设置环境变量 `ISCC`。
 
 ### 测试模式（开发）
 

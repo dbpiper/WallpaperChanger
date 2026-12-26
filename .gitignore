@@ -1,12 +1,10 @@
-# build outputs
+# build intermediates (publish lands in native/WallpaperChanger/bin/<config>/.../publish/)
 bin/
 obj/
-dist_standalone/
 
-# installer artifacts (keep the .iss script, drop generated binaries and release manifest)
-installer/*.exe
-installer/*.exe.manifest
-installer/latest.json
+# final deliverables only: WallpaperChanger-Setup-<version>.exe and latest.json.
+# The tracked .iss source lives in tools/; nothing generated belongs in the repo root.
+dist/
 
 # runtime artifacts
 *.log

@@ -62,13 +62,18 @@ Config and logs live next to the exe when the directory is writable, otherwise i
 
 ## Build from source
 
-Requires the .NET 8 SDK and the MSVC C++ build tools (for the NativeAOT linker):
+Requires the .NET 8 SDK, the MSVC C++ build tools (for the NativeAOT linker), Inno Setup 6 and Python 3:
 
 ```bash
-dotnet publish native/WallpaperChanger/WallpaperChanger.csproj -c Release -r win-x64 -o dist_standalone
+python tools/build_dist.py --notes-file release-notes.txt
 ```
 
-The installer is produced with Inno Setup (`installer/WallpaperChanger.iss`) after that publish.
+The script publishes the NativeAOT build, compiles the installer from `tools/WallpaperChanger.iss`, and writes the update manifest. The final deliverables live only in the top-level `dist/` directory:
+
+- `dist/WallpaperChanger-Setup-<version>.exe` — the versioned installer
+- `dist/latest.json` — the manifest read by the built-in updater (version, notes, download URL, exact size and SHA-256); supply the notes with `--notes-file` or `--notes "text"`, otherwise `notes` is empty
+
+Each build replaces older installers and manifests in `dist/`; any unrelated file there stops the build with an error and is left untouched. The intermediate `dotnet publish` output stays in `native/WallpaperChanger/bin/Release/net8.0-windows/win-x64/publish/` and never enters `dist/`; the tracked Inno Setup source lives in `tools/`, not in the repo root. `--skip-publish` reuses the existing publish output to rebuild just the installer and manifest. Pass `--iscc <path to ISCC.exe>` or set `ISCC` when Inno Setup is not in a common install location.
 
 The built-in updater reads the fixed manifest `https://github.com/tiny-andr/WallpaperChanger/releases/latest/download/latest.json` (a plain release asset, not the REST API). Each release that should be offered must attach both the installer and `latest.json`:
 

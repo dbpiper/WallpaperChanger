@@ -23,7 +23,7 @@ pwsh -NoProfile -File .\Measure-ProcessMemory.ps1 -ProcessId 1234 -DurationSecon
 pwsh -NoProfile -File .\Measure-ProcessMemory.ps1 -Name WallpaperChanger -DurationSeconds 10
 
 # -Launch 模式：自己启动、warmup、采样、默认停掉自己启动的 PID（-KeepRunning 保留）
-& .\Measure-ProcessMemory.ps1 -Launch -Exe 'H:\Project\WallpaperChanger\dist_standalone\WallpaperChanger.exe' -Arguments @('/tray') -WarmupSeconds 300 -DurationSeconds 10 -IntervalMs 1000 -CsvPath .\s1.csv
+& .\Measure-ProcessMemory.ps1 -Launch -Exe 'H:\Project\WallpaperChanger\native\WallpaperChanger\bin\Release\net8.0-windows\win-x64\publish\WallpaperChanger.exe' -Arguments @('/tray') -WarmupSeconds 300 -DurationSeconds 10 -IntervalMs 1000 -CsvPath .\s1.csv
 ```
 
 - 参数：`-ProcessId <int>` / `-Name <string>` / `-Exe <path>`（`-Launch`）三选一；`-DurationSeconds`（默认 10）、`-IntervalMs`（默认 1000）、`-CsvPath` 可选；`-Arguments <string[]>`、`-WarmupSeconds`（默认 0）、`-KeepRunning`、`-WorkingDirectory` 仅 Launch 用。

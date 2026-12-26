@@ -16,6 +16,15 @@ from tools import check_repo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+GOOD_ISS = (
+    '#define MyAppVersionFile FileOpen(AddBackslash(SourcePath) + "..\\version.txt")\n'
+    "#define MyAppVersion Trim(FileRead(MyAppVersionFile))\n"
+    "#expr FileClose(MyAppVersionFile)\n"
+    "OutputDir=..\\dist\n"
+    "OutputBaseFilename=WallpaperChanger-Setup-{#MyAppVersion}\n"
+    'Source: "..\\native\\WallpaperChanger\\bin\\Release\\net8.0-windows\\win-x64\\publish\\{#MyAppExe}"; DestDir: "{app}"\n'
+)
+
 GOOD = {
     "version.txt": "4.2.0\n",
     "native/WallpaperChanger/WallpaperChanger.csproj": """<Project Sdk="Microsoft.NET.Sdk">
@@ -26,11 +35,8 @@ GOOD = {
   </PropertyGroup>
 </Project>
 """,
-    "installer/WallpaperChanger.iss": (
-        '#define MyAppVersionFile FileOpen(AddBackslash(SourcePath) + "..\\version.txt")\n'
-        "#define MyAppVersion Trim(FileRead(MyAppVersionFile))\n"
-        "#expr FileClose(MyAppVersionFile)\n"
-    ),
+    "tools/WallpaperChanger.iss": GOOD_ISS,
+    ".gitignore": "bin/\nobj/\ndist/\n",
     "README.md": "> Current version: **v4.2.0**\n",
     "README.zh-CN.md": "> 当前版本：**v4.2.0**\n",
     "AGENTS.md": "最后核实：native AOT 4.2.0。测试见 docs/test-mode.md 与 tests/。\n",
@@ -78,10 +84,51 @@ class RepoInvariantTests(unittest.TestCase):
 
     def test_rejects_hard_coded_installer_version(self):
         root = self.fixture(
-            **{"installer/WallpaperChanger.iss": '#define MyAppVersion "4.1.9"\n'}
+            **{"tools/WallpaperChanger.iss": '#define MyAppVersion "4.1.9"\n'}
         )
         errors = check_repo.check(root)
         self.assertTrue(any("WallpaperChanger.iss" in e for e in errors), errors)
+
+    def test_rejects_installer_output_next_to_script(self):
+        # Packing next to the script would drop generated exe files into the source tree.
+        root = self.fixture(
+            **{
+                "tools/WallpaperChanger.iss": GOOD_ISS.replace(
+                    "OutputDir=..\\dist", "OutputDir=."
+                )
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("OutputDir" in e and "dist/" in e for e in errors), errors)
+
+    def test_rejects_unversioned_installer_output(self):
+        root = self.fixture(
+            **{
+                "tools/WallpaperChanger.iss": GOOD_ISS.replace(
+                    "WallpaperChanger-Setup-{#MyAppVersion}",
+                    "WallpaperChanger-Setup",
+                )
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("OutputBaseFilename" in e for e in errors), errors)
+
+    def test_rejects_installer_packaging_from_removed_root_dir(self):
+        root = self.fixture(
+            **{
+                "tools/WallpaperChanger.iss": GOOD_ISS.replace(
+                    "..\\native\\WallpaperChanger\\bin\\Release\\net8.0-windows\\win-x64\\publish\\",
+                    "..\\dist_standalone\\",
+                )
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("publish output" in e for e in errors), errors)
+
+    def test_rejects_dist_not_ignored(self):
+        root = self.fixture(**{".gitignore": "bin/\nobj/\n"})
+        errors = check_repo.check(root)
+        self.assertTrue(any(".gitignore" in e and "dist/" in e for e in errors), errors)
 
     def test_rejects_agents_claiming_no_tests_after_tests_exist(self):
         # c2ed0dc tracked AGENTS.md saying "无测试工程" after 72c4377 added tests/.
