@@ -71,6 +71,35 @@ namespace System.Windows.Forms
             if (Enabled) OnClick(EventArgs.Empty);
         }
 
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.Button);
+            i.Name = UiaName(Text);
+            i.HelpText = AccessibleDescription ?? "";
+            i.Patterns = UiaPatterns.Invoke;
+            i.Enabled = Enabled;
+            i.KeyboardFocusable = Enabled && Visible && TabStop;
+            return i;
+        }
+
+        internal override bool UiaInvokeAction()
+        {
+            if (!Enabled) return false;
+            if (CanFocus) Focus();
+            PerformClick();
+            return true;
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (!e.Handled && Enabled && (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space))
+            {
+                PerformClick();
+                e.Handled = true;
+            }
+        }
+
         protected override void OnMouseEnter(EventArgs e) { hover = true; base.OnMouseEnter(e); Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; base.OnMouseLeave(e); Invalidate(); }
         protected override void OnMouseDown(MouseEventArgs e) { down = true; base.OnMouseDown(e); Invalidate(); }
@@ -142,6 +171,17 @@ namespace System.Windows.Forms
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             TabStop = false;
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            string name = UiaName(Text);
+            if (string.IsNullOrEmpty(name)) return base.UiaDescribe();
+            UiaInfo i = new UiaInfo(UiaControlType.Text);
+            i.Name = name;
+            i.HelpText = AccessibleDescription ?? "";
+            i.Enabled = Enabled;
+            return i;
         }
 
         public bool AutoSize
@@ -315,6 +355,26 @@ namespace System.Windows.Forms
         }
 
         public bool ReadOnly { get; set; }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.Edit);
+            i.Name = UiaName(Text);
+            i.HelpText = AccessibleDescription ?? "";
+            i.Value = Text ?? "";
+            i.Patterns = UiaPatterns.Value;
+            i.IsReadOnly = ReadOnly;
+            i.Enabled = Enabled;
+            i.KeyboardFocusable = Enabled && Visible && TabStop;
+            return i;
+        }
+
+        internal override bool UiaSetValueAction(string value)
+        {
+            if (!Enabled || ReadOnly) return false;
+            Text = value ?? "";
+            return true;
+        }
 
         public override string Text
         {
@@ -751,8 +811,80 @@ namespace System.Windows.Forms
         private bool integralHeight = true;
         private int maxDropDownItems = 8;
         private int updateCount;
+        private UiaOption[] uiaOptions = new UiaOption[0];
 
         public event EventHandler SelectedIndexChanged;
+
+        private sealed class UiaOption : UiaVirtualElement
+        {
+            private readonly ComboBox box;
+            private readonly int index;
+            internal UiaOption(ComboBox box, int index) : base(box) { this.box = box; this.index = index; }
+            internal override UiaInfo UiaDescribe()
+            {
+                if (index < 0 || index >= box.Items.Count) return null;
+                object item = box.Items[index];
+                UiaInfo i = new UiaInfo(UiaControlType.ListItem);
+                i.Name = item == null ? "" : Convert.ToString(item);
+                i.Patterns = UiaPatterns.SelectionItem;
+                i.Selected = box.SelectedIndex == index;
+                i.Enabled = box.Enabled;
+                i.Offscreen = true; // the popup is a transient native menu window
+                return i;
+            }
+            internal override Rectangle UiaBounds() { return box.RectangleToScreen(box.ClientRectangle); }
+            internal override bool UiaSelect() { return box.SelectForUia(index); }
+            internal override void UiaFocus() { if (box.CanFocus) box.Focus(); }
+            internal override bool UiaHasFocus() { return false; }
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.ComboBox);
+            i.Name = UiaName(SelectedText);
+            i.HelpText = AccessibleDescription ?? "";
+            i.Value = SelectedText ?? "";
+            i.IsReadOnly = true;
+            i.Patterns = UiaPatterns.Selection | UiaPatterns.Value;
+            i.Enabled = Enabled;
+            i.KeyboardFocusable = Enabled && Visible && TabStop;
+            return i;
+        }
+
+        internal override IList<IUiaElement> UiaVirtualChildren()
+        {
+            int n = Items.Count;
+            if (uiaOptions.Length < n)
+            {
+                UiaOption[] grown = new UiaOption[n];
+                Array.Copy(uiaOptions, grown, uiaOptions.Length);
+                uiaOptions = grown;
+            }
+            List<IUiaElement> list = new List<IUiaElement>(n);
+            for (int k = 0; k < n; k++)
+            {
+                if (uiaOptions[k] == null) uiaOptions[k] = new UiaOption(this, k);
+                list.Add(uiaOptions[k]);
+            }
+            return list;
+        }
+
+        internal override IList<IUiaElement> UiaSelectedElements()
+        {
+            if (selectedIndex < 0) return new List<IUiaElement>();
+            UiaVirtualChildren();
+            List<IUiaElement> one = new List<IUiaElement>(1);
+            if (selectedIndex < uiaOptions.Length && uiaOptions[selectedIndex] != null) one.Add(uiaOptions[selectedIndex]);
+            return one;
+        }
+
+        internal bool SelectForUia(int index)
+        {
+            if (!Enabled || index < 0 || index >= Items.Count) return false;
+            if (CanFocus) Focus();
+            if (selectedIndex != index) SelectedIndex = index;
+            return true;
+        }
 
         public ComboBox()
         {

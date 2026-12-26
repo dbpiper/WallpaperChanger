@@ -140,6 +140,11 @@ namespace System.Windows.Forms
         }
 
         // ---- lifecycle -------------------------------------------------------
+        // Set by transient popups opened through UI Automation so showing the
+        // list does not pull foreground focus away from whatever the user is doing.
+        internal bool UiaPassive;
+        protected override bool ShowWithoutActivation { get { return UiaPassive; } }
+
         protected override void SetVisibleCore(bool value)
         {
             if (value)
@@ -307,6 +312,15 @@ namespace System.Windows.Forms
 
         internal void RaiseActivated() { OnActivated(EventArgs.Empty); }
         internal void RaiseDeactivate() { OnDeactivate(EventArgs.Empty); }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.Window);
+            i.Name = UiaName(Text);
+            i.HelpText = AccessibleDescription ?? "";
+            i.Enabled = Enabled;
+            return i;
+        }
 
         // ---- events -----------------------------------------------------------
         public event EventHandler Load;

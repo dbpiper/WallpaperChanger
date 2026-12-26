@@ -52,6 +52,7 @@ namespace System.Windows.Forms
         public const uint WM_NCPAINT = 0x0085;
         public const uint WM_NCACTIVATE = 0x0086;
         public const uint WM_GETDLGCODE = 0x0087;
+        public const uint WM_GETOBJECT = 0x003D;
         public const uint WM_NCUAHDRAWCAPTION = 0x00AE;
 
         public const uint WM_KEYDOWN = 0x0100;

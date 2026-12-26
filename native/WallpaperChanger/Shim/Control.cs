@@ -540,7 +540,7 @@ namespace System.Windows.Forms
     // ---------------------------------------------------------------------
     // Control
     // ---------------------------------------------------------------------
-    public class Control : IDisposable, IWin32Window
+    public class Control : IDisposable, IWin32Window, IUiaElement
     {
         // ---- shared handle table ----------------------------------------
         internal static readonly object HandleLock = new object();
@@ -631,6 +631,14 @@ namespace System.Windows.Forms
         public bool Disposing { get { return disposed; } }
 
         public string Name { get { return name; } set { name = value ?? ""; } }
+        // Localized accessible name/description supplied by the app when no
+        // visible Text already names the control.  Uia.cs reads these live.
+        public string AccessibleName { get; set; }
+        public string AccessibleDescription { get; set; }
+        protected string UiaName(string fallback)
+        {
+            return string.IsNullOrEmpty(AccessibleName) ? (fallback ?? "") : AccessibleName;
+        }
         public object Tag { get { return tag; } set { tag = value; } }
         public int TabIndex { get { return tabIndex; } set { tabIndex = value; } }
         public bool TabStop { get { return tabStop; } set { tabStop = value; } }
@@ -836,13 +844,15 @@ namespace System.Windows.Forms
             set { SetVisibleCore(value); }
         }
 
+        protected virtual bool ShowWithoutActivation { get { return false; } }
+
         protected virtual void SetVisibleCore(bool value)
         {
             if (value == visible) return;
             if (value && !disposed && !IsHandleCreated) CreateHandle();
             visible = value;
             if (handle != IntPtr.Zero)
-                Win32.ShowWindow(handle, value ? Win32.SW_SHOW : Win32.SW_HIDE);
+                Win32.ShowWindow(handle, value ? (ShowWithoutActivation ? Win32.SW_SHOWNOACTIVATE : Win32.SW_SHOW) : Win32.SW_HIDE);
             OnVisibleChanged(EventArgs.Empty);
         }
 
@@ -1520,6 +1530,22 @@ namespace System.Windows.Forms
         {
             uint msg = unchecked((uint)m.Msg);
 
+            // Native UI Automation: hand out the real control provider, never
+            // the generic HWND-pane shim.  wParam/lParam are passed through as
+            // UiaReturnRawElementProvider requires (MSAA and UIA clients).
+            // Only the UIA root object id is answered here; MSAA/other object
+            // ids keep the default window procedure so legacy clients are not
+            // handed a provider they cannot use.
+            if (msg == Win32.WM_GETOBJECT && m.LParam == new IntPtr(-25))
+            {
+                IntPtr uiaResult;
+                if (UiaProvider.HandleWmGetObject(handle, m.WParam, m.LParam, out uiaResult))
+                {
+                    m.Result = uiaResult;
+                    return;
+                }
+            }
+
             if (msg == Win32.WM_PAINT) { WmPaint(ref m); return; }
             if (msg == Win32.WM_PRINT) { WmPrint(ref m); return; }
             if (msg == Win32.WM_PRINTCLIENT) { WmPrintClient(ref m); return; }
@@ -1527,6 +1553,7 @@ namespace System.Windows.Forms
 
             if (msg == Win32.WM_NCDESTROY)
             {
+                UiaProvider.ForgetWindow(handle);
                 OnHandleDestroyed(EventArgs.Empty);
                 this.handle = IntPtr.Zero;
                 DefWndProc(ref m);
@@ -1897,10 +1924,14 @@ namespace System.Windows.Forms
         protected virtual bool IsInputKey(Keys keyData) { return false; }
         protected virtual bool ProcessDialogKey(Keys keyData)
         {
+            // A Form is the end of the dialog-key chain; forwarding to itself
+            // here recursed until the stack overflowed whenever an unhandled
+            // Enter/Escape reached a leaf control.
+            if (this is Form) return false;
             if (keyData == Keys.Enter || keyData == Keys.Escape)
             {
                 Form f = FindForm();
-                if (f != null) return f.ProcessDialogKey(keyData);
+                if (f != null && !object.ReferenceEquals(f, this)) return f.ProcessDialogKey(keyData);
             }
             return false;
         }
@@ -2046,6 +2077,70 @@ namespace System.Windows.Forms
                 }
             }
         }
+
+        // ---- UI Automation semantics --------------------------------------
+        // A null description means this HWND is paint/layout only and is not
+        // exposed as a control in its own right.  Concrete widgets override
+        // these methods with their real role, state and command.
+        internal virtual UiaInfo UiaDescribe()
+        {
+            // Paint-only layout containers still answer UIA so the native HWND
+            // proxy never replaces them with a generic pane.  Marking them as
+            // non-control/non-content lets Control and Content views promote
+            // the real widgets underneath.
+            UiaInfo i = new UiaInfo(UiaControlType.Pane);
+            i.Enabled = Enabled;
+            return i;
+        }
+        internal virtual IList<IUiaElement> UiaVirtualChildren() { return null; }
+        internal virtual IList<IUiaElement> UiaSelectedElements() { return null; }
+        internal virtual bool UiaInvokeAction() { return false; }
+        internal virtual bool UiaToggleAction() { return false; }
+        internal virtual bool UiaSetValueAction(string value) { return false; }
+        internal virtual bool UiaSelectAction() { return false; }
+        internal virtual bool UiaExpandAction() { return false; }
+        internal virtual bool UiaCollapseAction() { return false; }
+        internal virtual void UiaFocusAction() { if (CanFocus) Focus(); }
+
+        UiaInfo IUiaElement.Describe() { return UiaDescribe(); }
+        Rectangle IUiaElement.GetBounds()
+        {
+            Win32.RECT r;
+            if (IsHandleCreated && Win32.GetWindowRect(handle, out r))
+                return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            return RectangleToScreen(ClientRectangle);
+        }
+        IList<IUiaElement> IUiaElement.GetChildren()
+        {
+            List<IUiaElement> result = new List<IUiaElement>();
+            IList<IUiaElement> virtualKids = UiaVirtualChildren();
+            if (virtualKids != null) result.AddRange(virtualKids);
+            // Real child controls are separate HWND fragment roots stitched
+            // together by UIA Core; only this HWND's virtual children belong here.
+            return result;
+        }
+        private static void CollectUiaChildren(Control container, List<IUiaElement> result)
+        {
+            if (container.controls == null) return;
+            for (int i = 0; i < container.controls.items.Count; i++)
+            {
+                Control child = container.controls.items[i];
+                if (!child.Visible) continue;
+                IUiaElement e = child as IUiaElement;
+                if (e == null) continue;
+                if (e.Describe() != null) result.Add(e);
+                else CollectUiaChildren(child, result);
+            }
+        }
+        bool IUiaElement.HasFocus() { return UiaProvider.IsFocused(this); }
+        bool IUiaElement.InvokeAction() { return UiaInvokeAction(); }
+        bool IUiaElement.ToggleAction() { return UiaToggleAction(); }
+        bool IUiaElement.SetValueAction(string value) { return UiaSetValueAction(value); }
+        bool IUiaElement.SelectAction() { return UiaSelectAction(); }
+        bool IUiaElement.ExpandAction() { return UiaExpandAction(); }
+        bool IUiaElement.CollapseAction() { return UiaCollapseAction(); }
+        void IUiaElement.FocusAction() { UiaFocusAction(); }
+        IList<IUiaElement> IUiaElement.SelectedItems() { return UiaSelectedElements(); }
 
         // ---- protected internals for Form ---------------------------------
         internal void SetVisibleRaw(bool value)

@@ -63,6 +63,8 @@ namespace WallpaperChanger
 
         private readonly List<string> paths = new List<string>();
         private readonly HashSet<int> picked = new HashSet<int>();
+        private readonly Dictionary<string, UiaTileElement> uiaTiles =
+            new Dictionary<string, UiaTileElement>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Bitmap> thumbCache =
             new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
         private readonly Queue<string> decodeQueue = new Queue<string>();
@@ -137,6 +139,63 @@ namespace WallpaperChanger
             relayoutTimer = new System.Windows.Forms.Timer();
             relayoutTimer.Interval = 200;
             relayoutTimer.Tick += delegate { relayoutTimer.Stop(); Relayout(false); };
+        }
+
+        private sealed class UiaTileElement : UiaVirtualElement
+        {
+            private readonly PickerCanvas canvas;
+            private readonly string path;
+            internal UiaTileElement(PickerCanvas canvas, string path) : base(canvas) { this.canvas = canvas; this.path = path; }
+            internal override UiaInfo UiaDescribe()
+            {
+                int idx = canvas.paths.IndexOf(path);
+                if (idx < 0) return null;
+                UiaInfo i = new UiaInfo(UiaControlType.CheckBox);
+                i.Name = Path.GetFileName(path);
+                i.HelpText = path;
+                i.Patterns = UiaPatterns.Toggle;
+                i.Enabled = canvas.Enabled;
+                i.ToggleState = canvas.picked.Contains(idx) ? 1 : 0;
+                i.KeyboardFocusable = canvas.Enabled && canvas.Visible;
+                return i;
+            }
+            internal override Rectangle UiaBounds()
+            {
+                int idx = canvas.paths.IndexOf(path);
+                if (idx < 0) return Rectangle.Empty;
+                return canvas.RectangleToScreen(canvas.TileRectOnScreen(idx));
+            }
+            internal override bool UiaToggle() { return canvas.TogglePathForUia(path); }
+            internal override void UiaFocus() { if (canvas.CanFocus) canvas.Focus(); }
+            internal override bool UiaHasFocus() { return false; }
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.List);
+            i.Name = UiaName("");
+            i.HelpText = AccessibleDescription ?? "";
+            i.Enabled = Enabled;
+            return i;
+        }
+
+        internal override IList<IUiaElement> UiaVirtualChildren()
+        {
+            List<IUiaElement> list = new List<IUiaElement>(paths.Count);
+            for (int k = 0; k < paths.Count; k++)
+            {
+                string p = paths[k];
+                UiaTileElement t;
+                if (!uiaTiles.TryGetValue(p, out t)) { t = new UiaTileElement(this, p); uiaTiles[p] = t; }
+                list.Add(t);
+            }
+            return list;
+        }
+
+        internal bool TogglePathForUia(string path)
+        {
+            if (!Enabled) return false;
+            return ToggleTileAt(paths.IndexOf(path));
         }
 
         // Replace the dataset (the display subset after filtering) and reset
@@ -757,8 +816,14 @@ namespace WallpaperChanger
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
-            int idx = HitTest(e.Location);
-            if (idx < 0) return;
+            ToggleTileAt(HitTest(e.Location));
+        }
+
+        // Shared by a pointer press and UIA Toggle, so both change the same
+        // picked set and raise TileToggled exactly once.
+        internal bool ToggleTileAt(int idx)
+        {
+            if (!Enabled || idx < 0 || idx >= paths.Count) return false;
             bool nowPicked;
             if (picked.Contains(idx)) { picked.Remove(idx); nowPicked = false; }
             else { picked.Add(idx); nowPicked = true; }
@@ -778,6 +843,7 @@ namespace WallpaperChanger
             Invalidate(TileRectOnScreen(idx));
             Action<int, bool> h = TileToggled;
             if (h != null) h(idx, nowPicked);
+            return true;
         }
 
         private int HitTest(Point pt)

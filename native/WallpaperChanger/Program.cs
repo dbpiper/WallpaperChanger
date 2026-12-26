@@ -2740,6 +2740,16 @@ namespace WallpaperChanger
                     bmp.Save(pngPath, System.Drawing.Imaging.ImageFormat.Png);
                     Log.Write("dpiwindow: saved " + pngPath + " (" + bmp.Width + "x" + bmp.Height + ", ok=" + ok + ")");
                 }
+                // Accessibility verification needs to drive the real diagnostic
+                // window after its screenshot is written.  Only an explicit
+                // dwell keeps this otherwise one-shot sandbox instance alive.
+                int holdMs;
+                if (int.TryParse(Environment.GetEnvironmentVariable("WC_DIAG_HOLD_MS"), out holdMs) && holdMs > 0)
+                {
+                    holdMs = Math.Min(holdMs, 600000);
+                    Log.Write("dpiwindow: holding " + holdMs + " ms for external inspection");
+                    Pump(holdMs);
+                }
                 form.Dispose();
                 return 0;
             }

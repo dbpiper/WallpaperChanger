@@ -619,6 +619,16 @@ namespace WallpaperChanger
             BackColor = Theme.Surface;
         }
 
+        internal override UiaInfo UiaDescribe()
+        {
+            if (string.IsNullOrEmpty(title)) return base.UiaDescribe(); // unnamed layout card: expose its children directly
+            UiaInfo i = new UiaInfo(UiaControlType.Group);
+            i.Name = UiaName(title);
+            i.HelpText = string.IsNullOrEmpty(note) ? (AccessibleDescription ?? "") : note;
+            i.Enabled = Enabled;
+            return i;
+        }
+
         // Place a child inside the card body using design coordinates that
         // are relative to Body. Placements are remembered and re-applied on
         // every resize, so callers can add children before the card has been
@@ -1212,8 +1222,72 @@ namespace WallpaperChanger
         private readonly MotionValue hotT = new MotionValue(0f);
         private readonly System.Collections.Generic.List<Rectangle> itemRects =
             new System.Collections.Generic.List<Rectangle>();
+        private readonly System.Collections.Generic.List<UiaOption> uiaOptions =
+            new System.Collections.Generic.List<UiaOption>();
 
         public event EventHandler SelectedIndexChanged;
+
+        private sealed class UiaOption : UiaVirtualElement
+        {
+            private readonly SegmentedControl ctl;
+            private readonly int index;
+            internal UiaOption(SegmentedControl ctl, int index) : base(ctl) { this.ctl = ctl; this.index = index; }
+            internal override UiaInfo UiaDescribe()
+            {
+                if (index < 0 || index >= ctl.items.Length) return null;
+                UiaInfo i = new UiaInfo(UiaControlType.RadioButton);
+                i.Name = ctl.items[index];
+                i.Patterns = UiaPatterns.SelectionItem;
+                i.Selected = ctl.selected == index;
+                i.Enabled = ctl.Enabled;
+                i.KeyboardFocusable = ctl.Enabled && ctl.Visible;
+                return i;
+            }
+            internal override Rectangle UiaBounds()
+            {
+                if (index >= 0 && index < ctl.itemRects.Count) return ctl.RectangleToScreen(ctl.itemRects[index]);
+                return ctl.RectangleToScreen(ctl.ClientRectangle);
+            }
+            internal override bool UiaSelect()
+            {
+                if (!ctl.Enabled || index < 0 || index >= ctl.items.Length) return false;
+                if (ctl.CanFocus) ctl.Focus();
+                if (ctl.SelectedIndex != index) ctl.SelectedIndex = index;
+                return true;
+            }
+            internal override void UiaFocus() { if (ctl.CanFocus) ctl.Focus(); }
+            internal override bool UiaHasFocus() { return ctl.selected == index && UiaProvider.IsFocused(ctl); }
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.Group);
+            i.Name = UiaName("");
+            i.HelpText = AccessibleDescription ?? "";
+            i.Patterns = UiaPatterns.Selection;
+            i.Enabled = Enabled;
+            i.IsSelectionRequired = items.Length > 0;
+            return i;
+        }
+
+        internal override IList<IUiaElement> UiaVirtualChildren()
+        {
+            while (uiaOptions.Count < items.Length) uiaOptions.Add(new UiaOption(this, uiaOptions.Count));
+            List<IUiaElement> list = new List<IUiaElement>(items.Length);
+            for (int k = 0; k < items.Length; k++) list.Add(uiaOptions[k]);
+            return list;
+        }
+
+        internal override IList<IUiaElement> UiaSelectedElements()
+        {
+            List<IUiaElement> one = new List<IUiaElement>();
+            if (selected >= 0 && selected < items.Length)
+            {
+                while (uiaOptions.Count < items.Length) uiaOptions.Add(new UiaOption(this, uiaOptions.Count));
+                one.Add(uiaOptions[selected]);
+            }
+            return one;
+        }
 
         public string[] Items
         {
@@ -1221,6 +1295,7 @@ namespace WallpaperChanger
             set
             {
                 items = value ?? new string[0];
+                uiaOptions.Clear();
                 LayoutItems();
                 selPos.Snap(Math.Max(0, Math.Min(selected, Math.Max(0, items.Length - 1))));
                 Invalidate();
@@ -1499,6 +1574,9 @@ namespace WallpaperChanger
             // Starts veiled so even a synchronous first paint during Show()
             // cannot flash the finished list before PlayOpen runs.
             private readonly MotionValue openT = new MotionValue(0f);
+            // UI Automation expands without stealing foreground focus; the
+            // popup then stays up until Collapse, Select or an explicit close.
+            internal bool PassiveOpen;
             // When the list came up. A deactivate that arrives in the first
             // moments is the one Windows sends while the window is still being
             // activated - honouring it closed the list before anyone could see
@@ -1581,6 +1659,7 @@ namespace WallpaperChanger
             protected override void OnDeactivate(EventArgs e)
             {
                 base.OnDeactivate(e);
+                if (PassiveOpen) return;
                 if (Environment.TickCount - openedAt < 250) return;
                 CloseList();
             }
@@ -1697,8 +1776,103 @@ namespace WallpaperChanger
         private ListForm open;
         private readonly MotionValue hoverT = new MotionValue(0f);
         private readonly MotionValue openT = new MotionValue(0f);
+        private readonly List<UiaOption> uiaOptions = new List<UiaOption>();
 
         public event EventHandler SelectedIndexChanged;
+
+        private sealed class UiaOption : UiaVirtualElement
+        {
+            private readonly KitDropdown box;
+            private readonly int index;
+            internal UiaOption(KitDropdown box, int index) : base(box) { this.box = box; this.index = index; }
+            internal override UiaInfo UiaDescribe()
+            {
+                if (index < 0 || index >= box.itemList.Count) return null;
+                UiaInfo i = new UiaInfo(UiaControlType.ListItem);
+                i.Name = box.itemList[index];
+                i.Patterns = UiaPatterns.SelectionItem;
+                i.Selected = box.selected == index;
+                i.Enabled = box.Enabled;
+                i.Offscreen = box.open == null || !box.open.Visible;
+                i.Floating = true;
+                return i;
+            }
+            internal override Rectangle UiaBounds()
+            {
+                ListForm f = box.open;
+                if (f != null && f.IsHandleCreated)
+                {
+                    int rowH = f.RowHeight;
+                    int pad = f.ListPad;
+                    return f.RectangleToScreen(new Rectangle(pad, pad + index * rowH, Math.Max(0, f.Width - pad * 2), rowH));
+                }
+                return box.RectangleToScreen(box.ClientRectangle);
+            }
+            internal override bool UiaSelect() { return box.SelectOptionForUia(index); }
+            internal override void UiaFocus() { box.UiaFocusAction(); }
+            internal override bool UiaHasFocus() { return box.open == null && box.selected == index && UiaProvider.IsFocused(box); }
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.ComboBox);
+            string cur = selected >= 0 && selected < itemList.Count ? itemList[selected] : "";
+            i.Name = UiaName(cur);
+            i.HelpText = AccessibleDescription ?? "";
+            i.Value = cur;
+            i.IsReadOnly = true;
+            i.Patterns = UiaPatterns.ExpandCollapse | UiaPatterns.Selection | UiaPatterns.Value;
+            i.Enabled = Enabled;
+            i.ExpandCollapseState = IsOpen ? 1 : 0;
+            i.KeyboardFocusable = Enabled && Visible && TabStop;
+            return i;
+        }
+
+        internal override IList<IUiaElement> UiaVirtualChildren()
+        {
+            while (uiaOptions.Count < itemList.Count) uiaOptions.Add(new UiaOption(this, uiaOptions.Count));
+            List<IUiaElement> list = new List<IUiaElement>(itemList.Count);
+            for (int k = 0; k < itemList.Count; k++) list.Add(uiaOptions[k]);
+            return list;
+        }
+
+        internal override IList<IUiaElement> UiaSelectedElements()
+        {
+            List<IUiaElement> one = new List<IUiaElement>();
+            if (selected >= 0 && selected < itemList.Count)
+            {
+                while (uiaOptions.Count < itemList.Count) uiaOptions.Add(new UiaOption(this, uiaOptions.Count));
+                one.Add(uiaOptions[selected]);
+            }
+            return one;
+        }
+
+        internal override bool UiaExpandAction()
+        {
+            if (!Enabled) return false;
+            if (!CanFocus) return false;
+            Focus();
+            if (open == null) Open(true);
+            return IsOpen;
+        }
+
+        internal override bool UiaCollapseAction()
+        {
+            if (!Enabled) return false;
+            if (open != null) open.CloseList();
+            return !IsOpen;
+        }
+
+        internal override void UiaFocusAction() { if (CanFocus) Focus(); }
+
+        internal bool SelectOptionForUia(int index)
+        {
+            if (!Enabled || index < 0 || index >= itemList.Count) return false;
+            if (open != null) open.CloseList();
+            if (CanFocus) Focus();
+            if (selected != index) SelectedIndex = index;
+            return true;
+        }
 
         public bool StepMotion(double now)
         {
@@ -1851,10 +2025,12 @@ namespace WallpaperChanger
             Invalidate();
         }
 
-        private void Open()
+        private void Open(bool passive = false)
         {
             if (itemList.Count == 0) return;
             ListForm f = new ListForm(this);
+            f.UiaPassive = passive;
+            f.PassiveOpen = passive;
             f.Highlight(selected);
             int w = Math.Max(Width, f.PreferredWidth(Width));
             int h = f.PreferredHeight;
@@ -1874,7 +2050,7 @@ namespace WallpaperChanger
             f.Show();
             f.MarkOpened();
             f.PlayOpen(above ? -1 : 1);
-            f.Activate();
+            if (!passive) f.Activate();
             if (openT.To(1f, 170f, MotionEase.OutCubic)) Motion.Pump(this);
             Invalidate();
         }
@@ -2013,6 +2189,28 @@ namespace WallpaperChanger
 
         public void ApplyTheme() { Invalidate(); }
 
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.CheckBox);
+            i.Name = UiaName(Text);
+            i.HelpText = AccessibleDescription ?? "";
+            i.Patterns = UiaPatterns.Toggle;
+            i.Enabled = Enabled;
+            i.ToggleState = isOn ? 1 : 0;
+            i.KeyboardFocusable = Enabled && Visible && TabStop;
+            return i;
+        }
+
+        internal override bool UiaToggleAction()
+        {
+            if (!Enabled) return false;
+            if (CanFocus) Focus();
+            Checked = !Checked;
+            return true;
+        }
+
+        internal override void UiaFocusAction() { if (CanFocus) Focus(); }
+
         public bool StepMotion(double now)
         {
             bool live = false;
@@ -2116,6 +2314,22 @@ namespace WallpaperChanger
             }
         }
 
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.ProgressBar);
+            i.Name = UiaName("");
+            i.HelpText = AccessibleDescription ?? "";
+            i.Patterns = UiaPatterns.RangeValue;
+            i.Enabled = Enabled;
+            i.IsReadOnly = true;
+            i.RangeValue = value;
+            i.RangeMinimum = 0;
+            i.RangeMaximum = 1000;
+            i.RangeSmallChange = 1;
+            i.RangeLargeChange = 100;
+            return i;
+        }
+
         public bool StepMotion(double now)
         {
             bool live = shown.Step(now);
@@ -2207,6 +2421,131 @@ namespace WallpaperChanger
         public string DotCaption = "";
         public string Countdown = "";
         public string CountdownCaption = "";
+        // The rail has two kinds of accessible children; their stable names
+        // come from Loc so a live language switch renames them with the UI.
+        public string PauseAccessibleName = "";
+        private UiaNavItem[] uiaNavItems = new UiaNavItem[0];
+        private UiaPauseCard uiaPauseCard;
+
+        private sealed class UiaNavItem : UiaVirtualElement
+        {
+            private readonly NavRail rail;
+            private readonly int index;
+            internal UiaNavItem(NavRail rail, int index) : base(rail) { this.rail = rail; this.index = index; }
+            internal override UiaInfo UiaDescribe()
+            {
+                if (index < 0 || index >= rail.items.Length) return null;
+                UiaInfo i = new UiaInfo(UiaControlType.TabItem);
+                i.Name = rail.items[index];
+                i.Patterns = UiaPatterns.SelectionItem;
+                i.Selected = rail.selected == index;
+                i.Enabled = rail.Enabled;
+                i.KeyboardFocusable = rail.Enabled && rail.Visible;
+                return i;
+            }
+            internal override Rectangle UiaBounds()
+            {
+                if (index >= 0 && index < rail.itemRects.Count) return rail.RectangleToScreen(rail.itemRects[index]);
+                return rail.RectangleToScreen(rail.ClientRectangle);
+            }
+            internal override bool UiaSelect()
+            {
+                if (!rail.Enabled || index < 0 || index >= rail.items.Length) return false;
+                if (rail.CanFocus) rail.Focus();
+                if (rail.SelectedIndex != index) rail.SelectedIndex = index;
+                return true;
+            }
+            internal override void UiaFocus() { if (rail.CanFocus) rail.Focus(); }
+            internal override bool UiaHasFocus() { return rail.selected == index && UiaProvider.IsFocused(rail); }
+        }
+
+        private sealed class UiaPauseCard : UiaVirtualElement
+        {
+            private readonly NavRail rail;
+            internal UiaPauseCard(NavRail rail) : base(rail) { this.rail = rail; }
+            internal override UiaInfo UiaDescribe()
+            {
+                UiaInfo i = new UiaInfo(UiaControlType.CheckBox);
+                string help = rail.dotCaptionText();
+                i.Name = string.IsNullOrEmpty(rail.PauseAccessibleName) ? rail.PauseText : rail.PauseAccessibleName;
+                i.HelpText = help;
+                i.Patterns = UiaPatterns.Toggle;
+                i.Enabled = rail.Enabled;
+                i.ToggleState = rail.rotating ? 1 : 0;
+                i.KeyboardFocusable = rail.Enabled && rail.Visible;
+                return i;
+            }
+            internal override Rectangle UiaBounds() { return rail.RectangleToScreen(rail.cardRect); }
+            internal override bool UiaToggle()
+            {
+                if (!rail.Enabled) return false;
+                if (rail.CanFocus) rail.Focus();
+                rail.RaisePauseClicked();
+                return true;
+            }
+            internal override void UiaFocus() { if (rail.CanFocus) rail.Focus(); }
+            internal override bool UiaHasFocus() { return UiaProvider.IsFocused(rail); }
+        }
+
+        private string dotCaptionText()
+        {
+            string state = string.IsNullOrEmpty(pauseText) ? (rotating ? Loc.T("rail.rotating") : Loc.T("rail.paused")) : pauseText;
+            string hint = string.IsNullOrEmpty(CountdownCaption) ? (rotating ? Loc.T("rail.click.pause") : Loc.T("rail.click.resume")) : CountdownCaption;
+            return state + " · " + hint;
+        }
+
+        private void RaisePauseClicked()
+        {
+            EventHandler h = PauseClicked;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.Group);
+            i.Name = UiaName("");
+            i.HelpText = AccessibleDescription ?? "";
+            i.Patterns = UiaPatterns.Selection;
+            i.Enabled = Enabled;
+            i.IsSelectionRequired = items.Length > 0;
+            return i;
+        }
+
+        internal override IList<IUiaElement> UiaVirtualChildren()
+        {
+            if (uiaNavItems.Length < items.Length)
+            {
+                UiaNavItem[] grown = new UiaNavItem[items.Length];
+                Array.Copy(uiaNavItems, grown, uiaNavItems.Length);
+                uiaNavItems = grown;
+            }
+            List<IUiaElement> list = new List<IUiaElement>(items.Length + 1);
+            for (int k = 0; k < items.Length; k++)
+            {
+                if (uiaNavItems[k] == null) uiaNavItems[k] = new UiaNavItem(this, k);
+                list.Add(uiaNavItems[k]);
+            }
+            if (uiaPauseCard == null) uiaPauseCard = new UiaPauseCard(this);
+            list.Add(uiaPauseCard);
+            return list;
+        }
+
+        internal override IList<IUiaElement> UiaSelectedElements()
+        {
+            List<IUiaElement> one = new List<IUiaElement>();
+            if (selected >= 0 && selected < items.Length)
+            {
+                if (uiaNavItems.Length < items.Length)
+                {
+                    UiaNavItem[] grown = new UiaNavItem[items.Length];
+                    Array.Copy(uiaNavItems, grown, uiaNavItems.Length);
+                    uiaNavItems = grown;
+                }
+                if (uiaNavItems[selected] == null) uiaNavItems[selected] = new UiaNavItem(this, selected);
+                one.Add(uiaNavItems[selected]);
+            }
+            return one;
+        }
 
         public NavRail()
         {
@@ -2389,8 +2728,7 @@ namespace WallpaperChanger
             Invalidate();
             if (cardRect.Contains(e.Location))
             {
-                EventHandler h = PauseClicked;
-                if (h != null) h(this, EventArgs.Empty);
+                RaisePauseClicked();
             }
         }
 
@@ -2519,6 +2857,22 @@ namespace WallpaperChanger
         private readonly MotionValue pulseT = new MotionValue(1f);
 
         public event EventHandler SaveClicked;
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.StatusBar);
+            i.Name = UiaName(mainText);
+            string detail = subText ?? "";
+            string note = !string.IsNullOrEmpty(notice) ? notice : (dirty ? dirtyText : autoSavedText);
+            if (!string.IsNullOrEmpty(note))
+            {
+                if (detail.Length > 0) detail += " · ";
+                detail += note;
+            }
+            i.HelpText = detail;
+            i.Enabled = Enabled;
+            return i;
+        }
 
         public bool StepMotion(double now)
         {
@@ -2841,6 +3195,25 @@ namespace WallpaperChanger
 
         public void ApplyTheme() { Invalidate(); }
 
+        internal override UiaInfo UiaDescribe()
+        {
+            string key = kind == IconKind.Close ? "win.close"
+                : kind == IconKind.Minimize ? "win.min"
+                : kind == IconKind.Restore ? "win.restore" : "win.max";
+            UiaInfo i = new UiaInfo(UiaControlType.Button);
+            i.Name = UiaName(Loc.T(key));
+            i.Patterns = UiaPatterns.Invoke;
+            i.Enabled = Enabled;
+            return i;
+        }
+
+        internal override bool UiaInvokeAction()
+        {
+            if (!Enabled) return false;
+            OnClick(EventArgs.Empty); // same event path as the mouse-up click
+            return true;
+        }
+
         public bool StepMotion(double now)
         {
             bool live = hoverT.Step(now);
@@ -2975,6 +3348,15 @@ namespace WallpaperChanger
             BackColor = Theme.FormBack;
             ForeColor = Theme.Fore;
             Invalidate();
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.TitleBar);
+            string fullTitle = title + (string.IsNullOrEmpty(version) ? "" : " " + version);
+            i.Name = UiaName(fullTitle);
+            i.Enabled = Enabled;
+            return i;
         }
 
         private void ToggleMaximize()
@@ -3126,6 +3508,18 @@ namespace WallpaperChanger
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Dock = DockStyle.Fill;
             BackColor = Theme.FormBack;
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            string t = head != null ? head.Title : "";
+            string note = head != null ? head.Note : "";
+            if (string.IsNullOrEmpty(t) && string.IsNullOrEmpty(AccessibleName)) return base.UiaDescribe();
+            UiaInfo i = new UiaInfo(UiaControlType.Group);
+            i.Name = UiaName(t);
+            i.HelpText = string.IsNullOrEmpty(AccessibleDescription) ? note : AccessibleDescription;
+            i.Enabled = Enabled;
+            return i;
         }
 
         // Scrolling repositions every card HWND with SetWindowPos. Without
@@ -3715,6 +4109,9 @@ namespace WallpaperChanger
         private int PadPx { get { return Gfx.S(this, PadPxDesign); } }
 
         private Image[] thumbs = new Image[0];
+        private string[] tileNames = new string[0];
+        private string[] tileMetas = new string[0];
+        private UiaTile[] uiaTiles = new UiaTile[0];
         // The outgoing filmstrip while a print-change sweep is in flight. It
         // keeps its own geometry so a strip that grew from one tile to two
         // does not redraw the old single tile in the new two-tile slot.
@@ -3744,6 +4141,77 @@ namespace WallpaperChanger
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Theme.Surface;
+        }
+
+        private sealed class UiaTile : UiaVirtualElement
+        {
+            private readonly HistoryList list;
+            private readonly int index;
+            internal UiaTile(HistoryList list, int index) : base(list) { this.list = list; this.index = index; }
+            internal override UiaInfo UiaDescribe()
+            {
+                if (index < 0 || index >= list.Count) return null;
+                string name = index < list.tileNames.Length ? list.tileNames[index] : "";
+                if (string.IsNullOrEmpty(name)) name = (index + 1).ToString();
+                string meta = index < list.tileMetas.Length ? list.tileMetas[index] : "";
+                UiaInfo i = new UiaInfo(UiaControlType.Button);
+                i.Name = name;
+                i.HelpText = string.IsNullOrEmpty(meta) ? (list.CurrentTag ?? "") : meta;
+                i.Patterns = UiaPatterns.Invoke;
+                i.Enabled = list.Enabled;
+                i.KeyboardFocusable = list.Enabled && list.Visible;
+                return i;
+            }
+            internal override Rectangle UiaBounds()
+            {
+                if (index >= 0 && index < list.tiles.Count) return list.RectangleToScreen(list.tiles[index]);
+                return list.RectangleToScreen(list.ClientRectangle);
+            }
+            internal override bool UiaInvoke() { return list.ActivateUiaTile(index); }
+            internal override void UiaFocus() { if (list.CanFocus) list.Focus(); }
+            internal override bool UiaHasFocus() { return false; }
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.List);
+            i.Name = UiaName(caption);
+            i.HelpText = string.IsNullOrEmpty(caption) ? (AccessibleDescription ?? "") : caption;
+            i.Enabled = Enabled;
+            return i;
+        }
+
+        internal override IList<IUiaElement> UiaVirtualChildren()
+        {
+            int n = Count;
+            List<IUiaElement> list = new List<IUiaElement>(n);
+            for (int k = 0; k < n; k++)
+            {
+                if (uiaTiles.Length < n)
+                {
+                    UiaTile[] grown = new UiaTile[Math.Max(n, 5)];
+                    Array.Copy(uiaTiles, grown, uiaTiles.Length);
+                    uiaTiles = grown;
+                }
+                if (uiaTiles[k] == null) uiaTiles[k] = new UiaTile(this, k);
+                list.Add(uiaTiles[k]);
+            }
+            return list;
+        }
+
+        private void RaiseItemClicked(int index)
+        {
+            ClickedIndex = index;
+            EventHandler h = ItemClicked;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        internal bool ActivateUiaTile(int index)
+        {
+            if (!Enabled || index < 0 || index >= Count) return false;
+            if (CanFocus) Focus();
+            RaiseItemClicked(index);
+            return true;
         }
 
         public string EmptyText
@@ -3821,6 +4289,8 @@ namespace WallpaperChanger
                 swapT.Snap(1f);
             }
             thumbs = incoming;
+            tileNames = displayNames ?? new string[0];
+            tileMetas = displayMetas ?? new string[0];
             currentIndex = current;
             hotIndex = -1;
             hotT.Snap(0f);
@@ -3973,9 +4443,7 @@ namespace WallpaperChanger
             int i = HitTest(e.Location);
             if (i < 0 || i != pressedIndex) { pressedIndex = -1; return; }
             pressedIndex = -1;
-            ClickedIndex = i;
-            EventHandler h = ItemClicked;
-            if (h != null) h(this, EventArgs.Empty);
+            RaiseItemClicked(i);
         }
 
         private static RectangleF RingRect(List<Rectangle> rects, float index)
@@ -4202,6 +4670,23 @@ namespace WallpaperChanger
         {
             BackColor = Theme.Surface;
             Invalidate();
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            string name = UiaName(string.IsNullOrEmpty(caption) ? emptyText : caption);
+            if (string.IsNullOrEmpty(name)) return base.UiaDescribe();
+            UiaInfo i = new UiaInfo(UiaControlType.Image);
+            i.Name = name;
+            string desc = AccessibleDescription ?? "";
+            if (!string.IsNullOrEmpty(pill))
+            {
+                if (desc.Length > 0) desc += " · ";
+                desc += pill;
+            }
+            i.HelpText = desc;
+            i.Enabled = Enabled;
+            return i;
         }
 
         public bool StepMotion(double now)
@@ -4466,6 +4951,34 @@ namespace WallpaperChanger
             Invalidate();
         }
 
+        internal override UiaInfo UiaDescribe()
+        {
+            string shown = capturing
+                ? (captureText.Length > 0 ? captureText : "...")
+                : (value >= 0 ? "Ctrl+" + value : noneText);
+            UiaInfo i = new UiaInfo(UiaControlType.Button);
+            i.Name = UiaName(string.IsNullOrEmpty(AccessibleName) ? noneText : AccessibleName);
+            i.Value = shown;
+            i.HelpText = capturing ? shown : ((AccessibleDescription ?? "") + (string.IsNullOrEmpty(AccessibleDescription) ? "" : " · ") + shown);
+            i.Patterns = UiaPatterns.Invoke;
+            i.Enabled = Enabled;
+            i.KeyboardFocusable = Enabled && Visible && TabStop;
+            return i;
+        }
+
+        internal override bool UiaInvokeAction()
+        {
+            if (!Enabled) return false;
+            // Same order as a pointer press: take keyboard focus first, then
+            // arm capture.  Arming before Focus could let a focus transition's
+            // LostFocus cancel the capture that was just started.
+            if (CanFocus) Focus();
+            BeginCapture();
+            return true;
+        }
+
+        internal override void UiaFocusAction() { if (CanFocus) Focus(); }
+
         public bool StepMotion(double now)
         {
             bool live = false;
@@ -4655,6 +5168,17 @@ namespace WallpaperChanger
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            string name = UiaName(Text);
+            if (string.IsNullOrEmpty(name)) return base.UiaDescribe();
+            UiaInfo i = new UiaInfo(UiaControlType.Text);
+            i.Name = name;
+            i.HelpText = AccessibleDescription ?? "";
+            i.Enabled = Enabled;
+            return i;
         }
 
         public LabelStyle Style
@@ -4850,6 +5374,10 @@ namespace WallpaperChanger
 
         private int hotRow = -1;
         private int hotKill = -1;
+        private readonly Dictionary<string, UiaRowToggle> uiaToggles =
+            new Dictionary<string, UiaRowToggle>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, UiaRowRemove> uiaRemoves =
+            new Dictionary<string, UiaRowRemove>(StringComparer.OrdinalIgnoreCase);
 
         public event EventHandler Changed;
 
@@ -4858,6 +5386,130 @@ namespace WallpaperChanger
         public string EmptyText = "";
         public string PendingText = "";
         public string UnavailableText = "";
+
+        private int FindFolder(string folder)
+        {
+            for (int i = 0; i < folders.Count; i++)
+                if (string.Equals(folders[i], folder, StringComparison.OrdinalIgnoreCase)) return i;
+            return -1;
+        }
+
+        private sealed class UiaRowToggle : UiaVirtualElement
+        {
+            private readonly SourceList list;
+            private readonly string folder;
+            internal UiaRowToggle(SourceList list, string folder) : base(list) { this.list = list; this.folder = folder; }
+            internal override UiaInfo UiaDescribe()
+            {
+                int idx = list.FindFolder(folder);
+                if (idx < 0) return null;
+                UiaInfo i = new UiaInfo(UiaControlType.CheckBox);
+                i.Name = SourceNames.Display(folder);
+                string detail = folder;
+                int n = list.CountOf(folder);
+                string ct = list.IsPending(folder) ? list.PendingText : (n < 0 ? list.UnavailableText : Loc.F("src.row.count", n));
+                if (!string.IsNullOrEmpty(ct)) detail += " · " + ct;
+                i.HelpText = detail;
+                i.Patterns = UiaPatterns.Toggle;
+                i.Enabled = list.Enabled;
+                i.ToggleState = list.IsOn(folder) ? 1 : 0;
+                i.KeyboardFocusable = list.Enabled && list.Visible;
+                return i;
+            }
+            internal override Rectangle UiaBounds()
+            {
+                int idx = list.FindFolder(folder);
+                if (idx < 0) return Rectangle.Empty;
+                int rowH = Gfx.S(list, list.RowH);
+                int w = Math.Max(0, list.Width - list.KillW);
+                return list.RectangleToScreen(new Rectangle(0, idx * rowH, w, rowH));
+            }
+            internal override bool UiaToggle() { return list.ToggleRowForUia(folder); }
+            internal override void UiaFocus() { if (list.CanFocus) list.Focus(); }
+            internal override bool UiaHasFocus() { return false; }
+        }
+
+        private sealed class UiaRowRemove : UiaVirtualElement
+        {
+            private readonly SourceList list;
+            private readonly string folder;
+            internal UiaRowRemove(SourceList list, string folder) : base(list) { this.list = list; this.folder = folder; }
+            internal override UiaInfo UiaDescribe()
+            {
+                int idx = list.FindFolder(folder);
+                if (idx < 0) return null;
+                UiaInfo i = new UiaInfo(UiaControlType.Button);
+                i.Name = Loc.T("src.row.remove") + " " + SourceNames.Display(folder);
+                i.Patterns = UiaPatterns.Invoke;
+                i.Enabled = list.Enabled;
+                i.KeyboardFocusable = list.Enabled && list.Visible;
+                return i;
+            }
+            internal override Rectangle UiaBounds()
+            {
+                int idx = list.FindFolder(folder);
+                if (idx < 0) return Rectangle.Empty;
+                int rowH = Gfx.S(list, list.RowH);
+                int kw = list.KillW;
+                return list.RectangleToScreen(new Rectangle(list.Width - kw - Gfx.S(list, 2), idx * rowH + (rowH - kw) / 2, kw, kw));
+            }
+            internal override bool UiaInvoke() { return list.RemoveRowForUia(folder); }
+            internal override void UiaFocus() { if (list.CanFocus) list.Focus(); }
+            internal override bool UiaHasFocus() { return false; }
+        }
+
+        private void RaiseChanged()
+        {
+            EventHandler h = Changed;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        internal bool ToggleRowForUia(string folder)
+        {
+            if (!Enabled) return false;
+            int idx = FindFolder(folder);
+            if (idx < 0) return false;
+            string f = folders[idx];
+            bool currentlyOff = off.Contains(f);
+            if (!SetOnCore(f, currentlyOff)) return false;
+            RaiseChanged();
+            return true;
+        }
+
+        internal bool RemoveRowForUia(string folder)
+        {
+            if (!Enabled) return false;
+            int idx = FindFolder(folder);
+            if (idx < 0) return false;
+            RemoveAt(idx);
+            RaiseChanged();
+            return true;
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.List);
+            i.Name = UiaName(EmptyText);
+            i.HelpText = folders.Count == 0 ? EmptyText : (AccessibleDescription ?? "");
+            i.Enabled = Enabled;
+            return i;
+        }
+
+        internal override IList<IUiaElement> UiaVirtualChildren()
+        {
+            List<IUiaElement> list = new List<IUiaElement>(folders.Count * 2);
+            for (int k = 0; k < folders.Count; k++)
+            {
+                string f = folders[k];
+                UiaRowToggle t;
+                if (!uiaToggles.TryGetValue(f, out t)) { t = new UiaRowToggle(this, f); uiaToggles[f] = t; }
+                UiaRowRemove r;
+                if (!uiaRemoves.TryGetValue(f, out r)) { r = new UiaRowRemove(this, f); uiaRemoves[f] = r; }
+                list.Add(t);
+                list.Add(r);
+            }
+            return list;
+        }
 
         public SourceList()
         {
@@ -5181,18 +5833,9 @@ namespace WallpaperChanger
             int top = r * Gfx.S(this, RowH);
             Rectangle row = new Rectangle(0, top, Width, Gfx.S(this, RowH));
 
-            if (KillHit(row, e.X))
-            {
-                RemoveAt(r);
-            }
-            else
-            {
-                string f = folders[r];
-                bool currentlyOff = off.Contains(f);
-                SetOnCore(f, currentlyOff);
-            }
-            EventHandler h = Changed;
-            if (h != null) h(this, EventArgs.Empty);
+            string picked = folders[r];
+            if (KillHit(row, e.X)) RemoveRowForUia(picked);
+            else ToggleRowForUia(picked);
         }
 
         // ---- painting -------------------------------------------------------

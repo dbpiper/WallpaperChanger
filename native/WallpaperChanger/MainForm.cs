@@ -1437,6 +1437,27 @@ namespace WallpaperChanger
             // language. Avoids seeding a bogus "paused" line during
             // construction, when the rotate timer does not exist yet.
             RefreshStatusLine();
+
+            // ---- accessible names (same localized captions painted beside
+            // each self-drawn switch/dropdown, kept live across language changes)
+            if (rail != null)
+            {
+                rail.AccessibleName = Loc.T("a11y.nav");
+                rail.PauseAccessibleName = Loc.T("a11y.rotation");
+            }
+            if (cmbStyle != null) cmbStyle.AccessibleName = Loc.T("ov.strip.style");
+            if (cmbInterval != null) cmbInterval.AccessibleName = Loc.T("ov.strip.interval");
+            if (cmbOrder != null) cmbOrder.AccessibleName = Loc.T("ov.strip.order");
+            if (histList != null) histList.AccessibleName = Loc.T("hist.title");
+            if (srcList != null) srcList.AccessibleName = Loc.T("src.list.title");
+            if (swAutoStart != null) swAutoStart.AccessibleName = Loc.T("gen.startup.title");
+            if (swStartTray != null) swStartTray.AccessibleName = Loc.T("gen.startup.minimize");
+            if (swUpdateCheck != null) swUpdateCheck.AccessibleName = Loc.T("update.auto");
+            if (segTheme != null) segTheme.AccessibleName = Loc.T("gen.appearance");
+            if (cmbLang != null) cmbLang.AccessibleName = Loc.T("gen.language.title");
+            if (keyNext != null) keyNext.AccessibleName = Loc.T("a11y.hotkey.next");
+            if (keyPrev != null) keyPrev.AccessibleName = Loc.T("a11y.hotkey.prev");
+            if (barUpdate != null) barUpdate.AccessibleName = Loc.T("update.title");
         }
 
         // The bindings are not shown on the overview any more: they are edited

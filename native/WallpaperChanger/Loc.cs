@@ -250,6 +250,11 @@ namespace WallpaperChanger
             m["win.restore"] = "还原";
             m["win.close"] = "关闭";
             m["app.name"] = "WallpaperChanger";
+            m["a11y.nav"] = "页面导航";
+            m["a11y.rotation"] = "自动轮换";
+            m["a11y.hotkey.next"] = "下一张壁纸快捷键";
+            m["a11y.hotkey.prev"] = "上一张壁纸快捷键";
+            m["a11y.picker.grid"] = "壁纸网格";
             m["win.help"] = "帮助";
             m["ov.now.showing"] = "正在显示";
             m["ov.next"] = "下一张壁纸";
@@ -513,6 +518,11 @@ namespace WallpaperChanger
             m["win.restore"] = "Restore";
             m["win.close"] = "Close";
             m["app.name"] = "WallpaperChanger";
+            m["a11y.nav"] = "Navigation";
+            m["a11y.rotation"] = "Automatic rotation";
+            m["a11y.hotkey.next"] = "Next wallpaper hotkey";
+            m["a11y.hotkey.prev"] = "Previous wallpaper hotkey";
+            m["a11y.picker.grid"] = "Wallpaper grid";
             m["win.help"] = "Help";
             m["ov.now.showing"] = "Now showing";
             m["ov.next"] = "Next wallpaper";
@@ -776,6 +786,11 @@ namespace WallpaperChanger
             m["win.restore"] = "元に戻す";
             m["win.close"] = "閉じる";
             m["app.name"] = "WallpaperChanger";
+            m["a11y.nav"] = "ページナビゲーション";
+            m["a11y.rotation"] = "自動ローテーション";
+            m["a11y.hotkey.next"] = "次の壁紙のホットキー";
+            m["a11y.hotkey.prev"] = "前の壁紙のホットキー";
+            m["a11y.picker.grid"] = "壁紙グリッド";
             m["win.help"] = "ヘルプ";
             m["ov.now.showing"] = "表示中";
             m["ov.next"] = "次の壁紙";

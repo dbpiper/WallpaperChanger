@@ -166,6 +166,7 @@ namespace WallpaperChanger
 
             cmbSource = new ComboBox();
             cmbSource.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbSource.AccessibleName = Loc.T("picker.src.label");
             cmbSource.SetBounds(80, 12, 260, 26);
             // Cap the drop-down at roughly eight rows; beyond that the list
             // gets its own scrollbar instead of running down the whole screen.
@@ -203,6 +204,7 @@ namespace WallpaperChanger
             Controls.Add(filterFrame);
 
             txtFilter = new TextBox();
+            txtFilter.AccessibleName = Loc.T("picker.filter.hint");
             txtFilter.BorderStyle = BorderStyle.None;
             txtFilter.SetBounds(1, 1, 298, 26);
             txtFilter.TextChanged += delegate { OnFilterChanged(); };
@@ -231,6 +233,7 @@ namespace WallpaperChanger
             Controls.Add(lblSort);
 
             cmbSort = new KitDropdown();
+            cmbSort.AccessibleName = Loc.T("picker.sort.label");
             cmbSort.SetBounds(0, 12, 190, Theme.InputH);
             cmbSort.SelectedIndexChanged += delegate { OnSortChanged(); };
             Controls.Add(cmbSort);
@@ -244,6 +247,7 @@ namespace WallpaperChanger
             Controls.Add(lblCount);
 
             canvas = new PickerCanvas();
+            canvas.AccessibleName = Loc.T("a11y.picker.grid");
             canvas.TileToggled += OnCanvasTileToggled;
             canvas.SetBounds(14, 92, 400, 400);
             Controls.Add(canvas);
