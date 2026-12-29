@@ -389,6 +389,17 @@ namespace WallpaperChanger
             }
         }
 
+        // Switching per-display rotation on at runtime leaves every active
+        // monitor with its own track. A track that already has history keeps
+        // it (in shared mode every track mirrored the same wallpapers); an
+        // empty one is seeded with what that monitor is actually showing.
+        //
+        // Nothing is copied from the primary track any more. Copying it used
+        // to hand the secondary the primary's shuffled deck and cursor, so
+        // both monitors walked the same deck one step apart: every Next gave
+        // display A the wallpaper display B had just left. The deck is dropped
+        // too - a track that inherited one from shared mirroring has to
+        // shuffle its own on the next fresh pick.
         private void InitializeIndependentTracks()
         {
             if (!UseIndependentMode) return;
@@ -396,8 +407,23 @@ namespace WallpaperChanger
             {
                 if (m == null || string.IsNullOrEmpty(m.Id)) continue;
                 DisplayTrack tr = FindTrackById(m.Id);
-                if (tr != null && !ReferenceEquals(tr, primaryTrack) && !tr.Initialized)
-                    CopyTrackState(primaryTrack, tr);
+                if (tr == null || ReferenceEquals(tr, primaryTrack)) continue;
+                if (tr.History.Count == 0)
+                {
+                    string cur = null;
+                    if (!Program.TestMode && !Program.DiagnosticRun)
+                        cur = WallpaperEngine.GetMonitorWallpaper(m.Id);
+                    if (string.IsNullOrEmpty(cur)) cur = tr.LastApplied;
+                    if (string.IsNullOrEmpty(cur)) cur = primaryTrack.LastApplied;
+                    if (!string.IsNullOrEmpty(cur) && File.Exists(cur))
+                    {
+                        PushTrackHistory(tr, cur);
+                        tr.LastApplied = cur;
+                    }
+                }
+                tr.WorkList.Clear();
+                tr.WorkIndex = 0;
+                tr.Initialized = true;
             }
         }
 
@@ -859,11 +885,13 @@ namespace WallpaperChanger
                                 Redo = true,
                                 PoolCount = poolCount > 0 ? poolCount : tr.LastTotal
                             });
-                            used.Add(redoPath);
+                            used.Add(NormPath(redoPath));
                             continue;
                         }
                         if (pool == null) continue;
-                        string picked = PickFreshForTrack(tr, pool, used);
+                        HashSet<string> excluded = new HashSet<string>(used, StringComparer.OrdinalIgnoreCase);
+                        AddCurrentWallpapersToExcluded(excluded, tr, snapshot);
+                        string picked = PickFreshForTrack(tr, pool, excluded);
                         if (picked == null) continue;
                         plans.Add(new RoundPlan
                         {
@@ -872,7 +900,7 @@ namespace WallpaperChanger
                             Path = picked,
                             PoolCount = poolCount
                         });
-                        used.Add(picked);
+                        used.Add(NormPath(picked));
                     }
                 }
                 catch (Exception ex)
@@ -894,6 +922,44 @@ namespace WallpaperChanger
                 }
                 ApplyIndependentPlans(plans);
             });
+        }
+
+        // Canonical form for the exclusion sets: tracks store full paths
+        // (PushTrackHistory/Commit run Path.GetFullPath, which also expands
+        // 8.3 aliases), while a scan can hand back the folder exactly as it
+        // was configured, so both sides have to be compared in one spelling.
+        private static string NormPath(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return p ?? "";
+            try { return Path.GetFullPath(p); }
+            catch { return p; }
+        }
+
+        // Wallpapers that are on screen right now: this display's own and every
+        // other display's. A fresh pick must steer clear of both - re-picking
+        // its own is not a "next" at all, and handing display A the picture
+        // display B is showing means that, once B moves on in the same round,
+        // A is left showing what B had a moment ago. Only current wallpapers
+        // are blocked (not a monitor's whole history): with a small pool,
+        // blocking everything another screen ever showed leaves no candidate.
+        private void AddCurrentWallpapersToExcluded(HashSet<string> excluded, DisplayTrack self,
+            List<MonitorInfo> snapshot)
+        {
+            if (excluded == null) return;
+            if (self != null)
+            {
+                string own = self.History.Count > 0 ? self.History[self.History.Count - 1] : self.LastApplied;
+                if (!string.IsNullOrEmpty(own)) excluded.Add(NormPath(own));
+            }
+            if (snapshot == null) return;
+            foreach (MonitorInfo m in snapshot)
+            {
+                if (m == null || string.IsNullOrEmpty(m.Id)) continue;
+                DisplayTrack tr = FindTrackById(m.Id);
+                if (tr == null || ReferenceEquals(tr, self)) continue;
+                string cur = tr.History.Count > 0 ? tr.History[tr.History.Count - 1] : tr.LastApplied;
+                if (!string.IsNullOrEmpty(cur)) excluded.Add(NormPath(cur));
+            }
         }
 
         internal static bool SamePool(List<string> a, List<string> b)
@@ -931,7 +997,7 @@ namespace WallpaperChanger
                     tr.WorkIndex = (tr.WorkIndex + 1) % tr.WorkList.Count;
                     string p = tr.WorkList[deckAt];
                     if (fallback == null) fallback = p;
-                    if (excluded == null || !excluded.Contains(p)) return p;
+                    if (excluded == null || !excluded.Contains(NormPath(p))) return p;
                 }
                 return fallback;
             }
@@ -939,14 +1005,14 @@ namespace WallpaperChanger
             List<string> ordered = SortByModTime(imgs, Config.RotateOrder == 1);
             string candidate = NextInOrder(ordered, tr.LastApplied);
             if (candidate == null) return null;
-            if (excluded == null || !excluded.Contains(candidate)) return candidate;
+            if (excluded == null || !excluded.Contains(NormPath(candidate))) return candidate;
             int at = ordered.IndexOf(candidate);
             if (at >= 0)
             {
                 for (int step = 1; step < ordered.Count; step++)
                 {
                     string p = ordered[(at + step) % ordered.Count];
-                    if (!excluded.Contains(p)) return p;
+                    if (!excluded.Contains(NormPath(p))) return p;
                 }
             }
             return candidate;
@@ -1024,7 +1090,9 @@ namespace WallpaperChanger
                             });
                             return;
                         }
-                        string picked = PickFreshForTrack(tr, pool, null);
+                        HashSet<string> excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        AddCurrentWallpapersToExcluded(excluded, tr, snapshot);
+                        string picked = PickFreshForTrack(tr, pool, excluded);
                         if (picked == null)
                         {
                             SafeUi(delegate

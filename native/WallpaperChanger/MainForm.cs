@@ -336,21 +336,33 @@ namespace WallpaperChanger
             WallpaperEngine.EnsureAutoAccentDisabled();
 
             // Remember the wallpaper that was up at startup as the oldest
-            // "previous" target, so going back can reach it. Test mode never
-            // reads the real desktop.
+            // "previous" target, so going back can reach it. In independent
+            // mode the primary track was already seeded with its own monitor's
+            // wallpaper (SeedStartupDisplayWallpapers); the shell's list is in
+            // arbitrary monitor order, so taking its first entry here could
+            // push another monitor's picture into the primary track and make
+            // "previous" on the primary display land on the other screen's
+            // wallpaper. Test mode never reads the real desktop.
             if (!Program.TestMode)
             {
                 try
                 {
-                    List<string> startWalls = WallpaperEngine.GetCurrentWallpaperPaths();
-                    foreach (string p in startWalls)
+                    string cur = null;
+                    if (UseIndependentMode && primaryTrack != null && !string.IsNullOrEmpty(primaryTrack.MonitorId))
+                        cur = WallpaperEngine.GetMonitorWallpaper(primaryTrack.MonitorId);
+                    if (string.IsNullOrEmpty(cur))
                     {
-                        if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                        List<string> startWalls = WallpaperEngine.GetCurrentWallpaperPaths();
+                        foreach (string p in startWalls)
                         {
-                            PushHistory(p);
-                            break;
+                            if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                            {
+                                cur = p;
+                                break;
+                            }
                         }
                     }
+                    if (!string.IsNullOrEmpty(cur) && File.Exists(cur)) PushHistory(cur);
                 }
                 catch
                 {

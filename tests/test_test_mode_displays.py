@@ -153,6 +153,55 @@ class DisplayTests(unittest.TestCase):
             self.assertEqual(st["displays"]["items"][0]["current"],
                              st["displays"]["items"][1]["current"])
 
+    def test_independent_tracks_do_not_reuse_other_displays_wallpapers(self):
+        # Switching shared -> independent after the shared rotation already
+        # built a deck used to copy that deck, cursor and history into the
+        # secondary track, so both monitors walked one deck a step apart and
+        # display A kept landing on the wallpaper display B had just left.
+        tmp = Path(tempfile.mkdtemp(prefix="wc-displays-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        fixtures = tmp / "shots"
+        fixtures.mkdir(parents=True, exist_ok=True)
+        for i in range(14):
+            h.make_png(fixtures / f"wall{i:02d}.png", color=(30 + 16 * i, 100, 180))
+        with h.TestProcess(seed_text=self._seed(fixtures), fixtures_dir=fixtures) as tp:
+            self._wait_counts(tp, 14)
+            self._ok(tp.action("simulate.monitors", {"count": 2}))
+            self._ok(tp.action("page.show", {"page": 0}))
+            # One shared-mode Next first: this fills the primary's deck and
+            # mirrors it onto every other track.
+            self._ok(tp.action("ui.click", {"target": "overview.next"}, wait_ms=5000))
+            self._ok(tp.action("page.show", {"page": 3}))
+            j = self._ok(tp.action("ui.select", {"target": "display.mode", "index": 1}))
+            self.assertEqual(j["state"]["displays"]["historyTracks"], 2)
+            self._ok(tp.action("page.show", {"page": 0}))
+
+            applied = [[], []]
+            for _ in range(5):
+                before = tp.state().json["displays"]["items"]
+                prev_cur = [str(Path(before[0]["current"]).resolve()),
+                            str(Path(before[1]["current"]).resolve())]
+                j = self._ok(tp.action("ui.click", {"target": "overview.next"}, wait_ms=5000))
+                items = j["state"]["displays"]["items"]
+                cur = [str(Path(items[0]["current"]).resolve()),
+                       str(Path(items[1]["current"]).resolve())]
+                self.assertNotEqual(cur[0], cur[1], (prev_cur, cur))
+                # Each display moves on, and never lands on the wallpaper the
+                # other display was showing (which is what display A used to
+                # end up with: display B's previous wallpaper).
+                self.assertNotEqual(cur[0], prev_cur[0])
+                self.assertNotEqual(cur[1], prev_cur[1])
+                self.assertNotEqual(cur[0], prev_cur[1], (prev_cur, cur))
+                self.assertNotEqual(cur[1], prev_cur[0], (prev_cur, cur))
+                applied[0].append(cur[0])
+                applied[1].append(cur[1])
+            # Neither display trails the other's previous round either.
+            for k in range(1, len(applied[0])):
+                self.assertNotEqual(applied[0][k], applied[1][k - 1], applied)
+                self.assertNotEqual(applied[1][k], applied[0][k - 1], applied)
+            self.assertNotEqual(len(set(applied[0])), 1, applied)
+            self.assertNotEqual(len(set(applied[1])), 1, applied)
+
     def test_independent_sequential_updates_one_display_per_step(self):
         fixtures = self._fixture_dir(3)
         with h.TestProcess(seed_text=self._seed(fixtures), fixtures_dir=fixtures) as tp:
