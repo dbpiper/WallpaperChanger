@@ -68,7 +68,7 @@ namespace WallpaperChanger
                     w.WriteBoolean("visible", form.Visible);
                     w.WriteNumber("page", form.Test_CurrentPage);
                     w.WriteStartArray("pageTitles");
-                    for (int i = 0; i < 3; i++) w.WriteStringValue(form.Test_PageTitle(i));
+                    for (int i = 0; i < form.Test_PageCount; i++) w.WriteStringValue(form.Test_PageTitle(i));
                     w.WriteEndArray();
                     w.WriteStartObject("labels");
                     w.WriteString("manualBadge", form.Test_ManualBadgeText);
@@ -104,6 +104,40 @@ namespace WallpaperChanger
                     w.WriteNumber("hotkeyPrev", Config.HotkeyPrev);
                     w.WriteBoolean("recursive", Config.Recursive);
                     w.WriteString("lastApplied", Config.LastApplied ?? "");
+                    w.WriteNumber("displayMode", Config.DisplayMode);
+                    w.WriteNumber("displayUpdate", Config.DisplayUpdate);
+                    w.WriteString("displayNext", Config.DisplayNext ?? "");
+                    w.WriteStartObject("monitorLastApplied");
+                    foreach (KeyValuePair<string, string> kv in Config.MonitorLastApplied)
+                    {
+                        w.WriteString(kv.Key, kv.Value ?? "");
+                    }
+                    w.WriteEndObject();
+                    w.WriteEndObject();
+
+                    w.WriteStartObject("displays");
+                    List<MainForm.TestDisplayRow> displayRows = form.Test_DisplayRows();
+                    w.WriteNumber("count", displayRows.Count);
+                    w.WriteBoolean("available", displayRows.Count >= 2);
+                    w.WriteBoolean("navEnabled", form.Test_DisplayNavEnabled);
+                    w.WriteNumber("cards", form.Test_DisplayCardCount);
+                    w.WriteNumber("historyTracks", form.Test_HistoryTrackCount);
+                    w.WriteStartArray("items");
+                    foreach (MainForm.TestDisplayRow d in displayRows)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("id", d.Id);
+                        w.WriteBoolean("primary", d.Primary);
+                        w.WriteNumber("width", d.Width);
+                        w.WriteNumber("height", d.Height);
+                        if (d.Current == null) w.WriteNull("current");
+                        else w.WriteString("current", d.Current);
+                        w.WriteString("lastApplied", d.LastApplied ?? "");
+                        WriteStringArray(w, "history", d.History);
+                        WriteStringArray(w, "forward", d.Forward);
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
                     w.WriteEndObject();
 
                     w.WriteStartObject("rotation");
@@ -158,6 +192,8 @@ namespace WallpaperChanger
                     if (apply.Last != null)
                     {
                         w.WriteStartObject("last");
+                        if (!string.IsNullOrEmpty(apply.Last.MonitorId))
+                            w.WriteString("monitor", apply.Last.MonitorId);
                         w.WriteString("path", apply.Last.Path);
                         w.WriteString("style", apply.Last.Style);
                         w.WriteBoolean("ok", apply.Last.Ok);
@@ -168,6 +204,19 @@ namespace WallpaperChanger
                     {
                         w.WriteNull("last");
                     }
+                    w.WriteStartArray("calls");
+                    if (apply.Calls != null)
+                    {
+                        foreach (TestDryRun.LastApply c in apply.Calls)
+                        {
+                            w.WriteStartObject();
+                            if (!string.IsNullOrEmpty(c.MonitorId)) w.WriteString("monitor", c.MonitorId);
+                            w.WriteString("path", c.Path);
+                            w.WriteBoolean("ok", c.Ok);
+                            w.WriteEndObject();
+                        }
+                    }
+                    w.WriteEndArray();
                     w.WriteEndObject();
 
                     w.WriteEndObject();

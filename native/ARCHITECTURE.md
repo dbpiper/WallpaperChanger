@@ -4,7 +4,7 @@
 
 ## 分层
 
-- **应用层**：`MainForm.cs`（主窗、三页、轮换、更新卡片）、`ManualPickerForm.cs` + `PickerCanvas.cs`（手动选择器）、`Loc.cs`、`Theme.cs`、`Config.cs`、`WallpaperEngine.cs`、`Updater.cs`、`UpdatePromptForm.cs`、`ThumbCache.cs`、`ImageScanner.cs`、`HotkeyManager.cs`、`Helpers.cs`、`Motion.cs`。
+- **应用层**：`MainForm.cs`（主窗、原三页、轮换、更新卡片）、`Displays.cs` + `MainForm.Displays.cs`（显示器拓扑/策略/每屏轨道/显示器页）、`ManualPickerForm.cs` + `PickerCanvas.cs`（手动选择器）、`Loc.cs`、`Theme.cs`、`Config.cs`、`WallpaperEngine.cs`、`Updater.cs`、`UpdatePromptForm.cs`、`ThumbCache.cs`、`ImageScanner.cs`、`HotkeyManager.cs`、`Helpers.cs`、`Motion.cs`。
 - **`UiKit.cs`**：自绘控件与 `Gfx`（DPI 缩放、文本、焦点环）、`IconPainter`、卡片、按钮、下拉、开关、导航栏、历史列表、预览框等。
 - **`Shim\*.cs`**：手写 WinForms/Drawing 兼容层（`Control`/`Form`/`Application`/`NativeControls`/`Menus`/`Dialogs`/`Drawing`/`GdiPlus`/`Wic`/`Win32`/`TextRenderer`/`Misc`），让应用层继续用熟悉类型但不依赖 WinForms/WPF 运行时。
 - **`TestMode\*.cs`**：显式 `--test-mode` 进程内测试宿主（回环 HTTP、令牌认证、dry-run、沙箱状态）。
@@ -31,6 +31,14 @@
 - 路径/样式：非 Span 先 SPI，无证据才 COM（异步约 250ms），再无证据 SPI fallback；Span 直接 COM。逐台 `SetWallpaper` + `TrySetPosition`；`count==0`/Span 用空 monitorID；`WallpaperStyle{Fill,Fit,Stretch,Tile,Center,Span}` → DWP + 注册表 `WallpaperStyle/TileWallpaper`（字符串）。
 - COM 每次新建、不 `Marshal.ReleaseComObject`；`MeasureTrace` 静态可变（并发 `Apply` 互踩）。
 - 自动主题色：`EnsureAutoAccentDisabled()` 写 `HKCU\Control Panel\Desktop\AutoColorization=0`（安装器同步写、卸载删值；正常启动与 `Apply` 均检查），避免每次换壁纸时 Windows 重算主题色造成整机卡顿与提示音。`TestMode`/`DiagnosticRun` 不碰真实注册表。
+
+## 多显示器 / 显示器配置（`Displays.cs`、`MainForm.Displays.cs`）
+
+- **枚举与过滤**：`DisplayTopology.Discover()` 用 `IDesktopWallpaper.GetMonitorDevicePathAt/GetMonitorRECT`（`GetMonitorRECT` 是槽 7）取 shell 显示器，再与 `EnumDisplayMonitors` 的活动矩形匹配；空 ID、非零外矩形、重复项和没有活动 GDI 桌面的幽灵项过滤掉，活动虚拟/远程显示器保留。身份键是 shell 设备路径，不用 `\\.\DISPLAYn` 或序号；主屏按 GDI primary 标记，变更时 `primaryTrack` 跟随。
+- **策略不变量**：`display_mode=0 共用 / 1 独立`，`display_update=0 同时 / 1 依次`。`DisplayPolicy.Normalize` 保证共用只能是同时；`UseIndependentMode` 另要求活动显示器 ≥2 且样式不是 `Span`。单屏期间保留已存设置，导航第 4 项与显示器页控件禁用；页面编号追加为 3，旧 0/1/2 不变。
+- **写入**：共用/Span 仍走原 `WallpaperEngine.Apply`。独立模式只走 `ApplyMonitor(monitorId, path, style)`：不调用全局 SPI，`SetPosition` 在 vtable 里只有一个 `DESKTOP_WALLPAPER_POSITION` 参数（旧实现多传 monitorId 是错的，已修正）；已显示目标图按 no-op 成功。单屏写入不更新全局 `TranscodedWallpaper`（实测哈希不变），成功证据是目标 monitor 的 `GetWallpaper` read-back 两次稳定指向目标并跨 120ms 值守窗口；失败不改该显示器游标，失败原因写日志。
+- **轮换与历史**：`DisplayTrack` 存每台自己的 `History/Forward/LastApplied/WorkList/HistHi`。主显示器轨道通过 `primaryTrack` 暴露为原 `history/forward/lastApplied` 属性，旧共用逻辑直接操作它；共用成功时 `MirrorSharedTracks` 把时间线同步到所有活动轨道。独立模式同时更新时一次扫描快照、同轮排除已选图后写入全部显示器，某台失败只跳过该台；依次更新时每次下一张/上一张/定时只操作一台（`sequentialCursor` 按 A→B→C 循环，`display_next=` 持久化下一台 monitorId 使重启续走，失败不推进游标，上一张回退最近更新的一台），其余显示器不动。启动时 `SeedStartupDisplayWallpapers` 从壳的 `GetWallpaper` 为每个活动显示器回填当前壁纸到其轨道（测试/诊断跳过），避免第二台历史与预览为空。概览独立模式在第一条主轨道下每条额外显示器加一个 `HistoryList`（最多 5 格，底层仍 300 条）；点某条轨道只切该显示器。显示器页顶部是单行横排的紧凑预览卡（每张约 224×126，随显示器数量收窄），策略卡在下。
+- **拓扑刷新**：`WM_DISPLAYCHANGE` 防抖 300ms，忙碌时延后到本轮结束；`ScheduleTopologyRefresh` 重建卡片/轨道但不删离线轨道的游标。`TestMode` 用 `TestHooks.MonitorOverride`/`MonitorApplyOverride` + `simulate.monitors` 提供假拓扑。
 
 ## 扫描 / 缩略图
 
@@ -65,4 +73,4 @@
 
 ## 测试接缝
 
-`--test-mode --test-ready-file <绝对路径>` 起隐藏的真实 `MainForm`，回环 HTTP + 令牌 + dry-run，不碰真实配置/桌面/启动项/热键；协议、动作、隔离与扩展步骤见 `docs\test-mode.md`。旧 slash 诊断（`/cfgtest` 等）仍可用，均由 Main 统一沙箱。
+`--test-mode --test-ready-file <绝对路径>` 起隐藏的真实 `MainForm`，回环 HTTP + 令牌 + dry-run，不碰真实配置/桌面/启动项/热键；启动默认注入单台假显示器，`simulate.monitors` 可切成 1..4 台。协议、动作、隔离与扩展步骤见 `docs\test-mode.md`。旧 slash 诊断（`/cfgtest` 等）仍可用，均由 Main 统一沙箱；`/dpiwindow` 的 page 0..3 可用第 9 个参数 `independent` 预览多历史轨道。

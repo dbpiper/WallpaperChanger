@@ -8,6 +8,8 @@ namespace WallpaperChanger
     internal static class TestHooks
     {
         public static volatile Func<string, WallpaperStyle, bool> ApplyOverride;
+        public static volatile Func<string, string, WallpaperStyle, bool> MonitorApplyOverride;
+        public static volatile System.Collections.Generic.List<MonitorInfo> MonitorOverride;
         public static volatile string ThumbCacheDir;
         // Called by the thread that has claimed a thumbnail key, before it
         // decodes; lets /cfgtest hold one generation in flight on purpose.
@@ -19,6 +21,8 @@ namespace WallpaperChanger
         internal static void Reset()
         {
             ApplyOverride = null;
+            MonitorApplyOverride = null;
+            MonitorOverride = null;
             ThumbCacheDir = null;
             ThumbGenerateGate = null;
             ThumbGenerateDelayMs = 0;

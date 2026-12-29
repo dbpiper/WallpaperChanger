@@ -107,6 +107,10 @@ namespace WallpaperChanger
 
                 TestDryRun dryRun = new TestDryRun();
                 TestHooks.ApplyOverride = dryRun.Apply;
+                TestHooks.MonitorApplyOverride = dryRun.ApplyMonitor;
+                // Tests must be deterministic on every machine: start with one
+                // mock monitor and let an action grow the topology.
+                TestHooks.MonitorOverride = DisplayTopology.Fake(1);
                 session = BuildSession(opt, sandboxDir, token, dryRun);
                 session.AttachForm();
                 server = new TestHttpServer(session, opt.Port, token);
@@ -242,6 +246,8 @@ namespace WallpaperChanger
                 if (!TestPaths.Validate(Config.LastApplied, sandboxDir, fixturesDir, out full, out code, out message))
                     return false;
             }
+            if (!ValidatePathList(Config.MonitorLastApplied.Values, sandboxDir, fixturesDir))
+                return false;
             return true;
         }
 

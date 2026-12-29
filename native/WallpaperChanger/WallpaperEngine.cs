@@ -40,7 +40,8 @@ namespace WallpaperChanger
             string GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID);
             void GetMonitorDevicePathAt(uint monitorIndex, out IntPtr monitorID);
             void GetMonitorDevicePathCount(out uint count);
-            void SetPosition(string monitorID, int position);
+            int GetMonitorRECT(string monitorID, out RECT displayRect);
+            void SetPosition(int position);
         }
 
         private sealed unsafe class DesktopWallpaperCom : IDesktopWallpaper
@@ -89,15 +90,24 @@ namespace WallpaperChanger
                 if (hr < 0) Marshal.ThrowExceptionForHR(hr);
             }
 
-            // DESKTOP_WALLPAPER_POSITION is passed as int; see the original
-            // note: the enum overload tripped the marshaler.
-            public void SetPosition(string monitorID, int position)
+            public int GetMonitorRECT(string monitorID, out RECT displayRect)
             {
                 fixed (char* m = monitorID)
                 {
-                    int hr = ((delegate* unmanaged[Stdcall]<IntPtr, char*, int, int>)Slot(10))(_punk, m, position);
-                    if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+                    RECT rect;
+                    int hr = ((delegate* unmanaged[Stdcall]<IntPtr, char*, out RECT, int>)Slot(7))(_punk, m, out rect);
+                    displayRect = rect;
+                    return hr;
                 }
+            }
+
+            // DESKTOP_WALLPAPER_POSITION is passed as int; see the original
+            // note: the enum overload tripped the marshaler. The interface has
+            // no per-monitor position parameter, so this is one global call.
+            public void SetPosition(int position)
+            {
+                int hr = ((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(10))(_punk, position);
+                if (hr < 0) Marshal.ThrowExceptionForHR(hr);
             }
         }
 
@@ -208,7 +218,7 @@ namespace WallpaperChanger
                     // empty monitor id = whole virtual desktop (span across monitors)
                     dw.SetWallpaper("", imagePath);
                     Mark(trace, sw, "set");
-                    TrySetPosition(dw, "", ToDWP(style), trace, sw, "sp");
+                    TrySetPosition(dw, ToDWP(style), trace, sw, "sp");
                 }
                 else
                 {
@@ -230,7 +240,7 @@ namespace WallpaperChanger
                             Marshal.FreeCoTaskMem(idPtr);
                             dw.SetWallpaper(id, imagePath);
                             Mark(trace, sw, "set" + i);
-                            TrySetPosition(dw, id, ToDWP(style), trace, sw, "pos" + i);
+                            TrySetPosition(dw, ToDWP(style), trace, sw, "pos" + i);
                         }
                     }
                 }
@@ -455,12 +465,12 @@ namespace WallpaperChanger
         // either way and the style is written to the registry, so a refusal
         // here is recorded and stepped over - it must never cost a second
         // full application of the image.
-        private static void TrySetPosition(IDesktopWallpaper dw, string monitorId, DWP position,
+        private static void TrySetPosition(IDesktopWallpaper dw, DWP position,
             List<string> trace, System.Diagnostics.Stopwatch sw, string tag)
         {
             try
             {
-                dw.SetPosition(monitorId, (int)position);
+                dw.SetPosition((int)position);
                 Mark(trace, sw, tag);
             }
             catch (Exception ex)
@@ -628,6 +638,148 @@ namespace WallpaperChanger
             {
             }
             return result;
+        }
+
+        // Active shell monitors only. GetMonitorRECT returns S_FALSE and an
+        // empty rectangle for a detached monitor that the shell still keeps a
+        // wallpaper assignment for; those must never become timeline slots.
+        internal static List<ShellMonitor> GetMonitorDevices()
+        {
+            List<ShellMonitor> result = new List<ShellMonitor>();
+            try
+            {
+                IDesktopWallpaper dw = CreateDesktopWallpaper();
+                if (dw == null) return result;
+                uint count;
+                dw.GetMonitorDevicePathCount(out count);
+                HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (uint i = 0; i < count; i++)
+                {
+                    IntPtr idPtr;
+                    dw.GetMonitorDevicePathAt(i, out idPtr);
+                    string id = idPtr == IntPtr.Zero ? null : Marshal.PtrToStringUni(idPtr);
+                    if (idPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(idPtr);
+                    if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
+                    RECT r;
+                    int hr = dw.GetMonitorRECT(id, out r);
+                    if (hr != 0 || r.Right <= r.Left || r.Bottom <= r.Top) continue;
+                    result.Add(new ShellMonitor
+                    {
+                        Id = id,
+                        Left = r.Left,
+                        Top = r.Top,
+                        Right = r.Right,
+                        Bottom = r.Bottom
+                    });
+                }
+            }
+            catch
+            {
+            }
+            return result;
+        }
+
+        public static string GetMonitorWallpaper(string monitorId)
+        {
+            if (string.IsNullOrEmpty(monitorId)) return null;
+            try
+            {
+                IDesktopWallpaper dw = CreateDesktopWallpaper();
+                if (dw == null) return null;
+                return dw.GetWallpaper(monitorId);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string SafeGetWallpaper(IDesktopWallpaper dw, string monitorId)
+        {
+            try { return dw.GetWallpaper(monitorId); }
+            catch { return null; }
+        }
+
+        // Write one active monitor without touching any other monitor. SPI is
+        // deliberately absent here: it can only target the whole desktop.
+        public static bool ApplyMonitor(string monitorId, string imagePath, WallpaperStyle style)
+        {
+            if (TestHooks.MonitorApplyOverride != null)
+                return TestHooks.MonitorApplyOverride(monitorId, imagePath, style);
+            if (string.IsNullOrEmpty(monitorId) || string.IsNullOrEmpty(imagePath)
+                || !System.IO.File.Exists(imagePath)) return false;
+
+            EnsureAutoAccentDisabled();
+            try
+            {
+                IDesktopWallpaper dw = CreateDesktopWallpaper();
+                if (dw == null) return false;
+                // Writing the picture that is already there would produce no
+                // observable change and cannot satisfy the evidence predicate.
+                if (SameFile(SafeGetWallpaper(dw, monitorId), imagePath))
+                {
+                    TrySetPosition(dw, ToDWP(style), null, null, "pos-noop");
+                    return true;
+                }
+
+                NotifySettingChange();
+                dw.SetWallpaper(monitorId, imagePath);
+                TrySetPosition(dw, ToDWP(style), null, null, "pos");
+                PersistStyleRegistry(style);
+                NotifySettingChange();
+                bool ok = VerifyMonitorApplied(dw, monitorId, imagePath);
+                if (!ok) Log.Write("applymonitor: verify failed for " + monitorId);
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("applymonitor: error for " + monitorId + ": " + ex.Message);
+                return false;
+            }
+        }
+
+        // The global transcode file is the shell's composed desktop output.
+        // A per-monitor write must change it once, or it is not evidence that
+        // the desktop repainted (a read-back alone can name the new file while
+        // the screen still shows the old one). Require the target read-back to
+        // stay on the target across two stable polls as well.
+        // Per-monitor writes do not refresh the global TranscodedWallpaper
+        // (measured on Windows 11 24H2: SetWallpaper changed the display and
+        // GetWallpaper read-back while the transcode hash stayed identical),
+        // so the shared-desktop hash rule cannot be used here. Evidence is the
+        // target monitor's read-back naming the image on two polls spanning a
+        // short settle window; a rejected write leaves the old path in place.
+        private static bool VerifyMonitorApplied(IDesktopWallpaper dw, string monitorId,
+            string imagePath)
+        {
+            System.Diagnostics.Stopwatch wait = System.Diagnostics.Stopwatch.StartNew();
+            bool previousOk = false;
+            long previousAt = 0;
+            bool sawPath = false;
+            while (true)
+            {
+                bool pathOk = SameFile(SafeGetWallpaper(dw, monitorId), imagePath);
+                if (pathOk)
+                {
+                    sawPath = true;
+                    if (previousOk && wait.ElapsedMilliseconds - previousAt >= 120) return true;
+                    if (!previousOk)
+                    {
+                        previousOk = true;
+                        previousAt = wait.ElapsedMilliseconds;
+                    }
+                }
+                else
+                {
+                    previousOk = false;
+                }
+                if (wait.ElapsedMilliseconds >= ComVerifyWaitMs)
+                {
+                    Log.Write("applymonitor: path=" + sawPath);
+                    return false;
+                }
+                Thread.Sleep(40);
+            }
         }
 
         // Turn off Windows' "Automatically pick an accent color from my

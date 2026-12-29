@@ -257,6 +257,36 @@ namespace WallpaperChanger
         // which is also how a config written before this key existed reads.
         public static string LastApplied = "";
 
+        // Multi-monitor policy. display_mode: 0 shared, 1 independent;
+        // display_update: 0 together, 1 sequential. The only valid sequential
+        // state is independent, so Load() normalises contradictions to 0.
+        public static int DisplayMode = DisplayPolicy.Shared;
+        public static int DisplayUpdate = DisplayPolicy.Together;
+
+        // Per-monitor resume cursor keyed by the shell monitor device path.
+        // Only successful writes update it. Values are stored encoded so a
+        // path's trailing spaces, '=' and non-ASCII characters round-trip.
+        public static Dictionary<string, string> MonitorLastApplied =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // Monitor id the next sequential step targets, so a restart resumes
+        // the A -> B -> C cycle instead of starting over on the primary.
+        public static string DisplayNext = "";
+
+        public static string GetMonitorLastApplied(string monitorId)
+        {
+            string v;
+            if (!string.IsNullOrEmpty(monitorId)
+                && MonitorLastApplied.TryGetValue(monitorId, out v)) return v ?? "";
+            return "";
+        }
+
+        public static void SetMonitorLastApplied(string monitorId, string path)
+        {
+            if (string.IsNullOrEmpty(monitorId) || string.IsNullOrEmpty(path)) return;
+            MonitorLastApplied[monitorId] = path;
+        }
+
         // Wallpaper sources the user temporarily turned off in the source
         // manager. A disabled source is skipped by every scan, so its images
         // never enter rotation, but it keeps its slot in Folders and its
@@ -322,6 +352,10 @@ namespace WallpaperChanger
 
         public static void Load()
         {
+            DisplayMode = DisplayPolicy.Shared;
+            DisplayUpdate = DisplayPolicy.Together;
+            MonitorLastApplied.Clear();
+            DisplayNext = "";
             try
             {
                 if (!File.Exists(ConfigPath)) return;
@@ -329,6 +363,7 @@ namespace WallpaperChanger
                 List<string> folderList = new List<string>();
                 List<string> pickedList = new List<string>();
                 List<string> disabledList = new List<string>();
+                List<string> displayLastList = new List<string>();
                 foreach (string rawLine in File.ReadAllLines(ConfigPath, Encoding.UTF8))
                 {
                     // TrimEnd('\r') only: the whole-line Trim() below used to eat
@@ -364,6 +399,10 @@ namespace WallpaperChanger
                     else if (string.Equals(key, "disabled", StringComparison.OrdinalIgnoreCase))
                     {
                         if (val.Length > 0) disabledList.Add(val);
+                    }
+                    else if (string.Equals(key, "display_last", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (val.Length > 0) displayLastList.Add(val);
                     }
                     else
                     {
@@ -421,6 +460,51 @@ namespace WallpaperChanger
                 // blank value means "no record".
                 if (single.TryGetValue("last_applied", out v))
                     LastApplied = v.Length > 0 ? v.TrimEnd('\r') : "";
+                int displayMode = DisplayMode;
+                int displayUpdate = DisplayUpdate;
+                if (single.TryGetValue("display_mode", out v) && int.TryParse(v, out displayMode))
+                {
+                }
+                else
+                {
+                    displayMode = DisplayPolicy.Shared;
+                }
+                if (single.TryGetValue("display_update", out v) && int.TryParse(v, out displayUpdate))
+                {
+                }
+                else
+                {
+                    displayUpdate = DisplayPolicy.Together;
+                }
+                DisplayPolicy.Normalize(ref displayMode, ref displayUpdate);
+                DisplayMode = displayMode;
+                DisplayUpdate = displayUpdate;
+                if (single.TryGetValue("display_next", out v) && v.Length > 0)
+                {
+                    try { DisplayNext = Uri.UnescapeDataString(v); }
+                    catch { DisplayNext = ""; }
+                }
+                if (DisplayMode != DisplayPolicy.Independent
+                    || DisplayUpdate != DisplayPolicy.Sequential)
+                {
+                    DisplayNext = "";
+                }
+                foreach (string entry in displayLastList)
+                {
+                    int bar = entry.IndexOf('|');
+                    if (bar <= 0 || bar >= entry.Length - 1) continue;
+                    string id, path;
+                    try
+                    {
+                        id = Uri.UnescapeDataString(entry.Substring(0, bar));
+                        path = Uri.UnescapeDataString(entry.Substring(bar + 1));
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    if (id.Length > 0 && path.Length > 0) SetMonitorLastApplied(id, path);
+                }
                 if (single.TryGetValue("auto_start", out v)) AutoStart = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                 // Explicitly off only for a recognised "off" spelling. A missing key
                 // restores the compiled default (on), and junk falls back to it
@@ -542,6 +626,29 @@ namespace WallpaperChanger
                 sb.AppendLine("rotation_paused=" + (RotationPaused ? "1" : "0"));
                 // Where rotation stopped, so the next session resumes there.
                 if (LastApplied.Length > 0) sb.AppendLine("last_applied=" + LastApplied);
+                sb.AppendLine("display_mode=" + (DisplayMode == DisplayPolicy.Independent
+                    ? DisplayPolicy.Independent : DisplayPolicy.Shared));
+                sb.AppendLine("display_update=" + (DisplayMode == DisplayPolicy.Independent
+                    && DisplayUpdate == DisplayPolicy.Sequential
+                    ? DisplayPolicy.Sequential : DisplayPolicy.Together));
+                if (DisplayMode == DisplayPolicy.Independent
+                    && DisplayUpdate == DisplayPolicy.Sequential
+                    && !string.IsNullOrEmpty(DisplayNext))
+                {
+                    sb.AppendLine("display_next=" + Uri.EscapeDataString(DisplayNext));
+                }
+                if (MonitorLastApplied.Count > 0)
+                {
+                    List<string> ids = new List<string>(MonitorLastApplied.Keys);
+                    ids.Sort(StringComparer.OrdinalIgnoreCase);
+                    foreach (string id in ids)
+                    {
+                        string path = MonitorLastApplied[id];
+                        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(path)) continue;
+                        sb.AppendLine("display_last=" + Uri.EscapeDataString(id) + "|"
+                            + Uri.EscapeDataString(path));
+                    }
+                }
                 sb.AppendLine("auto_start=" + (AutoStart ? "1" : "0"));
                 sb.AppendLine("autostart_minimized=" + (AutoStartMinimized ? "1" : "0"));
                 sb.AppendLine("check_updates=" + (CheckUpdates ? "1" : "0"));

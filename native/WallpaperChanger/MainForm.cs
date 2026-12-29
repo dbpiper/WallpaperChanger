@@ -133,16 +133,28 @@ namespace WallpaperChanger
         private bool trayNotified;
         private readonly Random rng = new Random();
 
-        private List<string> workList = new List<string>();
-        private int workIndex;
-        private string lastApplied;
+        // The primary display's track backs these properties, so the original
+        // single-wallpaper code paths continue to operate on one timeline.
+        // Independent mode reads/writes the other DisplayTrack objects below.
+        private DisplayTrack primaryTrack = new DisplayTrack { MonitorId = "", Initialized = true };
+        private List<string> workList { get { return primaryTrack.WorkList; } }
+        private int workIndex
+        {
+            get { return primaryTrack.WorkIndex; }
+            set { primaryTrack.WorkIndex = value; }
+        }
+        private string lastApplied
+        {
+            get { return primaryTrack.LastApplied; }
+            set { primaryTrack.LastApplied = value ?? ""; }
+        }
         private bool loadingUi;   // suppress change handlers while the UI is being initialized
         private bool dirty;       // unsaved changes present
 
         // Wallpapers actually applied by this program since startup, newest
         // last. The first entry is the wallpaper that was up when the program
         // started, so "previous" can step all the way back to it.
-        private readonly List<string> history = new List<string>();
+        private List<string> history { get { return primaryTrack.History; } }
         private const int HistoryLimit = 300;
 
         // "Forward" stack for redo (browser-style back/forward): whenever
@@ -150,7 +162,7 @@ namespace WallpaperChanger
         // here, and the next "next" pops it and re-applies it instead of
         // picking a fresh random one. This keeps Next -> Prev -> Next
         // returning to the exact same image the user just stepped back from.
-        private readonly List<string> forward = new List<string>();
+        private List<string> forward { get { return primaryTrack.Forward; } }
         private int lastTotal;   // image count of the most recent scan, for the redo status line
 
         // The last Normal-state rectangle, kept so a maximised window can be
@@ -269,10 +281,13 @@ namespace WallpaperChanger
             noticeTimer.Tick += delegate { ClearNotice(); };
 
             Config.Load();
+            // Build the per-display tracks and restore each cursor before
+            // the UI starts showing the current wallpaper.
+            InitDisplayTracking();
             // Resume the time-ordered walk where the last session stopped.
             // Leaving this null made every restart replay the pool from the
             // top, which reads as "the order was reset".
-            lastApplied = InitialLastApplied();
+            if (string.IsNullOrEmpty(lastApplied)) lastApplied = InitialLastApplied();
             Theme.Set(Config.ThemeMode);
             ApplyTheme();
             Log.Write("config: hotkey=" + Config.Hotkey + ", folders=" + Config.Folders.Count
@@ -368,6 +383,7 @@ namespace WallpaperChanger
             BuildOverviewPage();
             BuildSourcesPage();
             BuildGeneralPage();
+            BuildDisplayPage();
             pageVeil = new PageReveal();
             content.Controls.Add(pageVeil);
             ShowPage(0);
@@ -491,6 +507,7 @@ namespace WallpaperChanger
         private void ShowPage(int index)
         {
             if (index < 0 || index >= pages.Count) return;
+            if (index == 3 && monitors.Count < 2) index = 0;
             int previous = currentPage;
             currentPage = index;
             for (int i = 0; i < pages.Count; i++) pages[i].Visible = i == index;
@@ -510,6 +527,7 @@ namespace WallpaperChanger
             // collapsed to their design height. The source list card came back
             // as a 80px strip with the list cut out of it.
             pages[index].RefreshLayout();
+            if (index == 3) RefreshDisplayPreviews();
             // A real page switch arrives through a quick veil over the page
             // host; the rail's selected fill is gliding at the same time, so
             // the two read as one movement. The initial page and programmatic
@@ -600,6 +618,7 @@ namespace WallpaperChanger
             {
                 if (loadingUi) return;
                 ApplyLive(false);
+                NormalizeDisplayAfterStyleChange();
             };
 
             BuildStripCombo(out cmbInterval, "ov.strip.interval");
@@ -626,7 +645,7 @@ namespace WallpaperChanger
             histList = histCard.AddChild(new HistoryList(), 0, 0, 684, 106);
             histList.EmptyText = Loc.T("hist.empty");
             histList.Caption = Loc.F("hist.recent", 5);
-            histList.ItemClicked += delegate { OnHistoryRowClicked(); };
+            histList.ItemClicked += delegate { OnTrackHistoryClicked(null, histList); };
         }
 
         // ".k" caption above a dropdown, one column per knob.
@@ -1340,9 +1359,11 @@ namespace WallpaperChanger
             // ---- shell
             rail.Items = new string[] {
                 Loc.T("nav.overview"), Loc.T("nav.sources"),
-                Loc.T("nav.general") };
+                Loc.T("nav.general"), Loc.T("nav.displays") };
             rail.Icons = new IconKind[] {
-                IconKind.Grid, IconKind.Folder, IconKind.Gear };
+                IconKind.Grid, IconKind.Folder, IconKind.Gear, IconKind.Monitor };
+            RefreshDisplayTexts();
+            SyncHistoryTracks();
             // Captions on the rotation card are not decided here:
             // ApplyTexts runs before the rotate timer exists, so a local
             // "is the timer enabled" test answers false and would stamp the
@@ -2002,6 +2023,9 @@ namespace WallpaperChanger
                 return;
             }
 
+            // Labels name the wallpaper that just landed, even while its
+            // thumbnail is still being generated in the background.
+            RefreshNowLabels();
             Image ready = PreviewThumb(cur);
             if (ready == null)
             {
@@ -2010,9 +2034,9 @@ namespace WallpaperChanger
                 // it inline (and, after Generate learned to wait for an
                 // in-flight key, parked the UI on it), which froze the window
                 // and the mouse for the length of the decode. Leave the
-                // outgoing print and its labels untouched until the
-                // background request lands, then RefreshNowCard runs again
-                // and plays the normal sweep into the new picture.
+                // outgoing print in place until the background request lands,
+                // then RefreshNowCard runs again and plays the normal sweep
+                // into the new picture.
                 RequestPreviewThumb(cur);
                 return;
             }
@@ -2036,7 +2060,7 @@ namespace WallpaperChanger
             {
                 try { ThumbCache.Generate(path, HistThumbW, HistThumbH); }
                 catch { }
-                SafeUi(delegate { RebuildHistory(); RefreshNowCard(); });
+                SafeUi(delegate { RebuildHistory(); RefreshNowCard(); RefreshDisplayPreviews(); });
             });
         }
 
@@ -2518,6 +2542,11 @@ namespace WallpaperChanger
         // wallpaper they stepped away from instead of jumping to a new pick.
         private void NextWallpaper()
         {
+            if (UseIndependentMode)
+            {
+                IndependentNext();
+                return;
+            }
             if (busy) { ReportBusy(); return; }
             if (!HasValidFolders())
             {
@@ -2541,6 +2570,11 @@ namespace WallpaperChanger
         // stale "forward" entry can never pop back up later by surprise.
         private void AutoRotate()
         {
+            if (UseIndependentMode)
+            {
+                IndependentAutoRotate();
+                return;
+            }
             if (busy) return;   // a tick during an in-flight switch is simply skipped
             if (Config.RotationPaused) return;   // a stray tick after pausing must not switch
             if (!HasValidFolders()) return;
@@ -2769,21 +2803,11 @@ namespace WallpaperChanger
         {
             if (Config.RandomOrder)
             {
-                bool sameSet = workList.Count == imgs.Count;
-                if (sameSet)
-                {
-                    for (int i = 0; i < imgs.Count; i++)
-                    {
-                        if (!string.Equals(workList[i], imgs[i], StringComparison.OrdinalIgnoreCase))
-                        {
-                            sameSet = false;
-                            break;
-                        }
-                    }
-                }
+                bool sameSet = SamePool(workList, imgs);
                 if (!sameSet || workIndex >= workList.Count)
                 {
-                    workList = new List<string>(imgs);
+                    workList.Clear();
+                    workList.AddRange(imgs);
                     ImageScanner.Shuffle(workList, rng);
                     workIndex = 0;
                     if (lastApplied != null && workList.Count > 1 &&
@@ -2901,8 +2925,20 @@ namespace WallpaperChanger
         private void RememberApplied(string path)
         {
             if (string.IsNullOrEmpty(path)) return;
-            if (string.Equals(Config.LastApplied, path, StringComparison.OrdinalIgnoreCase)) return;
             Config.LastApplied = path;
+            if (primaryTrack != null && !string.IsNullOrEmpty(primaryTrack.MonitorId))
+                Config.SetMonitorLastApplied(primaryTrack.MonitorId, path);
+            if (!UseIndependentMode)
+            {
+                foreach (MonitorInfo m in monitors)
+                {
+                    if (m == null || string.IsNullOrEmpty(m.Id)) continue;
+                    DisplayTrack tr = FindTrackById(m.Id);
+                    if (tr == null) continue;
+                    tr.LastApplied = path;
+                    Config.SetMonitorLastApplied(m.Id, path);
+                }
+            }
             Config.Save();
         }
 
@@ -2940,6 +2976,7 @@ namespace WallpaperChanger
             if (n > 0 && string.Equals(history[n - 1], path, StringComparison.OrdinalIgnoreCase)) return;
             history.Add(path);
             if (history.Count > HistoryLimit) history.RemoveRange(0, history.Count - HistoryLimit);
+            if (!UseIndependentMode) MirrorSharedTracks();
             RebuildHistory();
         }
 
@@ -2957,6 +2994,7 @@ namespace WallpaperChanger
             // thumbnail written to disk for a tile the five-wide strip can never
             // show.
             if (forward.Count > HistoryLimit) forward.RemoveRange(0, forward.Count - HistoryLimit);
+            if (!UseIndependentMode) MirrorSharedTracks();
             RebuildHistory();
         }
 
@@ -2975,8 +3013,16 @@ namespace WallpaperChanger
             return t;
         }
 
-        private int histHi = -1;   // timeline index shown in the last tile
-        private int histLo = -1;   // timeline index shown in the first tile
+        private int histHi
+        {
+            get { return primaryTrack.HistHi; }
+            set { primaryTrack.HistHi = value; }
+        }
+        private int histLo
+        {
+            get { return primaryTrack.HistLo; }
+            set { primaryTrack.HistLo = value; }
+        }
 
         // The five-tile window slides along the timeline only when the
         // current print would otherwise leave it: stepping back past the
@@ -2996,59 +3042,93 @@ namespace WallpaperChanger
             return hi;
         }
 
-        private void RebuildHistory()
+        internal static List<string> TimelineFor(DisplayTrack track)
         {
-            if (histList == null) return;
-            int sweep = historySweep ? sweepDir : 0;
-            historySweep = false;
-            List<string> t = Timeline();
-            int cur = history.Count - 1;
+            List<string> t = new List<string>();
+            if (track == null) return t;
+            t.AddRange(track.History);
+            for (int i = track.Forward.Count - 1; i >= 0; i--) t.Add(track.Forward[i]);
+            return t;
+        }
 
+        private bool RenderTrackHistory(DisplayTrack track, HistoryList list)
+        {
+            if (track == null || list == null) return false;
+            int sweep = 0;
+            if (track.PendingSweep)
+            {
+                sweep = track.SweepDirection;
+                track.PendingSweep = false;
+            }
+            list.Caption = TrackCaption(track);
+            List<string> t = TimelineFor(track);
+            int cur = track.History.Count - 1;
             if (t.Count == 0)
             {
-                histHi = -1;
-                histLo = -1;
-                histList.SetRows(null, null, null, -1);
-                SizeHistoryCard(0);
-                return;
+                track.HistHi = -1;
+                track.HistLo = -1;
+                list.SetRows(null, null, null, -1);
+                return false;
             }
 
             // Oldest first, up to five tiles, windowed so the current print
             // stays visible no matter how many times prev/next were pressed.
-            // Newer prints sit to the right so "next" slides them in from the
-            // right edge, matching the direction of the Next button.
             int n = Math.Min(5, t.Count);
-            histHi = HistoryWindowHi(t.Count, cur, histHi, 5);
-            histLo = histHi - n + 1;
+            track.HistHi = HistoryWindowHi(t.Count, cur, track.HistHi, 5);
+            track.HistLo = track.HistHi - n + 1;
             string[] names = new string[n];
             string[] metas = new string[n];
             Image[] thumbs = new Image[n];
             int dispCur = -1;
-
             for (int r = 0; r < n; r++)
             {
-                int ti = histLo + r;
+                int ti = track.HistLo + r;
                 string p = t[ti];
                 names[r] = Path.GetFileName(p);
                 metas[r] = ti == cur ? Loc.T("hist.cur") : Loc.T("hist.seen");
                 thumbs[r] = ThumbCache.Get(p, 264, 148);
                 if (ti == cur) dispCur = r;
             }
-
-            histList.SetRows(names, metas, thumbs, dispCur, sweep);
-            SizeHistoryCard(n);
+            list.SetRows(names, metas, thumbs, dispCur, sweep);
             RequestMissingThumbs(t);
+            return true;
         }
 
-        // The history card follows the strip's own height: one row of 16:9 tiles
-        // plus its padding, and a shorter card when there is nothing to show.
-        private void SizeHistoryCard(int tiles)
+        private void RebuildHistory()
         {
-            if (histCard == null || histPage == null) return;
+            if (histList == null) return;
+            if (historySweep)
+            {
+                primaryTrack.PendingSweep = true;
+                primaryTrack.SweepDirection = sweepDir;
+                historySweep = false;
+            }
+            bool primaryHasRows = RenderTrackHistory(primaryTrack, histList);
+            int rows = 1;
+            if (UseIndependentMode)
+            {
+                for (int i = 0; i < extraTrackRows.Count; i++)
+                {
+                    TrackRow row = extraTrackRows[i];
+                    DisplayTrack tr = FindTrackById(row.MonitorId);
+                    RenderTrackHistory(tr, row.List);
+                    rows++;
+                }
+            }
+            SizeHistoryCard(primaryHasRows ? 1 : 0, rows);
+            RefreshDisplayPreviews();
+        }
+
+        // The history card follows the strips' own height: one row of 16:9
+        // tiles plus padding, plus one fixed-height row per extra display.
+        private void SizeHistoryCard(int tiles, int rows)
+        {
+            if (histCard == null || histPage == null || rows < 1) rows = 1;
             // Design pixels throughout: the strip reports its design height and
             // PageStack scales card heights by Gfx.S a second time.
             int listH = tiles > 0 ? histList.PreferredHeight : 34;
-            histPage.SetCardHeight(histCard, Theme.CardPad * 2 + 30 + listH);
+            histPage.SetCardHeight(histCard, Theme.CardPad * 2 + 30 + listH
+                + (rows - 1) * TrackRowStep);
         }
 
         // Thumbnails are generated on a background thread; when one lands the
@@ -3092,16 +3172,24 @@ namespace WallpaperChanger
                 }
                 // The strip and the overview preview both waited on these
                 // tiles; repaint the tiles and let the preview sweep in.
-                SafeUi(delegate { RebuildHistory(); RefreshNowCard(); });
+                SafeUi(delegate { RebuildHistory(); RefreshNowCard(); RefreshDisplayPreviews(); });
             });
         }
 
-        private void OnHistoryRowClicked()
+        private void OnTrackHistoryClicked(string monitorId, HistoryList list)
         {
-            if (histLo < 0) return;
-            int row = histList.ClickedIndex;
+            if (list == null) return;
+            DisplayTrack track = monitorId == null ? primaryTrack : FindTrackById(monitorId);
+            if (track == null || track.HistLo < 0) return;
+            int row = list.ClickedIndex;
             if (row < 0) return;
-            JumpToTimeline(histLo + row);
+            int target = track.HistLo + row;
+            if (!UseIndependentMode)
+            {
+                if (track == primaryTrack) JumpToTimeline(target);
+                return;
+            }
+            JumpTrackToTimeline(track, target);
         }
 
         // Walk the timeline to an arbitrary entry in one step. Going back
@@ -3138,6 +3226,7 @@ namespace WallpaperChanger
                     }
                     sweepDir = target < cur ? -1 : 1;
                     historySweep = true;
+                    if (!UseIndependentMode) MirrorSharedTracks();
                     RebuildHistory();
                     RefreshNowCard();
                     SetStatus(delegate { return Loc.F("status.current", name, lastTotal); });
@@ -3156,6 +3245,11 @@ namespace WallpaperChanger
         // fresh picks.
         private void PrevWallpaper()
         {
+            if (UseIndependentMode)
+            {
+                IndependentPrev();
+                return;
+            }
             if (busy) { ReportBusy(); return; }
             if (history.Count < 2)
             {
@@ -3772,6 +3866,7 @@ namespace WallpaperChanger
             if (m.Msg == WM_NCCALCSIZE || m.Msg == WM_NCHITTEST) return;
 
             base.WndProc(ref m);
+            if (m.Msg == 0x007E) ScheduleTopologyRefresh();
             if (hotkeyManager == null) return;
             // While a key cap is waiting for a combination, Ctrl+digit must
             // not also fire the wallpaper switch it is being bound away from.

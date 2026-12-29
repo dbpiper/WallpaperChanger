@@ -455,7 +455,11 @@ namespace WallpaperChanger
                 // (autostart on, tray option off). Omitted = normal sandbox
                 // default, which leaves autostart off and the row greyed.
                 string startupPreview = args.Length > 7 ? args[7] : "";
-                Environment.Exit(RunDpiWindow(want, png, page, themeArg, seed, langArg, startupPreview));
+                // Optional screenshot-only display policy: "independent" shows
+                // the per-monitor history tracks (and the display page's
+                // independent selection) without touching the live ini.
+                string displayPreview = args.Length > 8 ? args[8] : "";
+                Environment.Exit(RunDpiWindow(want, png, page, themeArg, seed, langArg, startupPreview, displayPreview));
                 return;
             }
 
@@ -2656,7 +2660,7 @@ namespace WallpaperChanger
         // look at a 150% window from a process that is not itself on that
         // monitor: the coordinate spaces of a caller sitting on a 100% screen do
         // not describe the 4K window at all.
-        private static int RunDpiWindow(int targetDpi, string pngPath, int pageIndex, string themeArg = "", string seedFolder = "", string langArg = "", string startupPreview = "")
+        private static int RunDpiWindow(int targetDpi, string pngPath, int pageIndex, string themeArg = "", string seedFolder = "", string langArg = "", string startupPreview = "", string displayPreview = "")
         {
             BeginDiagnosticSandbox();
             try
@@ -2731,6 +2735,12 @@ namespace WallpaperChanger
                         Log.Write("dpiwindow: seed failed: " + ex.Message);
                     }
                     Pump(1600);
+                }
+
+                if (displayPreview == "independent")
+                {
+                    form.Test_PreviewDisplayMode(DisplayPolicy.Independent, DisplayPolicy.Together);
+                    Pump(500);
                 }
 
                 // Optional page switch (0 overview / 1 sources / 2 general).

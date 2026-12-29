@@ -38,7 +38,7 @@ class StateTests(unittest.TestCase):
             ui = s["ui"]
             self.assertIs(ui["visible"], False)
             self.assertEqual(ui["page"], 0)
-            self.assertEqual(len(ui["pageTitles"]), 3)
+            self.assertEqual(len(ui["pageTitles"]), 4)
             self.assertIsInstance(ui["labels"], dict)
             self.assertIsInstance(ui["labels"]["manualBadge"], str)
             self.assertTrue(ui["labels"]["pauseMenu"])

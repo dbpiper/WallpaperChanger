@@ -121,7 +121,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 {"ok":true,"action":{"id":"act-000002","name":"ui.click","status":"completed","error":null,"result":{"target":"overview.next","applied":true,"path":"<fixture>\\a.png","style":"Fill"}},"state":{"...":"..."}}
 ```
 
-- `page.show` 是唯一页面切换入口（调用 `MainForm.ShowPage(index)`，同步），页面 0=概览、1=壁纸源、2=常规。
+- `page.show` 是唯一页面切换入口（调用 `MainForm.ShowPage(index)`，同步），页面 0=概览、1=壁纸源、2=常规、3=显示器配置。只有一台活动显示器时页面 3 会被拒绝并留在页面 0（`state.ui.page` 以实际页面为准）。
 - job 动作只有 `ui.click` 的 `overview.next` / `overview.prev`。同一时刻只允许一个 job；运行期间再发 job（或 `MainForm` 自身 busy）返回 `409 busy` 并带 `activeActionId`。
 - 无 SSE/WebSocket 推送：异步任务用 `waitMs` 长轮询 + `GET /v1/actions/{id}` + `GET /v1/state?sinceRevision&waitMs`。
 - 长轮询只保证返回「截止时最新状态」，允许合并中间瞬态；`revision` 从 1 起，每次状态指纹（不含 `revision` 自身）变化才自增。
@@ -158,16 +158,19 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 ```
 
 - `capabilities` 恒为全 `false`：测试模式禁用真实托盘、全局热键、更新网络与原生对话框。
-- `ui.visible` 恒为 `false`（窗口隐藏）；`page` 为 0/1/2；`pageTitles[0]` 为空字符串。
+- `ui.visible` 恒为 `false`（窗口隐藏）；`page` 为 0..3；`pageTitles` 四页，`pageTitles[0]` 为空字符串。
 - `ui.preview` 是概览页当前壁纸预览框的真实状态：`hasImage` 仅在预览持有已解码位图时为 `true`；`caption` 为当前历史条目的文件名，无历史时为空字符串。预览位图或标题变化时推进 `revision`。
 - `sources[].count` / `pending` 来自真实源列表的后台计数；计数未完成时 `pending=true`，完成后 `false`。
 - `rotation.nextSwitchAt` 仅在计时器启用时返回带本地偏移的 ISO8601 时间，否则为 `null`。
 - `apply.mode` 恒为 `dry-run`；`behavior` 为 `simulate.apply` 设置的故障注入参数；`attempts` 包含失败尝试；`last` 为 `null` 或 `{"path":"...","style":"Fill","ok":true,"at":"<ISO8601 UTC>"}`。
-- `history.current` 为当前历史壁纸路径或 `null`；`entries` / `forward` 为真实历史/重做栈。
+- `history.current` 为当前主显示器历史壁纸路径或 `null`；`entries` / `forward` 为主显示器轨道的历史/重做栈。
+- `config.displayMode` / `displayUpdate` 为 0 共用/独立、0 同时/依次；`config.displayNext` 是依次更新的下一台显示器 id；`config.monitorLastApplied` 是 `monitorId -> path` 的续走游标。
+- `displays` 为活动显示器快照：`count/available/navEnabled/cards/historyTracks` 和 `items`（`id/primary/width/height/current/lastApplied/history/forward`）。测试宿主默认注入 1 台假显示器，`simulate.monitors` 可切换 1..4 台；`historyTracks` 在共用模式为 1，独立模式等于显示器数。
+- `apply.calls` 依次记录每次 dry-run 写入（`monitor`、`path`、`ok`）；`last.monitor` 在逐显示器写入时出现。
 
 ## 语义控件 ID
 
-`ui.click` / `ui.select` / `ui.toggle` 使用以下语义 ID；`ui.*` 要求控件所属页等于当前页（overview=0、sources=1、general=2），否则 `409 not_on_visible_page`。切换页面用 `page.show`。
+`ui.click` / `ui.select` / `ui.toggle` 使用以下语义 ID；`ui.*` 要求控件所属页等于当前页（overview=0、sources=1、general=2、display=3），否则 `409 not_on_visible_page`。切换页面用 `page.show`。
 
 | 语义 ID | 真实控件/字段 | 允许操作 |
 |---|---|---|
@@ -191,6 +194,8 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `general.openConfigFolder` | `btnOpenFolder` | **不可 `ui.click`**（会启动 explorer.exe） |
 | `general.updateCheck` | `swUpdateCheck` | `ui.toggle`（仅持久化偏好，不联网） |
 | `general.updateCheckButton` / `general.updatePrimary` / `general.updateLink` | 更新按钮 | **不可 `ui.click`**（网络/安装/外链） |
+| `display.mode` | `segDisplayMode` | `ui.select` 0=共用 / 1=独立；单屏或 `Span` 时禁用 |
+| `display.update` | `segDisplayUpdate` | `ui.select` 0=同时 / 1=依次（每次下一张/上一张只操作一台，按显示器顺序循环）；仅独立模式可用，禁用时返回 `409 control_disabled` |
 | `nav.rail` / `status.bar` / `title.bar` | `rail` / `footer` / `bar` | state-only（暂停用 `rotation.togglePause`） |
 
 对 `sources.add`、`sources.manualPick`、`general.openConfigFolder`、更新按钮或未知 ID 调 `ui.click` 返回 `422 invalid_argument`（`field:"target"`），不会打开对话框、启动外部程序或联网。
@@ -201,9 +206,9 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 | 动作 | args | 行为 / 结果 |
 |---|---|---|
-| `page.show` | `{"page":0\|1\|2}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument` |
+| `page.show` | `{"page":0\|1\|2\|3}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument`；page 3 在单显示器时留在 page 0 |
 | `ui.click` | `{"target":"overview.prev\|overview.next\|sources.recount\|sources.allOn\|sources.allOff"}` | 仅接受这 5 个目标；`overview.next/prev` 是异步 job，其余同步 |
-| `ui.select` | `{"target":"overview.style\|overview.interval\|overview.order\|general.theme\|general.language","index":N}` | 校验页与索引后设置真实控件 `SelectedIndex`，真实处理器写沙箱 ini；越界 422 |
+| `ui.select` | `{"target":"overview.style\|overview.interval\|overview.order\|general.theme\|general.language\|display.mode\|display.update","index":N}` | 校验页、启用状态与索引后设置真实控件 `SelectedIndex`，真实处理器写沙箱 ini；越界 422，禁用 409 `control_disabled` |
 | `ui.toggle` | `{"target":"general.autoStart\|general.startMinimized\|general.updateCheck"}` | 翻转真实 `Checked` 并触发处理器；禁用 409 `control_disabled` |
 | `rotation.togglePause` | `{}` | 调用 `TogglePause()`，写沙箱 `rotation_paused=`，更新计时器与文案 |
 | `sources.add` | `{"path":"<绝对目录>"}` | 路径须在允许根内、存在且为目录；重复 409 `duplicate_source`；不存在 422 `invalid_argument`；越界/重解析点 422 `path_not_allowed` |
@@ -212,19 +217,20 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `sources.setAll` | `{"enabled":true\|false}` | 全部启用/禁用并保存 |
 | `manual.set` | `{"paths":["<绝对文件>",...]}` | `[]` 清除；每项须在允许根内、存在且为支持的图片；去重并忽略空项/空白项；保存失败 500 `save_failed`；之后 next 只从勾选池挑选 |
 | `hotkey.set` | `{"next":-1..9,"prev":-1..9}` | 委托 `CommitHotkey`；测试模式只做逻辑校验和内存更新，不调用 `RegisterHotKey`；冲突/拒绝 422 `hotkey_rejected` 且配置回滚；越界/非整数 422 `invalid_argument`（`field` 为 `next`/`prev`） |
-| `simulate.apply` | `{"mode":"success\|fail","delayMs":0..5000}` | 设置 dry-run 行为（默认 `success`/0）；`delayMs` 模拟耗时；不影响生产引擎；非法参数 422 |
+| `simulate.apply` | `{"mode":"success\|fail","delayMs":0..5000,"target":"<可选 monitorId>"}` | 设置 dry-run 行为（默认 `success`/0）；给 `target` 时只有该显示器的逐台写入失败，共用/全局写入仍全部失败；`delayMs` 模拟耗时；不影响生产引擎；非法参数 422 |
+| `simulate.monitors` | `{"count":1..4}` | 替换测试进程的活动显示器为 N 台模拟屏并刷新拓扑；不读写真实桌面；越界 422 |
 | `simulate.thumbnail` | `{"delayMs":0..5000}` | 仅测试：本进程每次缩略图生成在写盘前等待 `delayMs`（默认 0）；验证慢缩略图不阻塞 UI 线程；不改变预览内容；非法参数 422 |
 
 ### 路径规则
 
 - 所有路径先用 `Path.GetFullPath` 规范化；必须位于允许根内（沙箱目录或 `--test-fixtures-dir`，前缀匹配不区分大小写）。
 - 拒绝任何祖先或自身为 `ReparsePoint`（junction/符号链接）的路径、`:` 备用数据流（ADS）、结尾空格或点的路径组件、非法字符、控制字符和 UNC 越界路径 → `422 path_not_allowed`（`field` 为 `path` 或 `paths`）。
-- seed ini 里的 `folder=` / `picked=` / `disabled=` / `last_applied=` 路径不合法时，进程在创建窗口和 ready 文件前以退出码 3 拒绝并清理沙箱。
+- seed ini 里的 `folder=` / `picked=` / `disabled=` / `last_applied=` 路径以及 `display_last=` 解码后的路径不合法时，进程在创建窗口和 ready 文件前以退出码 3 拒绝并清理沙箱。
 
 ## 隔离与限制
 
 1. **沙箱**：启动即在 `--test-sandbox-root`（默认系统临时目录）下创建唯一目录 `wc-test-<pid>-<8hex>`；配置、日志、缩略图都在其中。`--test-fixtures-dir` 只读，不会被删除。
-2. **无真实副作用**：`WallpaperEngine.Apply` 替换为 dry-run 记录器（不调用 SPI/COM/注册表）；`ThumbCache` 使用沙箱 `thumbs` 且进程内生成，不启动 `/thumb` 子进程；`AutoStartHelper` 不写/删真实 Startup `.lnk`；`HotkeyManager` 不调用 `RegisterHotKey`；托盘图标不可见且不弹气泡；不读取真实桌面壁纸；不发起更新网络请求；`sources.add`/`manual.set` 不打开原生对话框；`general.openConfigFolder` 不可触发。
+2. **无真实副作用**：`WallpaperEngine.Apply`/`ApplyMonitor` 替换为 dry-run 记录器（不调用 SPI/COM/注册表），显示器拓扑默认使用 1 台假屏；`ThumbCache` 使用沙箱 `thumbs` 且进程内生成，不启动 `/thumb` 子进程；`AutoStartHelper` 不写/删真实 Startup `.lnk`；`HotkeyManager` 不调用 `RegisterHotKey`；托盘图标不可见且不弹气泡；不读取真实桌面壁纸；不发起更新网络请求；`sources.add`/`manual.set` 不打开原生对话框；`general.openConfigFolder` 不可触发。
 3. **仅隐藏窗口**：真实 `MainForm` 以隐藏方式构造并运行消息循环，不抢前台、不移动光标；测试通过 UI 线程 `BeginInvoke` 串行调用控件/业务方法，不依赖鼠标坐标。
 4. **限制**：不提供 UIA 无障碍树或浏览器 DOM 驱动，不支持坐标点击/键盘注入；不驱动原生模态对话框（文件夹选择、手动选择器、更新弹窗），逻辑由既有 `/pickertest` 等 headless 诊断覆盖；不提供跨机器访问、TLS 或 CORS；异步任务靠 `waitMs`、动作查询与状态长轮询；动作记录只保留最近 64 条，未认证请求不进入动作表；强杀进程无法执行 `finally` 清理，残留临时根目录由测试 harness 负责删除；监听端口随进程终止释放。
 5. **日志脱敏**：沙箱日志不记录令牌、`Authorization` 头、请求体或原始 query；HTTP 错误响应也不回显令牌。

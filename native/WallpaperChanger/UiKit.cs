@@ -306,7 +306,7 @@ namespace WallpaperChanger
     {
         Grid, Folder, Rotate, Gear, Help, Plus, ArrowLeft, ArrowRight,
         Check, Close, Minimize, Maximize, Restore, Search, FolderOpen, Trash, Pause, Play,
-        ChevronDown
+        ChevronDown, Monitor
     }
 
     // All icons are drawn as vector strokes so they stay crisp at any DPI
@@ -342,6 +342,11 @@ namespace WallpaperChanger
                         DrawRect(g, p, ox + 13.5f * u, oy + 3 * u, 7.5f * u, 7.5f * u, 1.6f * u);
                         DrawRect(g, p, ox + 3 * u, oy + 13.5f * u, 7.5f * u, 7.5f * u, 1.6f * u);
                         DrawRect(g, p, ox + 13.5f * u, oy + 13.5f * u, 7.5f * u, 7.5f * u, 1.6f * u);
+                        break;
+                    case IconKind.Monitor:
+                        DrawRect(g, p, ox + 3 * u, oy + 4 * u, 18 * u, 12 * u, 1.6f * u);
+                        g.DrawLine(p, ox + 9 * u, oy + 20 * u, ox + 15 * u, oy + 20 * u);
+                        g.DrawLine(p, ox + 12 * u, oy + 16 * u, ox + 12 * u, oy + 20 * u);
                         break;
                     case IconKind.Folder:
                         g.DrawLines(p, new PointF[] {
@@ -668,6 +673,18 @@ namespace WallpaperChanger
             Controls.Add(c);
             ApplyPlacements();
             return c;
+        }
+
+        // Dynamic rows (the per-display history tracks) come and go with
+        // topology; forgetting their placements keeps ContentHeight truthful.
+        public void RemoveChild(Control c)
+        {
+            if (c == null) return;
+            placements.RemoveAll(delegate (Placement p) { return ReferenceEquals(p.C, c); });
+            headerPlacements.RemoveAll(delegate (Placement p) { return ReferenceEquals(p.C, c); });
+            if (ReferenceEquals(headerAction, c)) headerAction = null;
+            Controls.Remove(c);
+            ApplyPlacements();
         }
 
         private struct Placement
@@ -2396,8 +2413,12 @@ namespace WallpaperChanger
 
         private string[] items = new string[0];
         private IconKind[] icons = new IconKind[0];
+        private bool[] itemEnabled = new bool[0];
         private int selected;
+        private string disabledHint = "";
         private int hotIndex = -1;
+        private int hintIndex = -1;
+        private HoverTip hoverTip;
         private bool hotCard;
         private bool cardDown;
         private Rectangle cardRect;
@@ -2437,10 +2458,11 @@ namespace WallpaperChanger
                 if (index < 0 || index >= rail.items.Length) return null;
                 UiaInfo i = new UiaInfo(UiaControlType.TabItem);
                 i.Name = rail.items[index];
+                i.HelpText = rail.IsItemEnabled(index) ? "" : rail.disabledHint;
                 i.Patterns = UiaPatterns.SelectionItem;
                 i.Selected = rail.selected == index;
-                i.Enabled = rail.Enabled;
-                i.KeyboardFocusable = rail.Enabled && rail.Visible;
+                i.Enabled = rail.Enabled && rail.IsItemEnabled(index);
+                i.KeyboardFocusable = rail.Enabled && rail.IsItemEnabled(index) && rail.Visible;
                 return i;
             }
             internal override Rectangle UiaBounds()
@@ -2450,7 +2472,8 @@ namespace WallpaperChanger
             }
             internal override bool UiaSelect()
             {
-                if (!rail.Enabled || index < 0 || index >= rail.items.Length) return false;
+                if (!rail.Enabled || !rail.IsItemEnabled(index)
+                    || index < 0 || index >= rail.items.Length) return false;
                 if (rail.CanFocus) rail.Focus();
                 if (rail.SelectedIndex != index) rail.SelectedIndex = index;
                 return true;
@@ -2602,10 +2625,58 @@ namespace WallpaperChanger
             set
             {
                 items = value ?? new string[0];
+                if (itemEnabled.Length != items.Length)
+                {
+                    bool[] next = new bool[items.Length];
+                    for (int i = 0; i < next.Length; i++)
+                        next[i] = i < itemEnabled.Length ? itemEnabled[i] : true;
+                    itemEnabled = next;
+                }
                 LayoutChildren();
                 selPos.Snap(Math.Max(0, Math.Min(selected, Math.Max(0, items.Length - 1))));
                 Invalidate();
             }
+        }
+
+        public void SetItemEnabled(int index, bool enabled)
+        {
+            if (index < 0 || index >= items.Length) return;
+            if (itemEnabled.Length != items.Length)
+            {
+                bool[] grown = new bool[items.Length];
+                for (int i = 0; i < grown.Length; i++) grown[i] = true;
+                itemEnabled = grown;
+            }
+            if (itemEnabled[index] == enabled) return;
+            itemEnabled[index] = enabled;
+            if (!enabled && hotIndex == index) HideHoverHint();
+            Invalidate();
+        }
+
+        public bool IsItemEnabled(int index)
+        {
+            if (index < 0 || index >= items.Length) return false;
+            return index >= itemEnabled.Length || itemEnabled[index];
+        }
+
+        public string DisabledHint
+        {
+            get { return disabledHint ?? ""; }
+            set { disabledHint = value ?? ""; }
+        }
+
+        private void ShowHoverHint(int index)
+        {
+            if (index < 0 || index >= itemRects.Count || string.IsNullOrEmpty(disabledHint)) return;
+            if (hoverTip == null) hoverTip = new HoverTip();
+            Rectangle r = RectangleToScreen(itemRects[index]);
+            hoverTip.ShowHint(disabledHint, r);
+        }
+
+        private void HideHoverHint()
+        {
+            hintIndex = -1;
+            if (hoverTip != null) hoverTip.HideHint();
         }
 
         public IconKind[] Icons
@@ -2674,11 +2745,21 @@ namespace WallpaperChanger
                 bool indexChanged = idx != hotIndex;
                 hotIndex = idx;
                 hotCard = card;
-                Cursor = (idx >= 0 || card) ? Cursors.Hand : Cursors.Default;
+                bool usable = idx >= 0 && IsItemEnabled(idx);
+                Cursor = (usable || card) ? Cursors.Hand : Cursors.Default;
+                if (idx >= 0 && !IsItemEnabled(idx))
+                {
+                    if (hintIndex != idx) ShowHoverHint(idx);
+                    hintIndex = idx;
+                }
+                else
+                {
+                    HideHoverHint();
+                }
                 if (indexChanged)
                 {
                     itemHotT.Snap(0f);
-                    if (idx >= 0 && Motion.CanAnimate(this))
+                    if (usable && Motion.CanAnimate(this))
                     {
                         itemHotT.To(1f, 140f, MotionEase.OutCubic);
                         Motion.Pump(this);
@@ -2695,6 +2776,7 @@ namespace WallpaperChanger
             hotIndex = -1;
             hotCard = false;
             cardDown = false;
+            HideHoverHint();
             Cursor = Cursors.Default;
             itemHotT.Snap(0f);
             cardHoverT.To(0f, 140f, MotionEase.OutCubic);
@@ -2715,7 +2797,7 @@ namespace WallpaperChanger
                 return;
             }
             int idx = Hit(e.Location);
-            if (idx >= 0) SelectedIndex = idx;
+            if (idx >= 0 && IsItemEnabled(idx)) SelectedIndex = idx;
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -2769,12 +2851,14 @@ namespace WallpaperChanger
             {
                 Rectangle rc = itemRects[i];
                 float sw = 1f - Math.Min(1f, Math.Abs(i - spos));
-                float hv = i == hotIndex ? Gfx.Clamp01(itemHotT.Value) : 0f;
+                bool itemOn = IsItemEnabled(i);
+                float hv = (i == hotIndex && itemOn) ? Gfx.Clamp01(itemHotT.Value) : 0f;
                 if (sw <= 0.01f && hv > 0.001f)
                     Gfx.FillRound(g, rc, rad, Gfx.Fade(Theme.Hover, hv));
 
-                Color ink = Gfx.Mix(Theme.ForeMuted, Theme.Fore, Math.Max(sw, hv));
-                Color iconInk = Gfx.Mix(ink, Theme.AccentText, sw);
+                Color ink = !itemOn ? Theme.DisabledText
+                    : Gfx.Mix(Theme.ForeMuted, Theme.Fore, Math.Max(sw, hv));
+                Color iconInk = !itemOn ? Theme.DisabledText : Gfx.Mix(ink, Theme.AccentText, sw);
                 int iconS = Gfx.S(this, 17);
                 if (i < icons.Length)
                 {
@@ -2832,6 +2916,65 @@ namespace WallpaperChanger
 
             // separator on the right edge
             Gfx.Line(g, Width - 0.5f, 0, Width - 0.5f, Height, Theme.Border, 1f);
+        }
+    }
+
+    // Borderless, non-activating hover hint used for disabled nav items. The
+    // Shim ToolTip stores captions but has no popup, so this is painted by us.
+    internal class HoverTip : Form
+    {
+        private string text = "";
+
+        public HoverTip()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            UiaPassive = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public void ShowHint(string value, Rectangle anchor)
+        {
+            text = value ?? "";
+            Font f = Theme.UiFont(this, Theme.FsCap);
+            Size measured = TextRenderer.MeasureText(text, f, new Size(Gfx.S(this, 260), 0),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            int padX = Gfx.S(this, 10), padY = Gfx.S(this, 7);
+            int w = measured.Width + padX * 2 + Gfx.S(this, 2);
+            int h = measured.Height + padY * 2 + Gfx.S(this, 2);
+            Rectangle wa = Screen.FromRectangle(anchor).WorkingArea;
+            int x = anchor.Right + Gfx.S(this, 6);
+            if (x + w > wa.Right) x = anchor.Left - w - Gfx.S(this, 6);
+            int y = anchor.Top + (anchor.Height - h) / 2;
+            if (x < wa.Left) x = wa.Left;
+            if (y < wa.Top) y = wa.Top;
+            if (y + h > wa.Bottom) y = wa.Bottom - h;
+            Bounds = new Rectangle(x, y, w, h);
+            if (!Visible) Show();
+            Invalidate();
+        }
+
+        public void HideHint()
+        {
+            if (Visible) Hide();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Theme.FormBack);
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float rad = Gfx.S(this, 6);
+            Gfx.FillRound(g, r, rad, Theme.Surface);
+            Gfx.StrokeRound(g, r, rad, Theme.Border, 1f);
+            Gfx.Text(g, text, Theme.UiFont(this, Theme.FsCap), Theme.Fore,
+                new Rectangle(Gfx.S(this, 10), Gfx.S(this, 7),
+                    Width - Gfx.S(this, 20), Height - Gfx.S(this, 14)),
+                Gfx.LeftTop);
         }
     }
 
@@ -3576,6 +3719,21 @@ namespace WallpaperChanger
             if (i < 0) return;
             if (heights[i] == height) return;
             heights[i] = height;
+            Relayout();
+        }
+
+        public void ClearCardsAfter(int keep)
+        {
+            if (keep < 0) keep = 0;
+            if (keep > cards.Count) return;
+            for (int i = cards.Count - 1; i >= keep; i--)
+            {
+                CardPanel c = cards[i];
+                cards.RemoveAt(i);
+                heights.RemoveAt(i);
+                Controls.Remove(c);
+                try { c.Dispose(); } catch { }
+            }
             Relayout();
         }
 

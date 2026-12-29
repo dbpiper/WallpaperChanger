@@ -10,13 +10,14 @@ Built with C# / .NET 8 NativeAOT as a single self-contained executable, no runti
 
 ## The window
 
-One window, three pages in the left rail:
+One window, four pages in the left rail:
 
 | Page | What is on it |
 |---|---|
 | **Overview** | A large preview of the current wallpaper (file name over the picture, source noted beside it); three facts (in rotation / images scanned / mode); the Previous and Next buttons with the hotkey hint; three drop-downs for fit style / interval / order (changes save themselves); a strip of the last five wallpapers below |
 | **Sources** | The source list (enable switch / name / path / image count / remove), add-folder, and the manual picker |
 | **General** | Start with Windows (and its "minimize to tray immediately on startup" sub-option), light / dark theme, interface language, global hotkeys, config and log location, software update |
+| **Display setup** | Share one wallpaper across all displays or give each its own; update together or one by one; preview each usable display's current wallpaper. Greyed out when only one usable display exists |
 
 The card at the bottom of the rail is the **rotation status card**: it shows the state (**Rotating** / **Paused**) and what a click will do (**Click to pause** / **Click to resume**); click anywhere on it to toggle automatic rotation.
 
@@ -28,7 +29,7 @@ The palette is a "print room": neutral plaster walls and warm-white mounts, with
 - **6 fit styles** — Fill, Fit, Stretch, Tile, Center, Span (multi-monitor span supported)
 - **8 switch intervals** — 1 / 5 / 10 / 30 minutes, 1 / 6 / 12 / 24 hours. The next switch time is shown in the status bar, with its day attached when the interval crosses midnight ("tomorrow 22:00")
 - **Random or by modification time (newest or oldest first)**
-- **Multi-monitor** — the same wallpaper is applied to all screens
+- **Multi-monitor** — all screens share one wallpaper by default; **Display setup** shows compact previews of every usable display across the top and can give each display its own wallpaper, updating them together or one at a time (sequential mode changes only one display per Next/Previous, cycling through the list). Independent mode adds one history track per display on the overview while the main preview stays on the primary display; the setup entry is disabled when only one usable display exists
 - **Smooth switches** — the installer and app turn off Windows' automatic accent color from the background (`AutoColorization`), which otherwise makes the shell re-extract an accent color on every switch and briefly stall input with the device chime
 - **Light / dark theme** — one switch on the General page, remembered immediately; the window and the tray menu follow
 - **Global hotkeys** (main keyboard **and** numpad), rebindable by clicking the key box on the General page:

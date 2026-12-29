@@ -48,6 +48,8 @@ namespace WallpaperChanger
                         return RotationTogglePause(form);
                     case "simulate.apply":
                         return SimulateApply(dryRun, args);
+                    case "simulate.monitors":
+                        return SimulateMonitors(form, args);
                     case "simulate.thumbnail":
                         return SimulateThumbnail(args);
                     case "sources.add":
@@ -144,11 +146,32 @@ namespace WallpaperChanger
                     return Error(422, "invalid_argument", "delayMs must be 0..5000", "delayMs");
                 delayMs = v;
             }
-            dryRun.SetBehavior(mode, delayMs);
+            string target = "";
+            if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("target", out el)
+                && el.ValueKind == JsonValueKind.String)
+            {
+                target = el.GetString() ?? "";
+            }
+            dryRun.SetBehavior(mode, delayMs, target);
             return Success(Json(delegate (Utf8JsonWriter w)
             {
                 w.WriteString("mode", mode);
                 w.WriteNumber("delayMs", delayMs);
+            }));
+        }
+
+        private static TestActionOutcome SimulateMonitors(MainForm form, JsonElement args)
+        {
+            int count;
+            TestError err;
+            if (!TryInt(args, "count", out count, out err)) return Fail(err);
+            if (count < 1 || count > 4)
+                return Error(422, "invalid_argument", "count must be 1..4", "count");
+            TestHooks.MonitorOverride = DisplayTopology.Fake(count);
+            form.Test_RefreshTopology();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteNumber("count", count);
             }));
         }
 

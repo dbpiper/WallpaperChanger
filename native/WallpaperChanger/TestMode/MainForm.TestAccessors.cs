@@ -23,6 +23,18 @@ namespace WallpaperChanger
             public bool Pending;
         }
 
+        internal sealed class TestDisplayRow
+        {
+            public string Id;
+            public bool Primary;
+            public int Width;
+            public int Height;
+            public string Current;
+            public string LastApplied;
+            public List<string> History;
+            public List<string> Forward;
+        }
+
         // ---- read-only snapshot accessors ---------------------------------
 
         internal int Test_CurrentPage { get { return currentPage; } }
@@ -43,6 +55,31 @@ namespace WallpaperChanger
 
         internal List<string> Test_HistoryEntries { get { return new List<string>(history); } }
         internal List<string> Test_ForwardEntries { get { return new List<string>(forward); } }
+
+        internal List<TestDisplayRow> Test_DisplayRows()
+        {
+            List<TestDisplayRow> rows = new List<TestDisplayRow>();
+            foreach (MonitorInfo m in monitors)
+            {
+                if (m == null) continue;
+                DisplayTrack tr = FindTrackById(m.Id);
+                TestDisplayRow r = new TestDisplayRow();
+                r.Id = m.Id;
+                r.Primary = m.IsPrimary;
+                r.Width = m.Bounds.Width;
+                r.Height = m.Bounds.Height;
+                r.History = tr == null ? new List<string>() : new List<string>(tr.History);
+                r.Forward = tr == null ? new List<string>() : new List<string>(tr.Forward);
+                r.Current = r.History.Count > 0 ? r.History[r.History.Count - 1] : null;
+                r.LastApplied = tr == null ? "" : (tr.LastApplied ?? "");
+                rows.Add(r);
+            }
+            return rows;
+        }
+
+        internal int Test_DisplayCardCount { get { return displayCards.Count; } }
+        internal bool Test_DisplayNavEnabled { get { return DisplayNavEnabled; } }
+        internal int Test_HistoryTrackCount { get { return 1 + extraTrackRows.Count; } }
 
         internal List<TestSourceRow> Test_SourceRows()
         {
@@ -112,10 +149,14 @@ namespace WallpaperChanger
                 case "overview.order": page = 0; combo = cmbOrder; break;
                 case "general.theme": page = 2; seg = segTheme; break;
                 case "general.language": page = 2; combo = cmbLang; break;
+                case "display.mode": page = 3; seg = segDisplayMode; break;
+                case "display.update": page = 3; seg = segDisplayUpdate; break;
                 default: return TestUiStatus.UnknownTarget;
             }
             if (combo == null && seg == null) return TestUiStatus.UnknownTarget;
             if (currentPage != page) return TestUiStatus.NotOnPage;
+            if (seg != null && !seg.Enabled) return TestUiStatus.Disabled;
+            if (combo != null && !combo.Enabled) return TestUiStatus.Disabled;
             int count = combo != null ? combo.Items.Length : seg.Items.Length;
             if (index < 0 || index >= count) return TestUiStatus.InvalidIndex;
             // Set the real control property so its SelectedIndexChanged handler
