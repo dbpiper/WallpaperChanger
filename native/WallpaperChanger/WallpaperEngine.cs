@@ -722,11 +722,14 @@ namespace WallpaperChanger
                     return true;
                 }
 
-                NotifySettingChange();
+                // IDesktopWallpaper::SetWallpaper repaints the target monitor
+                // on its own. Broadcasting WM_SETTINGCHANGE here took 0.7-1.4 s
+                // per call with HWND_BROADCAST (timeout applies per top-level
+                // window), twice per monitor, which delayed the history update
+                // by several seconds in independent mode.
                 dw.SetWallpaper(monitorId, imagePath);
                 TrySetPosition(dw, ToDWP(style), null, null, "pos");
                 PersistStyleRegistry(style);
-                NotifySettingChange();
                 bool ok = VerifyMonitorApplied(dw, monitorId, imagePath);
                 if (!ok) Log.Write("applymonitor: verify failed for " + monitorId);
                 return ok;

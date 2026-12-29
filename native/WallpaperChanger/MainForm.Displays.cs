@@ -12,6 +12,64 @@ namespace WallpaperChanger
     {
         private const int TrackRowStep = 118;
 
+        // ---- track-driven window height -------------------------------------
+
+        // Number of extra history tracks shown under the primary one: one per
+        // non-primary active monitor in independent mode, 0 otherwise.
+        private int ExtraTrackCount()
+        {
+            if (!UseIndependentMode) return 0;
+            int extra = 0;
+            foreach (MonitorInfo m in monitors)
+            {
+                if (m == null || string.IsNullOrEmpty(m.Id)) continue;
+                if (primaryTrack != null
+                    && string.Equals(m.Id, primaryTrack.MonitorId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                extra++;
+            }
+            return extra;
+        }
+
+        // Design-pixel size of the fixed window. Width never changes; the
+        // height is the overview's base height plus one TrackRowStep per extra
+        // history track, so every display's strip is on screen without
+        // scrolling.
+        private Size DesignWindowSize()
+        {
+            return new Size(Theme.WindowW, Theme.WindowH + ExtraTrackCount() * TrackRowStep);
+        }
+
+        // Physical window size for a DPI: the design size scaled, capped by the
+        // work area of the screen the window is on (a stack taller than the
+        // screen falls back to the PageStack scroller).
+        private Size DesiredWindowSize(int dpi)
+        {
+            Size design = DesignWindowSize();
+            Size wanted = new Size(
+                (int)Math.Round(design.Width * dpi / 96.0),
+                (int)Math.Round(design.Height * dpi / 96.0));
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            wanted.Width = Math.Min(wanted.Width, wa.Width);
+            wanted.Height = Math.Min(wanted.Height, wa.Height);
+            return wanted;
+        }
+
+        // Re-apply the track-driven height when the display mode, style or
+        // topology changes while the window is already open. The top edge stays
+        // put (the window grows downward) unless the bottom would leave the
+        // work area, in which case it slides up just enough.
+        private void SyncWindowHeightToTracks()
+        {
+            if (!IsHandleCreated) return;
+            Size wanted = DesiredWindowSize(DeviceDpi > 0 ? DeviceDpi : 96);
+            if (Size == wanted) return;
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int top = Math.Max(wa.Top, Math.Min(Top, wa.Bottom - wanted.Height));
+            Bounds = new Rectangle(Left, top, wanted.Width, wanted.Height);
+            LayoutChrome();
+        }
+
         private sealed class TrackRow
         {
             public string MonitorId;
@@ -644,24 +702,29 @@ namespace WallpaperChanger
                 histList.EmptyText = Loc.T("hist.empty");
                 histList.AccessibleName = Loc.T("hist.title");
             }
-            if (!UseIndependentMode) return;
-            int extra = 0;
-            foreach (MonitorInfo m in monitors)
+            if (UseIndependentMode)
             {
-                if (m == null || string.IsNullOrEmpty(m.Id)) continue;
-                if (string.Equals(m.Id, primaryTrack.MonitorId, StringComparison.OrdinalIgnoreCase)) continue;
-                string key = m.Id;
-                HistoryList list = new HistoryList();
-                list.CurrentTag = Loc.T("hist.cur");
-                list.UndoableTag = Loc.T("hist.undoable");
-                list.BackTag = Loc.T("hist.back");
-                list.EmptyText = Loc.T("hist.empty");
-                list.AccessibleName = MonitorLabel(m) + " · " + Loc.T("hist.title");
-                list.ItemClicked += delegate { OnTrackHistoryClicked(key, list); };
-                extra++;
-                histCard.AddChild(list, 0, extra * TrackRowStep, 684, 106);
-                extraTrackRows.Add(new TrackRow { MonitorId = key, List = list });
+                int extra = 0;
+                foreach (MonitorInfo m in monitors)
+                {
+                    if (m == null || string.IsNullOrEmpty(m.Id)) continue;
+                    if (string.Equals(m.Id, primaryTrack.MonitorId, StringComparison.OrdinalIgnoreCase)) continue;
+                    string key = m.Id;
+                    HistoryList list = new HistoryList();
+                    list.CurrentTag = Loc.T("hist.cur");
+                    list.UndoableTag = Loc.T("hist.undoable");
+                    list.BackTag = Loc.T("hist.back");
+                    list.EmptyText = Loc.T("hist.empty");
+                    list.AccessibleName = MonitorLabel(m) + " · " + Loc.T("hist.title");
+                    list.ItemClicked += delegate { OnTrackHistoryClicked(key, list); };
+                    extra++;
+                    histCard.AddChild(list, 0, extra * TrackRowStep, 684, 106);
+                    extraTrackRows.Add(new TrackRow { MonitorId = key, List = list });
+                }
             }
+            // The fixed window is as tall as the track list needs; this is the
+            // single place the track rows change, so the height follows here.
+            SyncWindowHeightToTracks();
         }
 
         // ---- independent rotation ------------------------------------------

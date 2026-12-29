@@ -41,7 +41,7 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 8. **线程**：耗时 `Task.Run`（扫描/缩略图/应用壁纸），回 UI 走 `SafeUi`（吞异常）；不绕过 `SafeUi` 碰控件；`busy`/`workList`/`lastApplied` 共享可变无锁。**壁纸写入绝不回 UI 线程**：fresh pick、redo、上一张、时间线跳转成功路径全走 `ApplyOnWorkerThen`（工作线程 `Apply` → `SafeUi`；成功先 `CommitApplied` 持久化 `last_applied=`，再跑各路径回调；失败不改游标、不消费 redo 栈）。别 `SafeUi(Apply…)`，也别在回调里手写 `lastApplied`/`RememberApplied`。
 9. **应用与证据**：先 SPI，仅 Span 或失败才用 COM，再无证据 SPI fallback（细节 `native\ARCHITECTURE.md`）。`TrySetPosition` 失败只记录跳过，**绝不重放整张图**。成功只认 `EvidenceConfirms`，mtime/`S_OK`/单独 read-back 不算；高频路径别重复 `Apply`。
 10. **手工布局非 Dock**：`LayoutChrome()` 按 `GetClientRect` 摆四块；卡片坐标是 `CardPanel.Body` 设计坐标，内容宽 **684px**；固定宽用 `AddRightChild`；`AddHeaderControl` 可重复（从右往左），放了就设 `HeaderReservedWidth`。别给现有控件加 AutoScroll/Dock/缩放；`PageStack` 只纵向滚动；`PreviewBox`/`HistoryList`/`SourceList`/卡片高度自算。
-11. **不越界**：不加 XAML；不顺手升级 TFM/C#/依赖；不重写自绘控件换框架；不给主窗恢复缩放/最大化；不写死绝对路径。
+11. **不越界**：不加 XAML；不顺手升级 TFM/C#/依赖；不重写自绘控件换框架；不给主窗恢复缩放/最大化，高度随历史轨道数固定加高（独立模式每多一台显示器加一行）；不写死绝对路径。
 12. **更新安全**：唯一可信源固定 `https://github.com/tiny-andr/WallpaperChanger/releases/latest/download/latest.json`（不走 REST API）。`version`/`notes`/`assets["windows-x64"]`（`name`/`url`/精确 `size`/`sha256`）为唯一来源；**缺 SHA-256 或有效大小直接抛错拒绝下载**。先写 `.part`，大小精确等于 `size` 且 SHA-256 匹配才 `File.Move`；失败删掉换镜像。镜像只搬安装包，清单直连 GitHub。首字节 6 秒超时；只有 `ct.IsCancellationRequested` 才是取消。安装只由用户点立即更新/卡片触发；`check_updates=` 只管启动检查，无后台静默安装。
 13. **git 门禁**：未经用户本轮明确同意，不 `git add/commit/push/tag`、不发 Release；没被要求就改完停下，改动留工作区并问一句。`AGENTS.md` 已跟踪；不提交被忽略产物（`bin/`、`obj/`、`dist/`、日志/ini/`tmp/`/`.tmp-*`），别放宽忽略清单。
 
@@ -52,9 +52,9 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 - **启动**：子进程入口（`/thumb` `/lnkcheck` `/lnkset` `/pickfolder`）与 `--test-mode` 必须在 `Config.Load()` **之前**分派；slash 诊断由 `Main` 统一 `BeginDiagnosticSandbox()`（`/apply`、`/current` 除外，`/flowtest` 会真换壁纸）。新增诊断只在 Main 加分支，别写真实 ini/启动项/缓存。
 - **轮换**：池子=启用源扫描∩`ManualPicked`；`rotate_order=` 0 随机/1 最新/2 最旧（顺序模式别用 `workIndex`）。续走与暂停都跨重启：`last_applied=` 只由 `CommitApplied()` 写；`rotation_paused=` 是暂停唯一持久来源，启动首换/`AutoRotate` 都要 `!RotationPaused` 守卫。
 - **多显示器**：`UseIndependentMode`=`display_mode=1` 且可用屏≥2 且非 `Span`。共用/Span 走原 `Apply`；独立只走 `ApplyMonitor`（COM 按 `monitorId`，禁全局 SPI），同轮去重、失败只跳过该屏；依次更新每次（下一张/上一张/定时）只推进或回退一台，按 A→B→C 循环，失败不推进游标。`primaryTrack` 经原属性驱动主预览/共用逻辑；共用成功同步全部轨道。只过滤空 ID/无活动桌面/重复项，活动虚拟屏保留；身份用 shell monitorId。拓扑刷新在忙碌时延后。
-- **壁纸写入**：成功只认 `EvidenceConfirms`（全屏 read-back 指向目标且 TranscodedWallpaper 哈希变化或 SPI 返回 TRUE）；单屏走 `ApplyMonitor`（目标 read-back 两次稳定并跨 120ms 值守；Windows 单屏写入不更新全局 transcode，已显示目标按 no-op）。`SetPosition` vtable 只有一个位置参数；`TrySetPosition` 失败只记录跳过，绝不重放整图。`EnsureAutoAccentDisabled` 在正常启动与 `Apply` 写 `HKCU\Control Panel\Desktop\AutoColorization=0`（安装器同写），关掉 Windows 自动从背景取主题色，否则每次换壁纸整机卡顿+提示音；`TestMode`/`DiagnosticRun` 不写真实注册表。
+- **壁纸写入**：成功只认 `EvidenceConfirms`（全屏 read-back 指向目标且 TranscodedWallpaper 哈希变化或 SPI 返回 TRUE）；单屏走 `ApplyMonitor`（目标 read-back 两次稳定并跨 120ms 值守；已显示目标按 no-op）。`SetPosition` vtable 只有一个位置参数。`EnsureAutoAccentDisabled` 在正常启动与 `Apply` 写 `HKCU\Control Panel\Desktop\AutoColorization=0`（安装器同写），关掉 Windows 自动从背景取主题色，否则每次换壁纸整机卡顿+提示音；`TestMode`/`DiagnosticRun` 不写真实注册表。
 - **资源**：COM 每次新建、不走 RCW；`MeasureTrace` 静态可变（并发互踩）；`ThumbCache` 键无版本号；50 MP 限制必须在 `Image.FromStream` 前；thumbs 目录固定 `%LocalAppData%`。
-- **热键 / 更新**：`OnHandleCreated` 每次重新注册热键，主/小键盘同时注册；`forward` 重做栈自动轮换时清空。更新缺摘要/大小拒绝下载；`ApplyTexts()` 必须调 `RenderUpdateCard()`。
+- **热键 / 更新**：`OnHandleCreated` 每次重新注册热键，主/小键盘同时注册；`forward` 重做栈自动轮换时清空。`ApplyTexts()` 必须调 `RenderUpdateCard()`。
 - **AOT / Shim**：COM 手写 vtable；重型工作在 `/thumb` 等子进程；`SetViewportOrgEx`/`IntersectClipRect` 在 gdi32；`Form.OnHandleCreated` 必须调基类；`WM_QUERYENDSESSION`/`WM_ENDSESSION` 处理安装器退出。
 
 ## 5. 构建 / 发布 / 版本
@@ -65,7 +65,7 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 - **版本号单一来源**：根 `version.txt`（`X.Y.Z`）。改版本只动 `version.txt`、两份 README 版本行和本文「最后核实」，跑 `tools\check_repo.py`；别把字面版本抄回 csproj/.iss。发版提交 `Release X.Y.Z`，tag 由 GitHub Release 创建（不自己 POST refs）；Release 传 `dist\` 的安装包 + `latest.json`（schema 见 README）。
 - **图标 / README**：`make_icon.py`（Pillow，7 尺寸 ico，写根 `icon.ico`）只在改图标时跑，之后跑 `build_dist.py`。中英 README 同步改；`docs/screenshot-overview.png` 共用，界面大改后重拍。
 - **测试**：`--test-mode --test-ready-file <绝对路径>` 起隐藏真实 `MainForm`，回环 HTTP+令牌+dry-run，不碰真实配置/桌面/启动项/热键；协议/动作/隔离见 `docs/test-mode.md`。回归：Debug build，设 `WC_EXE`=`native\WallpaperChanger\bin\Debug\net8.0-windows\win-x64\WallpaperChanger.exe`，跑 `python -m unittest discover -s tests -t . -v`；静态门禁 `python tools\check_repo.py`；CI 同命令。不改断言迎合实现；失败注入也验状态/INI。
-- **旧诊断**（退出 0 全过，Main 统一沙箱）：无窗口 `/cfgtest` `/updatetest` `/wallverifytest` `/langtest` `/ordertest` `/pickertest` `/startuptest` `/pausetest` `/foldertest` `/pickersort <0..5>` `/probe`；弹窗/截图 `/layout`、`/dpiwindow <dpi> <png> [page] [light|dark] [seed] [lang] [startup] [independent]`（page 0..3 走 `ShowPage`）、`/pickerwindow <dpi> <png>`、`/updatewindow <png> [state] [lang] [dpi] [dark]`、`/ddtest`。`/flowtest <folder> [n]` 量化耗时且真换壁纸；`/updatecheck`、`/updatedownload [dir] [--mirror] [--keep]` 真联网；`/current` 只读。新增诊断在 Main 加分支，别写真实配置/启动项。
+- **旧诊断**（退出 0 全过，Main 统一沙箱）：无窗口 `/cfgtest` `/updatetest` `/wallverifytest` `/langtest` `/ordertest` `/pickertest` `/startuptest` `/pausetest` `/foldertest` `/pickersort <0..5>` `/probe`；弹窗/截图 `/layout`、`/dpiwindow <dpi> <png> [page] [light|dark] [seed] [lang] [startup] [independent]`（page 0..3 走 `ShowPage`）、`/pickerwindow <dpi> <png>`、`/updatewindow <png> [state] [lang] [dpi] [dark]`、`/ddtest`。`/flowtest <folder> [n]` 量化耗时且真换壁纸；`/updatecheck`、`/updatedownload [dir] [--mirror] [--keep]` 真联网；`/current` 只读。
 - ⚠️ **真实窗口/托盘/对话框验证前须用户同意**，不可静默弹窗抢焦点。暗色托盘菜单弹层 `DrawToBitmap` 抓不到，只能目视。`/dpiwindow` `/updatewindow` 不覆盖 `UpdatePromptForm` 弹窗。内存测量见 `docs\measure-REPORT.md`（稳态 WS ≤50.0 MB，禁止人为 trim）。
 
 ## 6. 多会话协作（同一工作区可能有别的会话在改代码）
@@ -78,7 +78,7 @@ DSH 会话无通知/文件锁，只共享磁盘，后写覆盖先写。开工前
 - `ManualPickerForm.sf` 仅 `OnLoad` 取一次 `DeviceDpi/96`、无 `OnDpiChanged`；`Theme.ApplyTo(this)` 仅构造时。`sort=` 只影响 picker 显示，与轮换无关（只看 `rotate_order=`）；`ManualPicked` 的 ini 行序=保存时网格序。
 - 幽灵勾选：`Save()` 保留本次扫描看不到的旧勾选；占满会空池报 `status.manual.emptypool`。「彻底关闭」走 `ClearAndSave()` 直接清+`Config.Save()`，**不能走 `Save()`**；`/pickertest` 有断言。
 - 便携版无自动安装（`Updater.IsInstalledCopy()` 查 HKLM/Program Files）；`AppPaths.DataDirOverride` 仅测试 internal 钩子；DPI 迁移改 `Size` 不写 `WindowWidth/Height`（仅退出 `CaptureWindowSize` 写）。
-- `ApplyMonitor` 的真实双屏证据（全局 transcode 哈希是否随单台变化）尚未实机验收；现用全局哈希 + 目标 read-back 稳定，测试仅 dry-run。友好名未接 EDID，活动虚拟屏未标「虚拟」。
+- `ApplyMonitor` 已实机双屏验收：单屏写入不更新全局 transcode，靠目标 read-back 稳定；`ApplyMonitor` 不发 `WM_SETTINGCHANGE`（广播会按窗口累计卡 0.7-1.4s/次）。友好名未接 EDID，活动虚拟屏未标「虚拟」。
 
 ## 8. 维护约定
 

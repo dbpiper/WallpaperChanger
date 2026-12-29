@@ -3521,28 +3521,30 @@ namespace WallpaperChanger
             int w = (int)Math.Round(Width * 96.0 / dpi);
             int h = (int)Math.Round(Height * 96.0 / dpi);
             if (w <= 0 || h <= 0) return;
-            // Only remember a size the user actually settled on. When the screen
-            // was too small the window got clamped to the work area (see
-            // ApplySavedWindowSize), and storing that clamp treated the limit of
-            // a small monitor as a preference: run once on a 1366x768 laptop and
-            // the window came back undersized on a 1920x1080 screen too, with no
-            // way to undo it (the window is not resizable and has no "reset
-            // size" command).
+            // Only remember a size the window actually settled on. When the
+            // screen was too small the window got clamped to the work area
+            // (see ApplyDesignWindowSize), and storing that clamp treated the
+            // limit of a small monitor as a preference: run once on a
+            // 1366x768 laptop and the window came back undersized on a
+            // 1920x1080 screen too, with no way to undo it (the window is not
+            // resizable and has no "reset size" command).
             Rectangle wa = Screen.FromControl(this).WorkingArea;
-            int designH = (int)Math.Round(Theme.WindowH * dpi / 96.0);
-            int designW = (int)Math.Round(Theme.WindowW * dpi / 96.0);
+            Size design = DesignWindowSize();
+            int designH = (int)Math.Round(design.Height * dpi / 96.0);
+            int designW = (int)Math.Round(design.Width * dpi / 96.0);
             if (designH > wa.Height || designW > wa.Width) return;
-            // The window cannot be resized (CreateParams strips WS_THICKFRAME),
+            // The window has no resize grips (CreateParams strips WS_THICKFRAME),
             // so the only size it can legitimately have is the design size scaled
-            // by the current DPI. A value well away from that is a transient
-            // reading - DeviceDpi and the window's real pixels were sampled at
-            // different moments during a DPI migration - and storing it poisoned
-            // the config: one such run wrote window_size=1470x930 into an ini
-            // whose design size is 980x668, and from then on every launch opened
-            // a window 1.5x as wide as the design, on every monitor. Keep the
+            // by the current DPI - width fixed, height following the history
+            // track count. A value well away from that is a transient reading -
+            // DeviceDpi and the window's real pixels were sampled at different
+            // moments during a DPI migration - and storing it poisoned the
+            // config: one such run wrote window_size=1470x930 into an ini whose
+            // design size was 948x668, and from then on every launch opened a
+            // window 1.5x as wide as the design, on every monitor. Keep the
             // previous value instead of a reading that cannot be real.
-            if (Math.Abs(w - Theme.WindowW) > Theme.WindowW / 20) return;
-            if (Math.Abs(h - Theme.WindowH) > Theme.WindowH / 20) return;
+            if (Math.Abs(w - design.Width) > design.Width / 20) return;
+            if (Math.Abs(h - design.Height) > design.Height / 20) return;
             Config.WindowWidth = w;
             Config.WindowHeight = h;
         }
@@ -3550,25 +3552,19 @@ namespace WallpaperChanger
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            ApplySavedWindowSize();
+            ApplyDesignWindowSize();
             if (bar != null) bar.SyncWindowState(WindowState);
             LayoutChrome();
         }
 
         // Runs after the handle exists, so the auto-scaled Size is already in
-        // physical pixels and DeviceDpi is known. Clamping against the work
-        // area matters because the window can be taller than the design and a
-        // config copied from a 4K machine would otherwise open off screen.
-        private void ApplySavedWindowSize()
+        // physical pixels and DeviceDpi is known. The window is not user
+        // resizable: it is always the design size (Theme.WindowW wide, as tall
+        // as the overview needs for every visible history track), scaled by the
+        // current DPI and capped by the work area of the screen it lands on.
+        private void ApplyDesignWindowSize()
         {
-            if (Config.WindowWidth <= 0 || Config.WindowHeight <= 0) return;
-            double s = (DeviceDpi > 0 ? DeviceDpi : 96) / 96.0;
-            int w = Math.Max(Theme.WindowMinW, Config.WindowWidth);
-            int h = Math.Max(Theme.WindowMinH, Config.WindowHeight);
-            Size wanted = new Size((int)Math.Round(w * s), (int)Math.Round(h * s));
-            Rectangle wa = Screen.FromControl(this).WorkingArea;
-            wanted.Width = Math.Max(Theme.WindowMinW, Math.Min(wanted.Width, wa.Width));
-            wanted.Height = Math.Max(Theme.WindowMinH, Math.Min(wanted.Height, wa.Height));
+            Size wanted = DesiredWindowSize(DeviceDpi > 0 ? DeviceDpi : 96);
             if (wanted == Size) return;
             Size = wanted;
             if (StartPosition == FormStartPosition.CenterScreen) CenterToScreen();
@@ -3597,12 +3593,7 @@ namespace WallpaperChanger
 
             // Same reason: the window is a fixed design size whose physical
             // pixels depend on the DPI it is on.
-            Size wanted = new Size(
-                (int)Math.Round(Theme.WindowW * dpi / 96.0),
-                (int)Math.Round(Theme.WindowH * dpi / 96.0));
-            Rectangle wa = Screen.FromControl(this).WorkingArea;
-            wanted.Width = Math.Min(wanted.Width, wa.Width);
-            wanted.Height = Math.Min(wanted.Height, wa.Height);
+            Size wanted = DesiredWindowSize(dpi);
             if (Size != wanted) Size = wanted;
             MinimumSize = ScaledMinimumSize();
 
@@ -3837,9 +3828,10 @@ namespace WallpaperChanger
         // altogether, so there is nothing left to draw one.
         //
         // The trade is the resize edges, which this window does not need: the
-        // layout is a fixed 980x668 design with a fixed-coordinate body. The
-        // window that does benefit from being resized - the wallpaper picker -
-        // is its own Sizable dialog and is unaffected.
+        // layout is a fixed-width design with a fixed-coordinate body whose
+        // height follows the history track count. The window that does benefit
+        // from being resized - the wallpaper picker - is its own Sizable dialog
+        // and is unaffected.
         //
         // WS_MINIMIZEBOX stays: the title bar's own minimise button is wired to
         // WindowState, and that flag keeps the taskbar/Alt+Tab behaviour of a
