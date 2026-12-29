@@ -45,7 +45,7 @@ Text on the preview's scrim and the "Now showing" pill stay white over a dark tr
 
 ## Motion
 
-- Print change (the one authored moment): the hero preview swaps behind a feathered safelight gradient band travelling in the switch direction (`+1` next left→right, `-1` previous right→left); the history filmstrip slides one slot and extrudes the new print from the matching edge while the safelight ring glides between slots. Rapid repeated clicks retarget every tile from its painted slot; prints leaving the window slide out and release their image. Reduced motion (Windows animations off) snaps to the settled frame with state and colour feedback intact.
+- Print change (the one authored moment): the hero preview swaps behind a feathered safelight gradient band travelling in the switch direction (`+1` next left→right, `-1` previous right→left); the history filmstrip lists oldest on the left and current on the right, slides one slot and extrudes the new print from the side the switch came from (next enters from the right, previous from the left) while the safelight ring glides between slots. Rapid repeated clicks retarget every tile from its painted slot; prints leaving the window slide out and release their image. Reduced motion (Windows animations off) snaps to the settled frame with state and colour feedback intact.
 
 ## Imagery / Assets
 

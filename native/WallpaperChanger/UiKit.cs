@@ -4081,10 +4081,11 @@ namespace WallpaperChanger
 
     // ---- switch history timeline ---------------------------------------
 
-    // One row per visited wallpaper, newest first. The model behind it is
-    // history + forward, which is why the rows are not a simple list: the
-    // current entry sits in the middle, entries above it are redo targets
-    // ("restorable") and entries below are what has already been seen.
+    // One row per visited wallpaper, oldest first, so newer prints sit to the
+    // right and "next" slides them in from the right edge. The model behind
+    // it is history + forward, which is why the rows are not a simple list:
+    // the current entry sits in the middle, entries after it are redo targets
+    // ("restorable") and entries before are what has already been seen.
     // The switch history, as a horizontal filmstrip of thumbnails.
     //
     // It used to be a vertical list of rows: a 52x29 thumbnail, the file name
@@ -4259,7 +4260,7 @@ namespace WallpaperChanger
             return live;
         }
 
-        // Entries in display order (newest first); current is a position in the
+        // Entries in display order (oldest first); current is a position in the
         // same array. Names and metas are still accepted - the host builds them
         // for the click mapping - but the tiles show only the pictures.
         public void SetRows(string[] displayNames, string[] displayMetas, Image[] displayThumbs, int current)
@@ -4268,9 +4269,9 @@ namespace WallpaperChanger
         }
 
         // sweepDirection: 0 = no directional change (startup, language change,
-        // late thumbnail); +1 = forward step, tiles slide right and the new
-        // print is pushed in from the left; -1 = backward step, tiles slide
-        // left and the new print enters from the right. Tiles are matched by
+        // late thumbnail); +1 = forward step, tiles slide left and the new
+        // print is pushed in from the right; -1 = backward step, tiles slide
+        // right and the new print enters from the left. Tiles are matched by
         // name, so an interrupted animation retargets from its current slot.
         public void SetRows(string[] displayNames, string[] displayMetas, Image[] displayThumbs,
             int current, int sweepDirection)
@@ -4346,7 +4347,7 @@ namespace WallpaperChanger
                     t.Name = name;
                     t.Img = img;
                     t.Target = i;
-                    t.Slot.Snap(animate ? i - dir : i);
+                    t.Slot.Snap(animate ? i + dir : i);
                     if (animate) t.Slot.To(i, TileSlideMs, MotionEase.OutQuart);
                     activeTiles.Add(t);
                     matched.Add(t);
@@ -4360,7 +4361,7 @@ namespace WallpaperChanger
                 if (animate)
                 {
                     t.Exit = true;
-                    int exitTarget = t.Target + dir;
+                    int exitTarget = t.Target - dir;
                     t.Target = exitTarget;
                     t.Slot.To(exitTarget, TileSlideMs, MotionEase.OutQuart);
                 }
@@ -4702,8 +4703,7 @@ namespace WallpaperChanger
 
         // Direction of the next print change: +1 (next / forward) sweeps the
         // new print in from the left moving right, -1 (previous) from the
-        // right moving left, matching the history filmstrip's slide. Set by
-        // the host just before assigning a new Image.
+        // right moving left. Set by the host just before assigning a new Image.
         public int SweepDirection
         {
             get { return sweepDir; }
