@@ -2,7 +2,7 @@
 
 给 AI 编码代理的工作说明，不是 README：只写改代码前必须知道的事。代码是唯一事实来源，文档不一致时回改文档。
 
-- 本地工作笔记，纳入 git。**最后核实**：2026-12-29（native AOT 3.0.4）；维护见 §8。
+- 本地工作笔记，纳入 git。**最后核实**：2026-12-29（native AOT 3.0.5）；维护见 §8。
 - 唯一工程 `native\WallpaperChanger`（旧根 2.x 已删，查旧实现用 tag `v2.1.2`）。规范：`DESIGN.md`、`PRODUCT.md`、`native\ARCHITECTURE.md`；内存报告 `docs\aot-OOP-REPORT.md`、`docs\measure-REPORT.md`。
 
 ## 1. 项目是什么
