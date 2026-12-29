@@ -437,10 +437,16 @@ namespace WallpaperChanger
             cardDisplayPolicy = CardText(displayPage.AddCard(222),
                 "disp.policy.title", "disp.policy.note");
 
+            // The segmented controls run to the card's right edge: English and
+            // Japanese option labels ("Separate wallpaper per display", "Update
+            // one by one") are far wider than the CJK ones the 300px design was
+            // sized for. At 300px the control wrapped to two rows, its grown
+            // height overlapped the next label and the note, and the fixed-Y
+            // column broke apart.
             lblDisplayModeCap = cardDisplayPolicy.AddChild(
                 Txt(LabelStyle.BodyBold), 0, 4, 220, 22);
             segDisplayMode = cardDisplayPolicy.AddChild(
-                new SegmentedControl(), 236, 0, 300, 34);
+                new SegmentedControl(), 236, 0, 448, 34);
             segDisplayMode.Items = new string[] {
                 Loc.T("disp.mode.shared"), Loc.T("disp.mode.independent") };
             segDisplayMode.SelectedIndexChanged += delegate
@@ -468,7 +474,7 @@ namespace WallpaperChanger
             lblDisplayUpdateCap = cardDisplayPolicy.AddChild(
                 Txt(LabelStyle.BodyBold), 0, 52, 220, 22);
             segDisplayUpdate = cardDisplayPolicy.AddChild(
-                new SegmentedControl(), 236, 48, 300, 34);
+                new SegmentedControl(), 236, 48, 448, 34);
             segDisplayUpdate.Items = new string[] {
                 Loc.T("disp.update.together"), Loc.T("disp.update.sequential") };
             segDisplayUpdate.SelectedIndexChanged += delegate
