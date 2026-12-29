@@ -26,7 +26,7 @@ namespace WallpaperChanger
     // Token values are NOT copied from the design handoff's sRGB table --
     // that table is wrong (accent off by 22/255, ok off by 28/255). They
     // were measured by reading the actually-rendered sRGB bytes out of the
-    // prototype in Chromium. See design/redesign-plan.md section 2.
+    // prototype in Chromium.
     public static class Theme
     {
         public const string RoleMuted = "wc:muted";        // secondary text on bg / surface

@@ -29,6 +29,3 @@ AGENTS.local.md
 .tmp-*
 tmp/
 
-# design handoff (prototype + assets from the design tool, not shipped)
-design/
-
