@@ -50,7 +50,7 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 
 - **启动**：子进程入口（`/thumb` `/lnkcheck` `/lnkset` `/pickfolder`）与 `--test-mode` 必须在 `Config.Load()` **之前**分派；slash 诊断由 `Main` 统一 `BeginDiagnosticSandbox()`（`/apply`、`/current` 除外，`/flowtest` 会真换壁纸）。新增诊断只在 Main 加分支，别写真实 ini/启动项/缓存。
 - **轮换**：池子=启用源扫描∩`ManualPicked`；`rotate_order=` 0 随机/1 最新/2 最旧（顺序模式别用 `workIndex`）。续走与暂停都跨重启：`last_applied=` 只由 `CommitApplied()` 写；`rotation_paused=` 是暂停唯一持久来源，启动首换/`AutoRotate` 都要 `!RotationPaused` 守卫。
-- **壁纸写入**：成功只认 `EvidenceConfirms`（全显示器 read-back 指向目标且 TranscodedWallpaper 哈希变化或 SPI 返回 TRUE）；`TrySetPosition` 失败只记录跳过，绝不重放整图。
+- **壁纸写入**：成功只认 `EvidenceConfirms`（全显示器 read-back 指向目标且 TranscodedWallpaper 哈希变化或 SPI 返回 TRUE）；`TrySetPosition` 失败只记录跳过，绝不重放整图。`EnsureAutoAccentDisabled` 在正常启动与 `Apply` 写 `HKCU\Control Panel\Desktop\AutoColorization=0`（安装器同写），关掉 Windows 自动从背景取主题色，否则每次换壁纸整机卡顿+提示音；`TestMode`/`DiagnosticRun` 不写真实注册表。
 - **资源**：COM 每次新建、不走 RCW；`MeasureTrace` 静态可变（并发互踩）；`ThumbCache` 键无版本号；50 MP 限制必须在 `Image.FromStream` 前；thumbs 目录固定 `%LocalAppData%`。
 - **热键 / 更新**：`OnHandleCreated` 每次重新注册热键，主/小键盘同时注册；`forward` 重做栈自动轮换时清空。更新缺摘要/大小拒绝下载；`ApplyTexts()` 必须调 `RenderUpdateCard()`。
 - **AOT / Shim**：COM 手写 vtable；重型工作在 `/thumb` 等子进程；`SetViewportOrgEx`/`IntersectClipRect` 在 gdi32；`Form.OnHandleCreated` 必须调基类；`WM_QUERYENDSESSION`/`WM_ENDSESSION` 处理安装器退出。

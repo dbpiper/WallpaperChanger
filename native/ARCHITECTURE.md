@@ -27,9 +27,10 @@
 
 ## 壁纸引擎（`WallpaperEngine.cs`）
 
-- 生效证据：唯一谓词 `EvidenceConfirms` ＝ 全显示器 read-back 指向目标且（`TranscodedWallpaper` SHA-256 较写前变化，或未变但 SPI 返回 TRUE）。约 40ms 轮询，两次 `Present/Length/mtime/hash` 相同才稳定；mtime、`S_OK`、单独 read-back 不算成功。超时 SPI/COM 1500/2500ms，失败 500ms。
+- 生效证据：唯一谓词 `EvidenceConfirms` ＝ 全显示器 read-back 指向目标且（`TranscodedWallpaper` SHA-256 较写前变化，或未变但 SPI 返回 TRUE）。空设备路径的幽灵监视器用全局 `GetWallpaper("")` 读回验证（`ReadbackShowsTarget`，`/wallverifytest` 断言）。约 40ms 轮询，两次 `Present/Length/mtime/hash` 相同才稳定；mtime、`S_OK`、单独 read-back 不算成功。超时 SPI/COM 1500/2500ms，失败 500ms。
 - 路径/样式：非 Span 先 SPI，无证据才 COM（异步约 250ms），再无证据 SPI fallback；Span 直接 COM。逐台 `SetWallpaper` + `TrySetPosition`；`count==0`/Span 用空 monitorID；`WallpaperStyle{Fill,Fit,Stretch,Tile,Center,Span}` → DWP + 注册表 `WallpaperStyle/TileWallpaper`（字符串）。
 - COM 每次新建、不 `Marshal.ReleaseComObject`；`MeasureTrace` 静态可变（并发 `Apply` 互踩）。
+- 自动主题色：`EnsureAutoAccentDisabled()` 写 `HKCU\Control Panel\Desktop\AutoColorization=0`（安装器同步写、卸载删值；正常启动与 `Apply` 均检查），避免每次换壁纸时 Windows 重算主题色造成整机卡顿与提示音。`TestMode`/`DiagnosticRun` 不碰真实注册表。
 
 ## 扫描 / 缩略图
 

@@ -144,6 +144,10 @@ namespace WallpaperChanger
             if (TestHooks.ApplyOverride != null) return TestHooks.ApplyOverride(imagePath, style);
             if (string.IsNullOrEmpty(imagePath) || !System.IO.File.Exists(imagePath)) return false;
 
+            // Keep Windows from re-extracting the accent color from this new
+            // wallpaper before writing it.
+            EnsureAutoAccentDisabled();
+
             // Phase timings, or null when nobody is measuring. Set by the
             // /flowtest diagnostic; a null check per phase costs nothing.
             List<string> trace = null;
@@ -378,6 +382,19 @@ namespace WallpaperChanger
             }
         }
 
+        // Per-monitor read-back decision, kept pure so /wallverifytest covers it.
+        // The shell can enumerate a phantom/absent display entry whose device
+        // path is empty; it cannot be queried per monitor, so its only read-back
+        // is the shell's global wallpaper (empty id). Rejecting such an entry
+        // made every apply report failure on machines that expose one, even
+        // though the desktop had switched. Named monitors still require their
+        // own read-back.
+        internal static bool ReadbackShowsTarget(string monitorId, string reportedPath,
+            string globalPath, string targetPath)
+        {
+            return SameFile(string.IsNullOrEmpty(monitorId) ? globalPath : reportedPath, targetPath);
+        }
+
         private static bool AllMonitorsShow(IDesktopWallpaper dw, string imagePath)
         {
             uint count;
@@ -389,10 +406,12 @@ namespace WallpaperChanger
                 dw.GetMonitorDevicePathAt(i, out idPtr);
                 string id = Marshal.PtrToStringUni(idPtr);
                 Marshal.FreeCoTaskMem(idPtr);
-                // An unusable id means this monitor was not observed; never
-                // let the remaining monitors stand in for it.
-                if (string.IsNullOrEmpty(id)) return false;
-                if (!SameFile(dw.GetWallpaper(id), imagePath)) return false;
+                bool phantom = string.IsNullOrEmpty(id);
+                string reported = phantom ? null : dw.GetWallpaper(id);
+                string global = phantom ? dw.GetWallpaper("") : null;
+                // Never let unreadable entries be skipped: each one must be
+                // confirmed through the read-back the shell offers for it.
+                if (!ReadbackShowsTarget(id, reported, global, imagePath)) return false;
             }
             return true;
         }
@@ -609,6 +628,32 @@ namespace WallpaperChanger
             {
             }
             return result;
+        }
+
+        // Turn off Windows' "Automatically pick an accent color from my
+        // background" (HKCU\Control Panel\Desktop\AutoColorization). With it
+        // on, every new wallpaper makes the shell re-extract an accent color
+        // and recolor the UI; measured on this machine 2026-12-29, both SPI
+        // and COM writes stalled input for ~1-2 s and played the device chime,
+        // while with it off raw COM switches were smooth and silent. The
+        // installer writes the same value; a normal launch or an apply repairs
+        // it if the user turned it back on. Diagnostics and test mode must
+        // never touch the real registry.
+        public static void EnsureAutoAccentDisabled()
+        {
+            if (Program.TestMode || Program.DiagnosticRun) return;
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop", true))
+                {
+                    if (key == null) return;
+                    object cur = key.GetValue("AutoColorization");
+                    if (cur != null && string.Equals(cur.ToString(), "0", StringComparison.Ordinal)) return;
+                    key.SetValue("AutoColorization", 0, RegistryValueKind.DWord);
+                    Log.Write("ui: auto accent color disabled");
+                }
+            }
+            catch { }
         }
 
         // Persist the style so it survives a reboot.

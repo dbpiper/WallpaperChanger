@@ -59,7 +59,7 @@ def snapshot_registry_desktop():
     out = {}
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop") as k:
-            for name in ("Wallpaper", "WallpaperStyle", "TileWallpaper"):
+            for name in ("Wallpaper", "WallpaperStyle", "TileWallpaper", "AutoColorization"):
                 try:
                     out[name] = winreg.QueryValueEx(k, name)[0]
                 except FileNotFoundError:

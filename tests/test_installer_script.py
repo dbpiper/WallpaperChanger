@@ -101,6 +101,17 @@ class InstallerUninstallContractTests(unittest.TestCase):
         # Program data / cache stays; nothing here points at LOCALAPPDATA.
         self.assertNotIn("{localappdata}", self.code.lower())
 
+    def test_installer_disables_auto_accent_color(self):
+        # With AutoColorization on, every wallpaper switch re-extracts the
+        # accent color and stalls input while playing the device chime.
+        self.assertIn("[Registry]", self.setup_part)
+        self.assertRegex(
+            self.setup_part,
+            r'Root:\s*HKCU;\s*Subkey:\s*"Control Panel\\Desktop";\s*'
+            r'ValueType:\s*dword;\s*ValueName:\s*"AutoColorization";\s*'
+            r'ValueData:\s*"0"',
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

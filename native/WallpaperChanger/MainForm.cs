@@ -315,6 +315,11 @@ namespace WallpaperChanger
             if (Config.AutoStart && !Program.DiagnosticRun)
                 AutoStartHelper.SetAutoStart(true, Config.AutoStartMinimized);
 
+            // The installer writes this too; a portable copy or a user who
+            // turned the Windows toggle back on gets repaired here before the
+            // first switch. Guarded for diagnostics/test mode inside.
+            WallpaperEngine.EnsureAutoAccentDisabled();
+
             // Remember the wallpaper that was up at startup as the oldest
             // "previous" target, so going back can reach it. Test mode never
             // reads the real desktop.

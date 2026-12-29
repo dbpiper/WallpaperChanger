@@ -61,6 +61,13 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: autostart
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
+[Registry]
+; Stop Windows re-extracting the accent color from every new wallpaper: with
+; "Automatically pick an accent color from my background" on, every switch
+; stalled input ~1-2 s and played the device chime on the test machine. The
+; app also repairs this per user on normal launch.
+Root: HKCU; Subkey: "Control Panel\Desktop"; ValueType: dword; ValueName: "AutoColorization"; ValueData: "0"; Flags: uninsdeletevalue
+
 [Run]
 ; No skipifsilent: the in-app updater starts this installer with /VERYSILENT
 ; and then exits, so the app has to come back by itself afterwards. An

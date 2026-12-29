@@ -23,9 +23,9 @@ class WallpaperVerificationTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, f"out={out!r} err={err!r}")
         self.assertIn("RESULT wallverifytest pass=", out, out)
         self.assertIn("fail=0", out, out)
-        # 5 positive rows + 7 rejection rows are asserted in Program.cs; keep
+        # 7 positive rows + 9 rejection rows are asserted in Program.cs; keep
         # this count in sync so deleting assertions cannot silently pass.
-        self.assertIn("RESULT wallverifytest pass=12 fail=0", out, out)
+        self.assertIn("RESULT wallverifytest pass=16 fail=0", out, out)
 
 
 if __name__ == "__main__":

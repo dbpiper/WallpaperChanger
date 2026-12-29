@@ -4373,21 +4373,28 @@ namespace WallpaperChanger
             return Gfx.S(this, TileWDesign);
         }
 
+        // Tile positions for one row of the filmstrip. The gap is computed for
+        // the full MaxTiles grid regardless of how many tiles are present, so a
+        // short history keeps the fixed slot rhythm. Dividing by count-1
+        // instead stretched two entries to opposite ends of the card and made
+        // the previous print jump to the far right on every switch.
+        internal static List<Rectangle> LayoutRects(int width, int pad, int tileW, int tileH,
+            int count, int maxTiles, int minGap)
+        {
+            List<Rectangle> rects = new List<Rectangle>();
+            if (count <= 0 || maxTiles < 1) return rects;
+            int gap = maxTiles > 1
+                ? Math.Max(minGap, (width - pad * 2 - maxTiles * tileW) / (maxTiles - 1))
+                : 0;
+            for (int i = 0; i < count; i++)
+                rects.Add(new Rectangle(pad + i * (tileW + gap), pad, tileW, tileH));
+            return rects;
+        }
+
         private void Relayout()
         {
             tiles.Clear();
-            int n = Count;
-            if (n == 0) return;
-            int w = TileW();
-            int h = TileH();
-            // The gaps absorb DPI rounding so five tiles always stay inside
-            // the body instead of spilling one or two pixels into the padding
-            // at 125% / 150%.
-            int gap = n > 1 ? Math.Max(Gfx.S(this, 4), (Width - PadPx * 2 - n * w) / (n - 1)) : 0;
-            for (int i = 0; i < n; i++)
-            {
-                tiles.Add(new Rectangle(PadPx + i * (w + gap), PadPx, w, h));
-            }
+            tiles.AddRange(LayoutRects(Width, PadPx, TileW(), TileH(), Count, MaxTiles, Gfx.S(this, 4)));
         }
 
         private int HitTest(Point p)

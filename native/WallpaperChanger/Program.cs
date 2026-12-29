@@ -1929,6 +1929,23 @@ namespace WallpaperChanger
                     followerJoined && followerSawTile && ThumbCache.Exists(raceShot, 192, 108),
                     "joined=" + followerJoined + " sawTile=" + followerSawTile);
 
+                // ---- history filmstrip layout
+                // Two entries used to be spread across the whole card because
+                // the gap was divided by the number of tiles present; the old
+                // print must move exactly one fixed slot right when the next
+                // one lands.
+                List<Rectangle> twoSlots = HistoryList.LayoutRects(684, 0, 128, 72, 2, 5, 4);
+                List<Rectangle> fullSlots = HistoryList.LayoutRects(684, 0, 128, 72, 5, 5, 4);
+                CheckCfg(ref pass, ref fail, "two-tile history keeps the five-slot spacing",
+                    twoSlots.Count == 2 && fullSlots.Count == 5
+                        && twoSlots[0].X == fullSlots[0].X
+                        && twoSlots[1].X == fullSlots[1].X
+                        && twoSlots[1].X == 139,
+                    "xs=" + (twoSlots.Count > 1 ? twoSlots[0].X + "," + twoSlots[1].X : "?"));
+                CheckCfg(ref pass, ref fail, "five history slots fit inside the card body",
+                    fullSlots.Count == 5 && fullSlots[4].Right <= 684,
+                    "right=" + (fullSlots.Count > 0 ? fullSlots[fullSlots.Count - 1].Right.ToString() : "?"));
+
                 AppPaths.DataDirOverride = null;
                 Config.IntervalMinutes = 10;
             }
@@ -3313,6 +3330,17 @@ namespace WallpaperChanger
                 !WallpaperEngine.EvidenceConfirms("OLDHASH", "", true, true));
             check("REJECT no content and no legacy acknowledgement",
                 !WallpaperEngine.EvidenceConfirms(null, null, false, false));
+
+            string target = "C:\\wall\\target.jpg";
+            string other = "C:\\wall\\other.jpg";
+            check("phantom monitor (empty id) confirmed by global read-back",
+                WallpaperEngine.ReadbackShowsTarget("", null, target, target));
+            check("phantom monitor rejected when global read-back differs",
+                !WallpaperEngine.ReadbackShowsTarget("", null, other, target));
+            check("named monitor confirmed by its own read-back",
+                WallpaperEngine.ReadbackShowsTarget("mon-1", target, null, target));
+            check("named monitor rejected even when global read-back matches",
+                !WallpaperEngine.ReadbackShowsTarget("mon-1", other, target, target));
 
             Console.WriteLine("RESULT wallverifytest pass=" + pass + " fail=" + fail);
             return fail == 0 ? 0 : 1;

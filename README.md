@@ -29,6 +29,7 @@ The palette is a "print room": neutral plaster walls and warm-white mounts, with
 - **8 switch intervals** — 1 / 5 / 10 / 30 minutes, 1 / 6 / 12 / 24 hours. The next switch time is shown in the status bar, with its day attached when the interval crosses midnight ("tomorrow 22:00")
 - **Random or by modification time (newest or oldest first)**
 - **Multi-monitor** — the same wallpaper is applied to all screens
+- **Smooth switches** — the installer and app turn off Windows' automatic accent color from the background (`AutoColorization`), which otherwise makes the shell re-extract an accent color on every switch and briefly stall input with the device chime
 - **Light / dark theme** — one switch on the General page, remembered immediately; the window and the tray menu follow
 - **Global hotkeys** (main keyboard **and** numpad), rebindable by clicking the key box on the General page:
   - `Ctrl+9` — next wallpaper
