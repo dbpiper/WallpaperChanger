@@ -43,10 +43,14 @@ Text on the preview's scrim and the "Now showing" pill stay white over a dark tr
 - Icons: 24px-grid vector strokes drawn by `IconPainter`, never glyphs or emoji.
 - Scroll: quiet 3px `PageStack` thumb right-aligned, no horizontal scrolling; pages manage vertical scroll manually.
 
+## Motion
+
+- Print change (the one authored moment): the hero preview swaps behind a feathered safelight gradient band travelling in the switch direction (`+1` next left→right, `-1` previous right→left); the history filmstrip slides one slot and extrudes the new print from the matching edge while the safelight ring glides between slots. Rapid repeated clicks retarget every tile from its painted slot; prints leaving the window slide out and release their image. Reduced motion (Windows animations off) snaps to the settled frame with state and colour feedback intact.
+
 ## Imagery / Assets
 
 - Only real wallpaper thumbnails (16:9, cover-cropped, rounded). The preview and history tiles share `ThumbCache` sizes; history tiles reuse a fixed 128×72 design box. App icon is the existing `icon.ico`.
-- No gradients, glass, decorative shadows, emoji, or extra fonts.
+- No static gradients, glass, decorative shadows, emoji, or extra fonts (the transient print-change feathered reveal is motion, not decoration).
 
 ## Don'ts
 

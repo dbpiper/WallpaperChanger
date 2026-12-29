@@ -2977,6 +2977,24 @@ namespace WallpaperChanger
 
         private int histHi = -1;   // timeline index shown in the first tile
 
+        // The five-tile window slides along the timeline only when the
+        // current print would otherwise leave it: stepping back past the
+        // window moves it one entry left (the new print extrudes from the
+        // right edge), stepping forward past it moves it right (new print from
+        // the left). Inside the window only the safelight ring glides.
+        internal static int HistoryWindowHi(int total, int cur, int previousHi, int maxTiles)
+        {
+            if (total <= 0 || maxTiles < 1) return -1;
+            int n = Math.Min(maxTiles, total);
+            int hi = previousHi;
+            if (hi < n - 1 || hi > total - 1) hi = total - 1;
+            if (cur > hi) hi = cur;
+            if (hi - cur > n - 1) hi = cur + n - 1;
+            if (hi < n - 1) hi = n - 1;
+            if (hi > total - 1) hi = total - 1;
+            return hi;
+        }
+
         private void RebuildHistory()
         {
             if (histList == null) return;
@@ -2993,10 +3011,10 @@ namespace WallpaperChanger
                 return;
             }
 
-            // Newest first, up to five tiles: the current wallpaper and the four
-            // before it. The old list reached two either side of the current
-            // entry; a filmstrip reads backwards from "now".
+            // Newest first, up to five tiles, windowed so the current print
+            // stays visible no matter how many times prev/next were pressed.
             int n = Math.Min(5, t.Count);
+            histHi = HistoryWindowHi(t.Count, cur, histHi, 5);
             string[] names = new string[n];
             string[] metas = new string[n];
             Image[] thumbs = new Image[n];
@@ -3004,7 +3022,7 @@ namespace WallpaperChanger
 
             for (int r = 0; r < n; r++)
             {
-                int ti = t.Count - 1 - r;              // newest first
+                int ti = histHi - r;
                 string p = t[ti];
                 names[r] = Path.GetFileName(p);
                 metas[r] = ti == cur ? Loc.T("hist.cur") : Loc.T("hist.seen");
@@ -3012,7 +3030,6 @@ namespace WallpaperChanger
                 if (ti == cur) dispCur = r;
             }
 
-            histHi = t.Count - 1;
             histList.SetRows(names, metas, thumbs, dispCur, sweep);
             SizeHistoryCard(n);
             RequestMissingThumbs(t);

@@ -4108,25 +4108,32 @@ namespace WallpaperChanger
 
         private int PadPx { get { return Gfx.S(this, PadPxDesign); } }
 
-        private Image[] thumbs = new Image[0];
+        private sealed class Tile
+        {
+            public string Name = "";
+            public Image Img;
+            public readonly MotionValue Slot = new MotionValue(0f);
+            public int Target;
+            public bool Exit;
+        }
+
+        // One tile per visible print. Slot is in slot units (0 = leftmost)
+        // and animates independently, so a new print pushes the strip
+        // sideways while a rapid next click retargets every tile from wherever
+        // it currently sits instead of restarting from an edge.
+        private readonly List<Tile> activeTiles = new List<Tile>();
         private string[] tileNames = new string[0];
         private string[] tileMetas = new string[0];
         private UiaTile[] uiaTiles = new UiaTile[0];
-        // The outgoing filmstrip while a print-change sweep is in flight. It
-        // keeps its own geometry so a strip that grew from one tile to two
-        // does not redraw the old single tile in the new two-tile slot.
-        private Image[] oldThumbs;
         private int currentIndex = -1;
-        private int oldCurrent = -1;
         private string emptyText = "";
         private string caption = "";
         private int hotIndex = -1;
         private readonly List<Rectangle> tiles = new List<Rectangle>();
-        private readonly List<Rectangle> oldTiles = new List<Rectangle>();
-        private readonly MotionValue swapT = new MotionValue(1f);
         private readonly MotionValue ringPos = new MotionValue(0f);
         private readonly MotionValue hotT = new MotionValue(0f);
-        private int sweepDir = 1;
+        private const float TileSlideMs = 340f;
+        private const float RingMs = 360f;
 
         public event EventHandler ItemClicked;
 
@@ -4234,13 +4241,19 @@ namespace WallpaperChanger
         public bool StepMotion(double now)
         {
             bool live = false;
-            live |= swapT.Step(now);
             live |= ringPos.Step(now);
             live |= hotT.Step(now);
-            if (!swapT.Active && oldThumbs != null)
+            for (int i = activeTiles.Count - 1; i >= 0; i--)
             {
-                DisposeOld();
-                live = true;
+                Tile t = activeTiles[i];
+                live |= t.Slot.Step(now);
+                if (t.Exit && !t.Slot.Active)
+                {
+                    activeTiles.RemoveAt(i);
+                    DisposeImage(t.Img);
+                    t.Img = null;
+                    live = true;
+                }
             }
             if (live) Invalidate();
             return live;
@@ -4254,67 +4267,161 @@ namespace WallpaperChanger
             SetRows(displayNames, displayMetas, displayThumbs, current, 0);
         }
 
-        // sweepDirection: 0 = settle immediately (startup, language change,
-        // late thumbnail); +1 = forward step, new strip sweeps in from the
-        // right; -1 = backward step, sweeps in from the left. Advances the
-        // safelight ring from the old current slot to the new one.
+        // sweepDirection: 0 = no directional change (startup, language change,
+        // late thumbnail); +1 = forward step, tiles slide right and the new
+        // print is pushed in from the left; -1 = backward step, tiles slide
+        // left and the new print enters from the right. Tiles are matched by
+        // name, so an interrupted animation retargets from its current slot.
         public void SetRows(string[] displayNames, string[] displayMetas, Image[] displayThumbs,
             int current, int sweepDirection)
         {
+            string[] names = displayNames ?? new string[0];
             Image[] incoming = displayThumbs ?? new Image[0];
-            Image[] previous = thumbs;
-            // An interrupted swap drops its old snapshot; the new outgoing
-            // snapshot is the frame that was actually on screen.
-            DisposeOld();
-            bool sweep = sweepDirection != 0 && incoming.Length > 0 && previous.Length > 0
-                && !ReferenceEquals(previous, incoming) && Motion.CanAnimate(this);
-            if (sweep)
+            int n = Math.Min(MaxTiles, Math.Min(names.Length, incoming.Length));
+            if (n == 0)
             {
-                oldThumbs = previous;
-                oldTiles.Clear();
-                oldTiles.AddRange(tiles);
-                oldCurrent = currentIndex;
-                sweepDir = sweepDirection < 0 ? -1 : 1;
-                float startRing = oldCurrent >= 0 && oldCurrent < oldTiles.Count ? oldCurrent : 0f;
-                ringPos.Snap(startRing);
-                ringPos.To(Math.Max(0, current), 460f, MotionEase.OutCubic);
-                swapT.Snap(0f);
-                swapT.To(1f, 480f, MotionEase.OutQuart);
-                Motion.Pump(this);
+                DisposeAllTiles();
+                tileNames = new string[0];
+                tileMetas = new string[0];
+                currentIndex = current;
+                hotIndex = -1;
+                hotT.Snap(0f);
+                ringPos.Snap(0f);
+                Relayout();
+                Invalidate();
+                return;
             }
-            else
+
+            bool canAnimate = Motion.CanAnimate(this);
+            bool hadRows = tileNames.Length > 0;
+            int dir = sweepDirection < 0 ? -1 : (sweepDirection > 0 ? 1 : 0);
+            bool animate = dir != 0 && canAnimate && hadRows;
+            if (!animate) dir = 0;
+
+            HashSet<Tile> matched = new HashSet<Tile>();
+            for (int i = 0; i < n; i++)
             {
-                if (previous != null && !ReferenceEquals(previous, incoming)) DisposeImages(previous);
-                ringPos.Snap(Math.Max(0, current));
-                swapT.Snap(1f);
+                string name = names[i] ?? "";
+                Image img = incoming[i];
+                Tile match = null;
+                if (name.Length > 0)
+                {
+                    for (int k = 0; k < activeTiles.Count; k++)
+                    {
+                        Tile t = activeTiles[k];
+                        if (t.Exit || matched.Contains(t)) continue;
+                        if (string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            match = t;
+                            break;
+                        }
+                    }
+                }
+                if (match != null)
+                {
+                    matched.Add(match);
+                    match.Exit = false;
+                    match.Target = i;
+                    if (img != null && !ReferenceEquals(match.Img, img))
+                    {
+                        DisposeImage(match.Img);
+                        match.Img = img;
+                    }
+                    if (animate)
+                    {
+                        match.Slot.To(i, TileSlideMs, MotionEase.OutQuart);
+                    }
+                    else if (!match.Slot.Active)
+                    {
+                        match.Slot.Snap(i);
+                    }
+                    else if (Math.Abs(match.Slot.Target - i) > 0.0001f)
+                    {
+                        match.Slot.To(i, TileSlideMs, MotionEase.OutQuart);
+                    }
+                }
+                else
+                {
+                    Tile t = new Tile();
+                    t.Name = name;
+                    t.Img = img;
+                    t.Target = i;
+                    t.Slot.Snap(animate ? i - dir : i);
+                    if (animate) t.Slot.To(i, TileSlideMs, MotionEase.OutQuart);
+                    activeTiles.Add(t);
+                    matched.Add(t);
+                }
             }
-            thumbs = incoming;
-            tileNames = displayNames ?? new string[0];
-            tileMetas = displayMetas ?? new string[0];
+
+            for (int k = activeTiles.Count - 1; k >= 0; k--)
+            {
+                Tile t = activeTiles[k];
+                if (t.Exit || matched.Contains(t)) continue;
+                if (animate)
+                {
+                    t.Exit = true;
+                    int exitTarget = t.Target + dir;
+                    t.Target = exitTarget;
+                    t.Slot.To(exitTarget, TileSlideMs, MotionEase.OutQuart);
+                }
+                else
+                {
+                    activeTiles.RemoveAt(k);
+                    DisposeImage(t.Img);
+                    t.Img = null;
+                }
+            }
+            if (!canAnimate)
+            {
+                for (int k = activeTiles.Count - 1; k >= 0; k--)
+                {
+                    if (!activeTiles[k].Exit) continue;
+                    DisposeImage(activeTiles[k].Img);
+                    activeTiles[k].Img = null;
+                    activeTiles.RemoveAt(k);
+                }
+            }
+            for (int i = n; i < incoming.Length; i++) DisposeImage(incoming[i]);
+
+            tileNames = new string[n];
+            Array.Copy(names, tileNames, n);
+            tileMetas = new string[n];
+            if (displayMetas != null) Array.Copy(displayMetas, tileMetas, Math.Min(n, displayMetas.Length));
             currentIndex = current;
             hotIndex = -1;
             hotT.Snap(0f);
+
+            float ringTarget = current >= 0 ? current : 0f;
+            bool ringMoved = Math.Abs(ringPos.Target - ringTarget) > 0.0001f
+                || Math.Abs(ringPos.Value - ringTarget) > 0.0001f;
+            if (canAnimate && hadRows && (animate || ringPos.Active))
+            {
+                if (ringMoved) ringPos.To(ringTarget, RingMs, MotionEase.OutQuart);
+                if (ringPos.Active) Motion.Pump(this);
+            }
+            else
+            {
+                ringPos.Snap(ringTarget);
+            }
+            if (animate) Motion.Pump(this);
             Relayout();
             Invalidate();
         }
 
-        private void DisposeOld()
+        private static void DisposeImage(Image img)
         {
-            if (oldThumbs == null) return;
-            DisposeImages(oldThumbs);
-            oldThumbs = null;
-            oldTiles.Clear();
-            oldCurrent = -1;
+            if (img == null) return;
+            try { img.Dispose(); } catch { }
         }
 
-        private static void DisposeImages(Image[] images)
+        private void DisposeAllTiles()
         {
-            if (images == null) return;
-            foreach (Image img in images)
+            for (int i = 0; i < activeTiles.Count; i++)
             {
-                if (img == null) continue;
-                try { img.Dispose(); } catch { }
+                DisposeImage(activeTiles[i].Img);
+                activeTiles[i].Img = null;
             }
+            activeTiles.Clear();
         }
 
         // Height one row of tiles needs, plus the strip's padding and caption,
@@ -4361,7 +4468,7 @@ namespace WallpaperChanger
             Relayout();
         }
 
-        private int Count { get { return Math.Min(MaxTiles, thumbs.Length); } }
+        private int Count { get { return Math.Min(MaxTiles, tileNames.Length); } }
 
         // Fixed 128px-wide prints (16:9 → 72 high): five of them plus the 8px
         // gaps and 6px side padding fill the 684px body exactly, and the strip
@@ -4453,78 +4560,58 @@ namespace WallpaperChanger
             RaiseItemClicked(i);
         }
 
-        private static RectangleF RingRect(List<Rectangle> rects, float index)
+        private float SlotPitch()
         {
-            if (rects.Count == 0) return RectangleF.Empty;
-            float p = Math.Max(0f, Math.Min(rects.Count - 1f, index));
-            int a = (int)Math.Floor(p);
-            if (a < 0) a = 0;
-            if (a > rects.Count - 1) a = rects.Count - 1;
-            int b = Math.Min(rects.Count - 1, a + 1);
-            RectangleF ra = rects[a];
-            RectangleF rb = rects[b];
-            return Gfx.LerpRect(ra, rb, p - a);
+            List<Rectangle> slots = LayoutRects(Width, PadPx, TileW(), TileH(), 2, MaxTiles, Gfx.S(this, 4));
+            if (slots.Count >= 2) return slots[1].X - slots[0].X;
+            return TileW() + Gfx.S(this, 4);
         }
 
-        private void DrawTiles(Graphics g, Image[] imgs, List<Rectangle> rects, int cur,
-            float ringIndex, float rad, int hot, float hotVal)
+        private RectangleF SlotRect(float slot, float pitch)
         {
-            for (int i = 0; i < rects.Count && i < imgs.Length; i++)
+            int y = tiles.Count > 0 ? tiles[0].Y : PadPx;
+            return new RectangleF(PadPx + slot * pitch, y, TileW(), TileH());
+        }
+
+        private void DrawTile(Graphics g, Tile t, float pitch, float rad, bool isCur, bool isHot, float hotVal)
+        {
+            RectangleF rr = SlotRect(t.Slot.Value, pitch);
+            if (rr.Right < -1f || rr.X > Width + 1f) return;
+            Image img = t.Img;
+            if (img != null)
             {
-                Rectangle rc = rects[i];
-                bool isCur = i == cur;
-                bool isHot = i == hot && !isCur;
-                RectangleF rr = new RectangleF(rc.X, rc.Y, rc.Width, rc.Height);
-
-                // The picture fills the tile (object-fit: cover).
-                Image img = imgs[i];
-                if (img != null)
+                GraphicsState st = g.Save();
+                using (GraphicsPath clip = Gfx.Round(rr, rad))
                 {
-                    GraphicsState st = g.Save();
-                    using (GraphicsPath clip = Gfx.Round(rr, rad))
-                    {
-                        // Intersect (not replace) so the caller's sweep clip
-                        // stays in force while each tile is rounded.
-                        g.SetClip(clip, CombineMode.Intersect);
-                        float scale = Math.Max((float)rc.Width / img.Width, (float)rc.Height / img.Height);
-                        float dw = img.Width * scale, dh = img.Height * scale;
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(img, rc.X + (rc.Width - dw) / 2f, rc.Y + (rc.Height - dh) / 2f, dw, dh);
-                    }
-                    g.Restore(st);
+                    g.SetClip(clip, CombineMode.Intersect);
+                    float scale = Math.Max(rr.Width / img.Width, rr.Height / img.Height);
+                    float dw = img.Width * scale, dh = img.Height * scale;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(img, rr.X + (rr.Width - dw) / 2f, rr.Y + (rr.Height - dh) / 2f, dw, dh);
                 }
-                else
-                {
-                    Gfx.FillRound(g, rr, rad, Theme.TilePlaceholder);
-                }
-
-                float hv = isHot ? Gfx.Clamp01(hotVal) : 0f;
-                // The print currently on the wall carries a safelight ring and
-                // a light wash; hovering another tile lifts it quietly (tint +
-                // border, no geometry shift that would clip at the card top).
-                if (isCur)
-                {
-                    using (SolidBrush b = new SolidBrush(Gfx.Fade(Theme.Accent, 34f / 255f)))
-                    using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
-                }
-                else if (hv > 0.001f)
-                {
-                    using (SolidBrush b = new SolidBrush(Gfx.Fade(Theme.Fore, (26f / 255f) * hv)))
-                    using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
-                }
-
-                Color border = isCur ? Theme.Accent : Gfx.Mix(Theme.Border, Theme.ForeMuted, hv * 0.65f);
-                Gfx.StrokeRound(g, rr, rad, border, isCur ? 2f : 1f);
+                g.Restore(st);
+            }
+            else
+            {
+                Gfx.FillRound(g, rr, rad, Theme.TilePlaceholder);
             }
 
-            if (cur >= 0 && cur < rects.Count)
+            float hv = isHot ? Gfx.Clamp01(hotVal) : 0f;
+            // The print currently on the wall carries a safelight wash; a
+            // hovered tile lifts quietly with a tint and border.
+            if (isCur)
             {
-                // Glides from the old current slot to the new one during a
-                // print-change sweep; at rest it coincides with the current
-                // tile's own accent border.
-                RectangleF ring = RingRect(rects, ringIndex);
-                Gfx.StrokeRound(g, ring, rad, Theme.Accent, 2f);
+                using (SolidBrush b = new SolidBrush(Gfx.Fade(Theme.Accent, 34f / 255f)))
+                using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
             }
+            else if (hv > 0.001f)
+            {
+                using (SolidBrush b = new SolidBrush(Gfx.Fade(Theme.Fore, (26f / 255f) * hv)))
+                using (GraphicsPath p = Gfx.Round(rr, rad)) g.FillPath(b, p);
+            }
+
+            Color border = isCur ? Theme.Accent : Gfx.Mix(Theme.Border, Theme.ForeMuted, hv * 0.65f);
+            Gfx.StrokeRound(g, rr, rad, border, isCur ? 2f : 1f);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -4533,7 +4620,7 @@ namespace WallpaperChanger
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
 
-            if (Count == 0 && oldThumbs == null)
+            if (Count == 0 && activeTiles.Count == 0)
             {
                 if (emptyText.Length > 0)
                 {
@@ -4546,27 +4633,27 @@ namespace WallpaperChanger
             }
 
             float rad = Gfx.S(this, Theme.RadTile);
-            if (oldThumbs != null)
+            float pitch = SlotPitch();
+            // Clip the strip band so entering and exiting prints slide out of
+            // (and into) the card edge instead of painting over the caption
+            // or outside the control.
+            GraphicsState outer = g.Save();
+            g.SetClip(new RectangleF(0, 0, Width, PadPx + TileH()), CombineMode.Intersect);
+            for (int i = 0; i < activeTiles.Count; i++)
             {
-                // Old strip underneath, new strip swept in from the side with
-                // a safelight line at the leading edge.
-                DrawTiles(g, oldThumbs, oldTiles, oldCurrent, oldCurrent, rad, -1, 0f);
-                float tt = Gfx.Clamp01(swapT.Value);
-                RectangleF strip = new RectangleF(0f, 0f, Width, Math.Max(1, TileH()));
-                RectangleF reveal = Gfx.RevealRect(strip, tt, sweepDir);
-                GraphicsState st = g.Save();
-                g.SetClip(reveal);
-                DrawTiles(g, thumbs, tiles, currentIndex, ringPos.Value, rad, hotIndex, hotT.Value);
-                g.Restore(st);
-                float edge = Gfx.SweepEdge(strip, tt, sweepDir);
-                float wave = (float)Math.Sin(Math.PI * tt);
-                Gfx.SweepLine(g, strip, edge, wave, Gfx.S(this, 2.4f));
+                Tile t = activeTiles[i];
+                bool isCur = !t.Exit && t.Target == currentIndex;
+                bool isHot = !t.Exit && !isCur && t.Target == hotIndex;
+                DrawTile(g, t, pitch, rad, isCur, isHot, hotT.Value);
             }
-            else
+            if (currentIndex >= 0 && activeTiles.Count > 0)
             {
-                float ring = currentIndex >= 0 ? ringPos.Value : 0f;
-                DrawTiles(g, thumbs, tiles, currentIndex, ring, rad, hotIndex, hotT.Value);
+                // Glides from the old current slot to the new one, including
+                // when a rapid second click interrupts the first glide.
+                RectangleF ring = SlotRect(ringPos.Value, pitch);
+                Gfx.StrokeRound(g, ring, rad, Theme.Accent, 2f);
             }
+            g.Restore(outer);
 
             // The caption sits directly under the tiles, indented to line up
             // with the first tile's left edge.
@@ -4583,9 +4670,8 @@ namespace WallpaperChanger
         {
             if (disposing)
             {
-                DisposeOld();
-                DisposeImages(thumbs);
-                thumbs = new Image[0];
+                DisposeAllTiles();
+                tileNames = new string[0];
             }
             base.Dispose(disposing);
         }
@@ -4604,6 +4690,7 @@ namespace WallpaperChanger
         private string caption = "";
         private string emptyText = "";
         private readonly MotionValue swapT = new MotionValue(1f);
+        private ImageAttributes fadeAttrs;
         private int sweepDir = 1;
 
         public PreviewBox()
@@ -4614,8 +4701,9 @@ namespace WallpaperChanger
         }
 
         // Direction of the next print change: +1 (next / forward) sweeps the
-        // new print in from the right, -1 (previous) from the left. Set by the
-        // host just before assigning a new Image.
+        // new print in from the left moving right, -1 (previous) from the
+        // right moving left, matching the history filmstrip's slide. Set by
+        // the host just before assigning a new Image.
         public int SweepDirection
         {
             get { return sweepDir; }
@@ -4630,13 +4718,14 @@ namespace WallpaperChanger
                 // ThumbCache.Get hands out a NEW Bitmap on every call, so the
                 // box owns its current and outgoing images and disposes both
                 // when replaced. The previous picture stays alive only for the
-                // length of the print-change sweep.
+                // length of the print-change transition.
                 Image previous = image;
                 if (ReferenceEquals(previous, value)) return;
-                image = value;
-                DisposeOutgoing();
-                if (previous == null || value == null || !Motion.CanAnimate(this))
+                bool canAnimate = previous != null && value != null && Motion.CanAnimate(this);
+                if (!canAnimate)
                 {
+                    DisposeOutgoing();
+                    image = value;
                     if (previous != null)
                     {
                         try { previous.Dispose(); } catch { }
@@ -4645,9 +4734,15 @@ namespace WallpaperChanger
                 }
                 else
                 {
+                    // A rapid second switch continues from the current blend
+                    // progress instead of flashing the whole old print back.
+                    float start = swapT.Active ? Math.Min(0.82f, Math.Max(0.12f, swapT.Value)) : 0f;
+                    DisposeOutgoing();
+                    image = value;
                     oldImage = previous;
-                    swapT.Snap(0f);
-                    swapT.To(1f, 480f, MotionEase.OutQuart);
+                    swapT.Snap(start);
+                    int ms = (int)Math.Round(440f * (1f - start));
+                    swapT.To(1f, Math.Max(180, ms), MotionEase.OutQuart);
                     Motion.Pump(this);
                 }
                 Invalidate();
@@ -4716,11 +4811,8 @@ namespace WallpaperChanger
             oldImage = null;
         }
 
-        // Draws the picture cover-cropped into the box, intersected with any
-        // clip the caller already set (used for the sweep reveal).
-        private void DrawCover(Graphics g, Image img, RectangleF rr, float rad)
+        private Rectangle CoverSource(Image img)
         {
-            if (img == null || Width <= 2 || Height <= 2) return;
             float boxAspect = Width / (float)Height;
             float imgAspect = img.Width / (float)img.Height;
             int srcW, srcH;
@@ -4736,9 +4828,16 @@ namespace WallpaperChanger
             }
             srcW = Math.Max(1, Math.Min(srcW, img.Width));
             srcH = Math.Max(1, Math.Min(srcH, img.Height));
-            Rectangle src = new Rectangle(
+            return new Rectangle(
                 (img.Width - srcW) / 2, (img.Height - srcH) / 2, srcW, srcH);
+        }
 
+        // Draws the picture cover-cropped into the box, intersected with any
+        // clip the caller already set.
+        private void DrawCover(Graphics g, Image img, RectangleF rr, float rad)
+        {
+            if (img == null || Width <= 2 || Height <= 2) return;
+            Rectangle src = CoverSource(img);
             GraphicsState st = g.Save();
             using (GraphicsPath clip = Gfx.Round(rr, rad))
             {
@@ -4747,6 +4846,82 @@ namespace WallpaperChanger
                 g.DrawImage(img, new Rectangle(0, 0, Width, Height), src, GraphicsUnit.Pixel);
             }
             g.Restore(st);
+        }
+
+        private void DrawCoverAlpha(Graphics g, Image img, Rectangle src,
+            float x0, float x1, float alpha)
+        {
+            if (fadeAttrs == null) fadeAttrs = new ImageAttributes();
+            fadeAttrs.SetAlpha(alpha);
+            g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            float sx = src.X + src.Width * (x0 / Width);
+            float sw = src.Width * ((x1 - x0) / Width);
+            g.DrawImage(img,
+                new RectangleF(x0, 0f, x1 - x0, Height),
+                new RectangleF(sx, src.Y, sw, src.Height),
+                GraphicsUnit.Pixel, fadeAttrs);
+        }
+
+        // The authored print change: the new print arrives behind a feathered
+        // safelight gradient band that travels with sweepDir. The band is a
+        // stepped alpha ramp (the shim has no gradient brush) drawn over the
+        // outgoing print, so the swap reads as a developing print instead of
+        // a hard wipe.
+        private void DrawGradientReveal(Graphics g, RectangleF rr, float rad,
+            Image oldImg, Image newImg, float t, int dir)
+        {
+            DrawCover(g, oldImg, rr, rad);
+            Rectangle src = CoverSource(newImg);
+            float w = Width, h = Height;
+            float band = Math.Max(Gfx.S(this, 52), Math.Min(w * 0.36f, Gfx.S(this, 132)));
+            float u0 = -band + (w + band) * t;
+            float u1 = u0 + band;
+            float x0 = dir < 0 ? w - u1 : u0;
+            float x1 = dir < 0 ? w - u0 : u1;
+
+            using (GraphicsPath clip = Gfx.Round(rr, rad))
+            {
+                // Fully revealed side of the band.
+                float fullA = dir < 0 ? x1 : 0f;
+                float fullB = dir < 0 ? w : x0;
+                if (fullB > fullA + 0.01f)
+                {
+                    GraphicsState st = g.Save();
+                    g.SetClip(clip, CombineMode.Intersect);
+                    g.SetClip(new RectangleF(fullA, 0f, fullB - fullA, h), CombineMode.Intersect);
+                    DrawCover(g, newImg, rr, rad);
+                    g.Restore(st);
+                }
+
+                const int Slices = 24;
+                for (int k = 0; k < Slices; k++)
+                {
+                    float sx0 = x0 + (x1 - x0) * k / Slices;
+                    float sx1 = x0 + (x1 - x0) * (k + 1) / Slices;
+                    float a0 = Math.Max(0f, sx0);
+                    float a1 = Math.Min(w, sx1);
+                    if (a1 - a0 <= 0.01f) continue;
+                    float alpha = dir >= 0
+                        ? 1f - (k + 0.5f) / Slices
+                        : (k + 0.5f) / Slices;
+                    if (alpha <= 0.01f) continue;
+                    GraphicsState st = g.Save();
+                    g.SetClip(clip, CombineMode.Intersect);
+                    g.SetClip(new RectangleF(a0, 0f, a1 - a0, h), CombineMode.Intersect);
+                    DrawCoverAlpha(g, newImg, src, a0, a1, alpha);
+                    g.Restore(st);
+                }
+            }
+
+            float wave = (float)Math.Sin(Math.PI * Gfx.Clamp01(t));
+            if (wave > 0.01f)
+            {
+                float edge = dir < 0 ? x0 : x1;
+                GraphicsState st2 = g.Save();
+                using (GraphicsPath clip2 = Gfx.Round(rr, rad)) g.SetClip(clip2);
+                Gfx.SweepLine(g, new RectangleF(0f, 0f, w, h), edge, wave * 0.8f, Gfx.S(this, 1.8f));
+                g.Restore(st2);
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -4766,26 +4941,8 @@ namespace WallpaperChanger
             {
                 if (hasOld)
                 {
-                    // The new print sweeps in from the side over the old one:
-                    // a clip reveal + safelight edge line (the authored moment
-                    // of the app - swapping the picture on the wall).
-                    float tt = Gfx.Clamp01(swapT.Value);
-                    RectangleF bounds = new RectangleF(0f, 0f, Width, Height);
-                    RectangleF reveal = Gfx.RevealRect(bounds, tt, sweepDir);
-                    using (GraphicsPath clip = Gfx.Round(rr, rad))
-                    {
-                        GraphicsState st = g.Save();
-                        g.SetClip(clip, CombineMode.Intersect);
-                        g.SetClip(reveal, CombineMode.Intersect);
-                        DrawCover(g, image, rr, rad);
-                        g.Restore(st);
-                    }
-                    float edge = Gfx.SweepEdge(bounds, tt, sweepDir);
-                    float wave = (float)Math.Sin(Math.PI * tt);
-                    GraphicsState st2 = g.Save();
-                    using (GraphicsPath clip = Gfx.Round(rr, rad)) g.SetClip(clip);
-                    Gfx.SweepLine(g, bounds, edge, wave, Gfx.S(this, 2.4f));
-                    g.Restore(st2);
+                    DrawGradientReveal(g, rr, rad, oldImage, image,
+                        Gfx.Clamp01(swapT.Value), sweepDir);
                 }
                 else
                 {
@@ -4857,6 +5014,11 @@ namespace WallpaperChanger
             if (disposing)
             {
                 DisposeOutgoing();
+                if (fadeAttrs != null)
+                {
+                    fadeAttrs.Dispose();
+                    fadeAttrs = null;
+                }
                 if (image != null)
                 {
                     try { image.Dispose(); } catch { }

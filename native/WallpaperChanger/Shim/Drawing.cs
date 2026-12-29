@@ -1672,6 +1672,16 @@ namespace System.Drawing
                 (int)srcUnit, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         }
 
+        public void DrawImage(Image image, RectangleF destRect, RectangleF srcRect, GraphicsUnit srcUnit,
+            ImageAttributes imageAttributes)
+        {
+            IntPtr attrs = imageAttributes == null ? IntPtr.Zero : imageAttributes.Native;
+            GdiPlusNative.GdipDrawImageRectRect(Native, image.GpImage,
+                destRect.X, destRect.Y, destRect.Width, destRect.Height,
+                srcRect.X, srcRect.Y, srcRect.Width, srcRect.Height,
+                (int)srcUnit, attrs, IntPtr.Zero, IntPtr.Zero);
+        }
+
         public void DrawImage(Image image, Rectangle destRect, int srcX, int srcY, int srcWidth, int srcHeight, GraphicsUnit srcUnit)
         {
             GdiPlusNative.GdipDrawImageRectRectI(Native, image.GpImage,
@@ -1871,6 +1881,45 @@ namespace System.Drawing.Drawing2D
         internal GraphicsState(uint state)
         {
             State = state;
+        }
+    }
+
+    // Minimal colour-matrix wrapper: the app only needs constant-alpha image
+    // compositing (the print-change gradient reveal). Other adjustments are
+    // intentionally omitted until a caller needs them.
+    public sealed class ImageAttributes : IDisposable
+    {
+        internal IntPtr Native;
+
+        public ImageAttributes()
+        {
+            GdiPlusRuntime.Ensure();
+            int st = GdiPlusNative.GdipCreateImageAttributes(out Native);
+            if (st != 0) throw new InvalidOperationException("GdipCreateImageAttributes failed: " + st);
+        }
+
+        public unsafe void SetAlpha(float alpha)
+        {
+            float a = alpha < 0f ? 0f : (alpha > 1f ? 1f : alpha);
+            float* m = stackalloc float[25];
+            for (int i = 0; i < 25; i++) m[i] = 0f;
+            m[0] = 1f;
+            m[6] = 1f;
+            m[12] = 1f;
+            m[18] = a;
+            m[24] = 1f;
+            int st = GdiPlusNative.GdipSetImageAttributesColorMatrix(Native, 1, true, (IntPtr)m, IntPtr.Zero, 0);
+            if (st != 0) throw new InvalidOperationException("GdipSetImageAttributesColorMatrix failed: " + st);
+        }
+
+        public void Dispose()
+        {
+            if (Native != IntPtr.Zero)
+            {
+                GdiPlusNative.GdipDisposeImageAttributes(Native);
+                Native = IntPtr.Zero;
+            }
+            GC.SuppressFinalize(this);
         }
     }
 

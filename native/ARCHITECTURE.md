@@ -43,6 +43,7 @@
 - `Set(next, prev)` 先 `Unregister()` 再注册；每个数字同时注册主/小键盘 `Ctrl+数字`，任一成功即成功；id 布局 `[next|prev][main|pad]`。
 - 注册时机：构造尾部 `ApplyHotkey()` + **每次 `OnHandleCreated`**（DPI 变化重建句柄）。失败 `SetStatus(problem)` 显示页脚 8 秒自清。
 - 历史：`history`（≤300）与 `forward` 重做栈；`PrevWallpaper` 取 `history[Count-2]` 并把离开那张压 `forward`，`NextWallpaper` 命中 `forward` 就 redo；**自动轮换一定 `forward.Clear()`**。
+- 切换动效：历史 filmstrip 的 5 格窗口跟随当前项（`MainForm.HistoryWindowHi`），窗口内只滑 safelight 环，连按 prev/next 越过窗口才滚一格（新瓦片从行进方向边缘挤入、离开瓦片滑出并释放图片；`HistoryList.SetRows` 按文件名匹配、从当前 slot 重定向，连点不跳）。预览 `PreviewBox` 用羽化渐变带（`ImageAttributes` alpha 分片）沿 `sweepDir` 揭示新图，连点从当前进度续走；`Motion.Reduced` 或不可见时全部直接落位，不跑定时器。
 
 ## 自动更新（`Updater.cs` + 常规页「软件更新」卡片）
 

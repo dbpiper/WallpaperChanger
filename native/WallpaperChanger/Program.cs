@@ -1946,6 +1946,22 @@ namespace WallpaperChanger
                     fullSlots.Count == 5 && fullSlots[4].Right <= 684,
                     "right=" + (fullSlots.Count > 0 ? fullSlots[fullSlots.Count - 1].Right.ToString() : "?"));
 
+                // The filmstrip window keeps the current print visible after
+                // more than five prev/next presses, sliding one slot only when
+                // it would otherwise leave the window.
+                int wHi = MainForm.HistoryWindowHi(10, 9, -1, 5);
+                int wPrev5 = wHi;
+                for (int cur = 8; cur >= 4; cur--) wPrev5 = MainForm.HistoryWindowHi(10, cur, wPrev5, 5);
+                int wPrev4 = MainForm.HistoryWindowHi(10, 5, wHi, 5);
+                int wBack = MainForm.HistoryWindowHi(10, 5, wPrev5, 5);
+                CheckCfg(ref pass, ref fail, "history window stays put within five prev/next steps",
+                    wHi == 9 && wPrev4 == 9 && wBack == 8 && wPrev5 == 8,
+                    "hi=" + wHi + " prev4=" + wPrev4 + " prev5=" + wPrev5 + " back=" + wBack);
+                int wNext = MainForm.HistoryWindowHi(10, 9, wPrev5, 5);
+                CheckCfg(ref pass, ref fail, "history window follows past its five tiles in both directions",
+                    wNext == 9 && MainForm.HistoryWindowHi(3, 1, -1, 5) == 2,
+                    "next=" + wNext + " short=" + MainForm.HistoryWindowHi(3, 1, -1, 5));
+
                 AppPaths.DataDirOverride = null;
                 Config.IntervalMinutes = 10;
             }

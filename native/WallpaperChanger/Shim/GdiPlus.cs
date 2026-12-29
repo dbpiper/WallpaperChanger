@@ -213,6 +213,15 @@ namespace System.Drawing
             int srcUnit, IntPtr imageAttributes, IntPtr callback, IntPtr callbackData);
 
         [DllImport(G, ExactSpelling = true)]
+        internal static extern int GdipCreateImageAttributes(out IntPtr imageattr);
+        [DllImport(G, ExactSpelling = true)]
+        internal static extern int GdipDisposeImageAttributes(IntPtr imageattr);
+        [DllImport(G, ExactSpelling = true)]
+        internal static extern int GdipSetImageAttributesColorMatrix(IntPtr imageattr, int type,
+            [MarshalAs(UnmanagedType.Bool)] bool enableFlag, IntPtr colorMatrix,
+            IntPtr grayMatrix, int flags);
+
+        [DllImport(G, ExactSpelling = true)]
         internal static extern int GdipCreateBitmapFromScan0(int width, int height, int stride, int format, IntPtr scan0, out IntPtr bitmap);
         [DllImport(G, ExactSpelling = true)]
         internal static extern int GdipDisposeImage(IntPtr image);
