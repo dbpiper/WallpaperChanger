@@ -20,15 +20,25 @@ GOOD_ISS = (
     '#define MyAppVersionFile FileOpen(AddBackslash(SourcePath) + "..\\version.txt")\n'
     "#define MyAppVersion Trim(FileRead(MyAppVersionFile))\n"
     "#expr FileClose(MyAppVersionFile)\n"
+    "AppId={{11111111-2222-3333-4444-555555555555}\n"
+    "CloseApplications=force\n"
+    "RestartApplications=no\n"
+    "SetupIconFile=..\\icon.ico\n"
     "OutputDir=..\\dist\n"
     "OutputBaseFilename=WallpaperChanger-v{#MyAppVersion}-win-x64\n"
     'Source: "..\\native\\WallpaperChanger\\bin\\Release\\net8.0-windows\\win-x64\\publish\\{#MyAppExe}"; DestDir: "{app}"\n'
+    "[Run]\n"
+    'Filename: "{app}\\{#MyAppExe}"; Flags: nowait postinstall runasoriginaluser\n'
 )
 
 GOOD = {
     "version.txt": "4.2.0\n",
     "native/WallpaperChanger/WallpaperChanger.csproj": """<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <PublishAot>true</PublishAot>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\\..\\version.txt').Trim())</Version>
     <FileVersion>$(Version).0</FileVersion>
     <AssemblyVersion>$(Version).0</AssemblyVersion>
@@ -36,10 +46,40 @@ GOOD = {
 </Project>
 """,
     "tools/WallpaperChanger.iss": GOOD_ISS,
+    "NuGet.config": (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<configuration><packageSources><clear />\n"
+        '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />\n'
+        "</packageSources></configuration>\n"
+    ),
     ".gitignore": "bin/\nobj/\ndist/\n",
     "README.md": "> Current version: **v4.2.0**\n",
     "README.zh-CN.md": "> 当前版本：**v4.2.0**\n",
     "AGENTS.md": "最后核实：native AOT 4.2.0。测试见 docs/test-mode.md 与 tests/。\n",
+    "native/WallpaperChanger/MainForm.cs": "AutoScaleMode = AutoScaleMode.None;\n",
+    "native/WallpaperChanger/ManualPickerForm.cs": (
+        "AutoScaleMode = AutoScaleMode.Dpi;\n"
+        "AutoScaleDimensions = new SizeF(96F, 96F);\n"
+    ),
+    "native/WallpaperChanger/Loc.cs": """private static Dictionary<string, string> BuildZh()
+{
+    Dictionary<string, string> m = new Dictionary<string, string>();
+    m["a"] = "1";
+    return m;
+}
+private static Dictionary<string, string> BuildEn()
+{
+    Dictionary<string, string> m = new Dictionary<string, string>();
+    m["a"] = "1";
+    return m;
+}
+private static Dictionary<string, string> BuildJa()
+{
+    Dictionary<string, string> m = new Dictionary<string, string>();
+    m["a"] = "1";
+    return m;
+}
+""",
     "tests/test_smoke.py": "",
 }
 
@@ -143,6 +183,116 @@ class RepoInvariantTests(unittest.TestCase):
         )
         errors = check_repo.check(root)
         self.assertTrue(any("AGENTS.md" in e and "test" in e for e in errors), errors)
+
+
+    def test_rejects_package_reference_in_csproj(self):
+        root = self.fixture(
+            **{
+                "native/WallpaperChanger/WallpaperChanger.csproj": (
+                    GOOD["native/WallpaperChanger/WallpaperChanger.csproj"].replace(
+                        "</Project>",
+                        '<ItemGroup><PackageReference Include="Newtonsoft.Json" Version="13.0.1" /></ItemGroup></Project>',
+                    )
+                )
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("NuGet" in e for e in errors), errors)
+
+    def test_rejects_enabled_nullable_or_implicit_usings(self):
+        for prop in ("Nullable", "ImplicitUsings"):
+            with self.subTest(prop=prop):
+                csproj = GOOD["native/WallpaperChanger/WallpaperChanger.csproj"].replace(
+                    f"<{prop}>disable</{prop}>", f"<{prop}>enable</{prop}>"
+                )
+                root = self.fixture(
+                    **{"native/WallpaperChanger/WallpaperChanger.csproj": csproj}
+                )
+                errors = check_repo.check(root)
+                self.assertTrue(any(prop in e for e in errors), errors)
+
+    def test_rejects_extra_nuget_source(self):
+        nuget = GOOD["NuGet.config"].replace(
+            "</packageSources>",
+            '<add key="mirror" value="https://example.invalid/v3/index.json" />'
+            "</packageSources>",
+        )
+        root = self.fixture(**{"NuGet.config": nuget})
+        errors = check_repo.check(root)
+        self.assertTrue(any("NuGet.config" in e for e in errors), errors)
+
+    def test_rejects_skipifsilent_in_run(self):
+        root = self.fixture(
+            **{
+                "tools/WallpaperChanger.iss": GOOD_ISS.replace(
+                    "Flags: nowait postinstall runasoriginaluser",
+                    "Flags: nowait postinstall runasoriginaluser skipifsilent",
+                )
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("skipifsilent" in e for e in errors), errors)
+
+    def test_rejects_missing_runasoriginaluser(self):
+        root = self.fixture(
+            **{
+                "tools/WallpaperChanger.iss": GOOD_ISS.replace(
+                    "Flags: nowait postinstall runasoriginaluser",
+                    "Flags: nowait postinstall",
+                )
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("runasoriginaluser" in e for e in errors), errors)
+
+    def test_rejects_uninstall_delete_section(self):
+        root = self.fixture(
+            **{
+                "tools/WallpaperChanger.iss": GOOD_ISS
+                + "[UninstallDelete]\nType: filesandordirs; Name: \"{userappdata}\\WallpaperChanger\"\n"
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("UninstallDelete" in e for e in errors), errors)
+
+    def test_rejects_drawstring_in_app_source(self):
+        root = self.fixture(
+            **{
+                "native/WallpaperChanger/UiKit.cs": (
+                    "g.DrawString(text, font, brush, x, y);\n"
+                )
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("DrawString" in e for e in errors), errors)
+
+    def test_rejects_autoscalemode_drift(self):
+        root = self.fixture(
+            **{
+                "native/WallpaperChanger/MainForm.cs": "AutoScaleMode = AutoScaleMode.Dpi;\n"
+            }
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("MainForm.cs" in e for e in errors), errors)
+
+        swapped = (
+            "AutoScaleDimensions = new SizeF(96F, 96F);\n"
+            "AutoScaleMode = AutoScaleMode.Dpi;\n"
+        )
+        root = self.fixture(
+            **{"native/WallpaperChanger/ManualPickerForm.cs": swapped}
+        )
+        errors = check_repo.check(root)
+        self.assertTrue(any("ManualPickerForm.cs" in e for e in errors), errors)
+
+    def test_rejects_loc_key_mismatch(self):
+        broken = GOOD["native/WallpaperChanger/Loc.cs"].replace(
+            'm["a"] = "1";\n    return m;\n}\nprivate static Dictionary<string, string> BuildJa',
+            'm["a"] = "1";\n    m["extra"] = "x";\n    return m;\n}\nprivate static Dictionary<string, string> BuildJa',
+        )
+        root = self.fixture(**{"native/WallpaperChanger/Loc.cs": broken})
+        errors = check_repo.check(root)
+        self.assertTrue(any("Loc.cs" in e and "BuildEn" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

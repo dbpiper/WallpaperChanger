@@ -74,6 +74,91 @@ def check(root: Path) -> list[str]:
             "native\\WallpaperChanger\\bin\\Release\\net8.0-windows\\win-x64\\publish"
         )
 
+    for tag, want in (
+        ("PublishAot", "true"),
+        ("Nullable", "disable"),
+        ("ImplicitUsings", "disable"),
+        ("IncludeSourceRevisionInInformationalVersion", "false"),
+    ):
+        m = re.search(rf"<{tag}>\s*(.*?)\s*</{tag}>", csproj)
+        if not m or m.group(1) != want:
+            errors.append(f"{csproj_rel}: <{tag}> must be {want}")
+    if "<PackageReference" in csproj:
+        errors.append(f"{csproj_rel}: third-party NuGet packages are not allowed")
+
+    nuget_rel = Path("NuGet.config")
+    nuget = read(root / nuget_rel, errors)
+    adds = re.findall(r"<add\b[^>]*>", nuget)
+    if len(adds) != 1 or "api.nuget.org" not in adds[0]:
+        errors.append(f"{nuget_rel}: must list only the official nuget.org source")
+
+    if re.search(r"(?m)^AppId=\{\{", iss) is None:
+        errors.append(f"{iss_rel}: AppId must use doubled braces")
+    if re.search(r"(?m)^SetupIconFile=\.\.\\icon\.ico\s*$", iss) is None:
+        errors.append(f"{iss_rel}: SetupIconFile must be ..\\icon.ico")
+    for line in ("CloseApplications=force", "RestartApplications=no"):
+        if re.search(rf"(?m)^{line}\s*$", iss) is None:
+            errors.append(f"{iss_rel}: missing {line}")
+    if re.search(r"(?m)^\[UninstallDelete\]", iss):
+        errors.append(f"{iss_rel}: uninstall must keep %LocalAppData% (no [UninstallDelete])")
+
+    run = re.search(r"(?ms)^\[Run\]\s*$(.*?)(?=^\[|\Z)", iss)
+    run_lines = [
+        ln.strip()
+        for ln in (run.group(1).splitlines() if run else [])
+        if ln.strip() and not ln.strip().startswith(";")
+    ]
+    app_launch = [ln for ln in run_lines if ln.startswith("Filename:")]
+    if not app_launch:
+        errors.append(f"{iss_rel}: [Run] must launch the app after install")
+    else:
+        if any("skipifsilent" in ln for ln in app_launch):
+            errors.append(f"{iss_rel}: [Run] must not use skipifsilent")
+        if not any("runasoriginaluser" in ln for ln in app_launch):
+            errors.append(f"{iss_rel}: [Run] must use runasoriginaluser")
+
+    src_root = root / "native" / "WallpaperChanger"
+    main_form = src_root / "MainForm.cs"
+    if main_form.is_file():
+        if "AutoScaleMode = AutoScaleMode.None;" not in main_form.read_text(encoding="utf-8"):
+            errors.append("MainForm.cs: AutoScaleMode must stay None (DPI via Gfx.S)")
+    picker_form = src_root / "ManualPickerForm.cs"
+    if picker_form.is_file():
+        text = picker_form.read_text(encoding="utf-8")
+        mode = text.find("AutoScaleMode = AutoScaleMode.Dpi;")
+        dims = text.find("AutoScaleDimensions = new SizeF(96F, 96F);")
+        if mode < 0 or dims < 0 or dims < mode:
+            errors.append(
+                "ManualPickerForm.cs: AutoScaleDimensions=96,96 must be assigned after AutoScaleMode=Dpi"
+            )
+    for cs in sorted(src_root.rglob("*.cs")):
+        parts = cs.relative_to(src_root).parts
+        if any(p in parts for p in ("Shim", "bin", "obj")):
+            continue
+        if re.search(r"\bDrawString\s*\(", cs.read_text(encoding="utf-8")):
+            errors.append(f"{cs.relative_to(root)}: use Gfx.Text/TextRenderer, not DrawString")
+
+    loc = src_root / "Loc.cs"
+    if loc.is_file():
+        text = loc.read_text(encoding="utf-8")
+        key_sets: dict[str, set[str]] = {}
+        for name in ("BuildZh", "BuildEn", "BuildJa"):
+            m = re.search(
+                rf"private static Dictionary<string, string> {name}\(\)(.*?)"
+                rf"(?=private static Dictionary<string, string> Build|\Z)",
+                text,
+                re.S,
+            )
+            if m:
+                key_sets[name] = set(re.findall(r'm\["([^"]+)"\]\s*=', m.group(1)))
+        if len(key_sets) != 3 or not all(key_sets.values()):
+            errors.append("Loc.cs: cannot find all three BuildZh/BuildEn/BuildJa dictionaries")
+        elif not (key_sets["BuildZh"] == key_sets["BuildEn"] == key_sets["BuildJa"]):
+            for name in ("BuildEn", "BuildJa"):
+                diff = sorted(key_sets["BuildZh"] ^ key_sets[name])
+                if diff:
+                    errors.append(f"Loc.cs: {name} keys differ from BuildZh: {diff[:5]}")
+
     gitignore = read(root / ".gitignore", errors)
     ignored = {line.strip() for line in gitignore.splitlines()}
     if gitignore and "dist/" not in ignored:

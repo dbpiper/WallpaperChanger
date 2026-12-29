@@ -1,8 +1,8 @@
 # WallpaperChanger 测试模式（开发）
 
-测试模式是一个**默认关闭、仅显式开启、仅回环、令牌认证、沙箱化**的进程内测试宿主：它以真实隐藏的 `MainForm` 运行完整业务路径，通过本地 HTTP JSON 接收语义动作并返回状态快照，壁纸应用走 dry-run，不触碰真实配置、桌面壁纸、注册表、缩略图缓存、开机启动项或全局热键。
+测试模式是**默认关闭、仅显式开启、仅回环、令牌认证、沙箱化**的进程内测试宿主：以真实隐藏的 `MainForm` 运行完整业务路径，通过本地 HTTP JSON 接收语义动作并返回状态快照，壁纸应用走 dry-run，不触碰真实配置、桌面壁纸、注册表、缩略图缓存、开机启动项或全局热键。
 
-本文档是协议 v1 的人类可读基线；`native/WallpaperChanger/TestMode/TestOptions.cs` 中的协议版本、限制和退出码常量与本文一致（`tests/test_production_gate.py` 会校验）。
+本文档是协议 v1 的人类可读基线；`native/WallpaperChanger/TestMode/TestOptions.cs` 中的协议版本、限制和退出码常量与本文一致（`tests/test_production_gate.py` 校验）。
 
 ## 启动参数
 
@@ -17,29 +17,27 @@ WallpaperChanger.exe --test-mode --test-ready-file <绝对路径>
 |---|---|---|---|
 | `--test-mode` | 是 | — | 必须是 `args[0]`（忽略大小写）；否则走正常生产入口 |
 | `--test-ready-file` | 是 | — | 绝对路径；父目录存在且可写；目标不得已存在；干净退出时由宿主删除 |
-| `--test-sandbox-root` | 否 | 系统临时目录 | 必须存在且为目录；宿主在其下新建唯一子目录 `wc-test-<pid>-<8hex>`，绝不直接使用该根目录 |
-| `--test-seed-ini` | 否 | 无（写入确定性基线 ini） | 常规文件、≤1 MiB；复制到沙箱 `WallpaperChanger.ini` 后加载；不修改原文件；其中所有 `folder=` / `picked=` / `disabled=` / `last_applied=` 路径必须在允许根内 |
-| `--test-fixtures-dir` | 否 | 无 | 必须存在且为目录；作为只读源图根，宿主不删除它，并加入允许路径根 |
+| `--test-sandbox-root` | 否 | 系统临时目录 | 必须存在且为目录；宿主在其下新建唯一子目录 `wc-test-<pid>-<8hex>` |
+| `--test-seed-ini` | 否 | 无（写入确定性基线 ini） | 常规文件、≤1 MiB；复制到沙箱 `WallpaperChanger.ini` 后加载；原文件不改；其中所有 `folder=`/`picked=`/`disabled=`/`last_applied=` 路径必须在允许根内 |
+| `--test-fixtures-dir` | 否 | 无 | 必须存在且为目录；只读源图根，宿主不删除它，并加入允许路径根 |
 | `--test-port` | 否 | `0`（临时端口） | `0..65535`；只绑定 `127.0.0.1` |
 | `--test-max-runtime-ms` | 否 | `120000` | `1000..3600000`；到期触发受控关闭并退出 6 |
 
 - 未知参数、重复参数、缺值、相对路径、非数字/越界数字 → 退出码 2。
-- 测试模式**不读取任何环境变量开关或令牌**；不要依赖环境变量控制协议行为。
-- 未传 `--test-seed-ini` 时写入的基线 ini：`language=zh`、`theme=light`、`interval_minutes=10`、`style=Fill`、`rotate_order=0`、`rotation_paused=0`、`auto_start=0`、`autostart_minimized=1`、`check_updates=0`、`recursive=1`、`sort=0`、`hotkey=-1`、`hotkey_prev=-1`。
-- 沙箱目录内写有归属标记 `.wc-test-sandbox`，内容为 `wc-test-v1:<pid>:<8hex>`；清理前校验标记、目录名前缀，不匹配时拒绝删除。
+- 测试模式不读取任何环境变量开关或令牌。
+- 未传 `--test-seed-ini` 时的基线 ini：`language=zh`、`theme=light`、`interval_minutes=10`、`style=Fill`、`rotate_order=0`、`rotation_paused=0`、`auto_start=0`、`autostart_minimized=1`、`check_updates=0`、`recursive=1`、`sort=0`、`hotkey=-1`、`hotkey_prev=-1`。
+- 沙箱目录写有归属标记 `.wc-test-sandbox`（`wc-test-v1:<pid>:<8hex>`）；清理前校验标记与目录名前缀，不匹配拒绝删除。
 
 ## 退出码
 
 | 退出码 | 含义 |
 |---|---|
 | `0` | 收到 `POST /v1/shutdown`（或受控结束）并完成清理 |
-| `2` | CLI 用法错误：缺 `--test-mode` / `--test-ready-file`、未知/重复参数、非绝对路径、数字非法或越界 |
-| `3` | 前置条件失败：ready 文件已存在、父目录不可写、沙箱根/seed/fixtures 不合法、seed 超过 1 MiB、seed 中路径越界或为不合法路径 |
+| `2` | CLI 用法错误：缺 `--test-mode`/`--test-ready-file`、未知/重复参数、非绝对路径、数字非法或越界 |
+| `3` | 前置条件失败：ready 文件已存在、父目录不可写、沙箱根/seed/fixtures 不合法、seed 超过 1 MiB、seed 中路径越界或不合法 |
 | `4` | 监听绑定失败或 ready 文件写入失败 |
 | `5` | 宿主未预期致命异常（含清理失败） |
 | `6` | `--test-max-runtime-ms` 到期，受控关闭并清理 |
-
-普通启动（没有 `--test-mode`）退出码规则不变。
 
 ## ready 文件
 
@@ -55,11 +53,11 @@ WallpaperChanger.exe --test-mode --test-ready-file <绝对路径>
 
 ## HTTP 约定
 
-- 服务端用 `TcpListener(IPAddress.Loopback, port)` 监听 `127.0.0.1`，不绑 `0.0.0.0` 或 IPv6；HTTP/1.1，每个连接只处理一个请求，响应带 `Connection: close`。
+- 服务端用 `TcpListener(IPAddress.Loopback, port)` 监听 `127.0.0.1`，不绑 `0.0.0.0` 或 IPv6；HTTP/1.1，每连接一个请求，响应带 `Connection: close`。
 - 限额：请求行 ≤ `8 KiB`，请求头 ≤ `16 KiB`，请求 body ≤ `64 KiB`；读/写/总超时 `5 秒`；并发连接上限 `8`，超限返回 `503 server_busy`（先短暂排空请求再关闭，避免 RST 吞掉响应）。
-- 认证：除 `/v1/health` 等所有路由都要求 `Authorization: Bearer <token>`（`Bearer` 大小写不敏感，令牌精确比较、常量时间比较）。缺失、错误或在 URL 查询参数中携带令牌一律 `401 unauthorized`。**认证先于路由和 body 解析**。
+- 认证：除 `/v1/health` 等所有路由都要求 `Authorization: Bearer <token>`（`Bearer` 大小写不敏感，令牌常量时间精确比较）。缺失、错误或在 URL 查询参数中携带令牌一律 `401 unauthorized`。**认证先于路由和 body 解析**。
 - POST 必须带 `Content-Type: application/json`（允许 `application/json; charset=utf-8` 等参数，否则 `415 unsupported_media_type`），必须带 `Content-Length`（`Transfer-Encoding` 或缺少长度 → `400 bad_request`），body 超 64 KiB → `413 payload_too_large`，非合法 JSON → `400 bad_json`。
-- 响应头固定包含 `Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；**不发送任何 CORS 头**，不支持浏览器跨域访问，协议只面向本机回环上的测试进程。
+- 响应头固定包含 `Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；**不发送任何 CORS 头**，不支持浏览器跨域访问。
 - 错误统一格式：
 
 ```json
@@ -102,7 +100,7 @@ WallpaperChanger.exe --test-mode --test-ready-file <绝对路径>
 | `GET /v1/health` | `200 {"ok":true,"protocol":1,"pid":...,"version":"...","uiAttached":true}` |
 | `GET /v1/state?sinceRevision=N&waitMs=M` | 返回状态快照。`waitMs` 默认 0、范围 0..30000；给出 `sinceRevision` 且 `waitMs>0` 时，长轮询到 `revision > sinceRevision` 或超时后返回 `200` 当前快照（不返回 304） |
 | `POST /v1/actions?waitMs=M` | body 为 `{"name":"...","args":{...}}`；`waitMs` 默认 5000、范围 0..30000。同步动作在 UI 线程执行完返回 `200`；job 动作在期限内完成返回 `200`（`completed`/`failed`），超时返回 `202`（`running`） |
-| `GET /v1/actions/{id}` | 返回动作记录（`id` 形如 `act-000001`）；状态为 `running` / `completed` / `failed`；只保留最近 64 条 |
+| `GET /v1/actions/{id}` | 返回动作记录（`id` 形如 `act-000001`）；状态 `running` / `completed` / `failed`；只保留最近 64 条 |
 | `POST /v1/shutdown` | 先回 `200 {"ok":true,"shuttingDown":true}`，再在 UI 线程停止消息循环并清理；幂等；进入关闭后拒绝新请求（直接关闭连接） |
 
 动作成功响应示例：
@@ -125,7 +123,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 - `page.show` 是唯一页面切换入口（调用 `MainForm.ShowPage(index)`，同步），页面 0=概览、1=壁纸源、2=常规。
 - job 动作只有 `ui.click` 的 `overview.next` / `overview.prev`。同一时刻只允许一个 job；运行期间再发 job（或 `MainForm` 自身 busy）返回 `409 busy` 并带 `activeActionId`。
-- 没有 SSE/WebSocket 推送：异步任务用 `waitMs` 长轮询 + `GET /v1/actions/{id}` + `GET /v1/state?sinceRevision&waitMs`。
+- 无 SSE/WebSocket 推送：异步任务用 `waitMs` 长轮询 + `GET /v1/actions/{id}` + `GET /v1/state?sinceRevision&waitMs`。
 - 长轮询只保证返回「截止时最新状态」，允许合并中间瞬态；`revision` 从 1 起，每次状态指纹（不含 `revision` 自身）变化才自增。
 
 ## 状态快照
@@ -161,7 +159,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 - `capabilities` 恒为全 `false`：测试模式禁用真实托盘、全局热键、更新网络与原生对话框。
 - `ui.visible` 恒为 `false`（窗口隐藏）；`page` 为 0/1/2；`pageTitles[0]` 为空字符串。
-- `ui.preview` 是概览页当前壁纸预览框的真实状态：`hasImage` 仅在预览持有已解码位图时为 `true`（否则界面显示"未设置壁纸"）；`caption` 为当前历史条目的文件名，无历史时为空字符串。预览位图或标题变化时推进 `revision`。
+- `ui.preview` 是概览页当前壁纸预览框的真实状态：`hasImage` 仅在预览持有已解码位图时为 `true`；`caption` 为当前历史条目的文件名，无历史时为空字符串。预览位图或标题变化时推进 `revision`。
 - `sources[].count` / `pending` 来自真实源列表的后台计数；计数未完成时 `pending=true`，完成后 `false`。
 - `rotation.nextSwitchAt` 仅在计时器启用时返回带本地偏移的 ISO8601 时间，否则为 `null`。
 - `apply.mode` 恒为 `dry-run`；`behavior` 为 `simulate.apply` 设置的故障注入参数；`attempts` 包含失败尝试；`last` 为 `null` 或 `{"path":"...","style":"Fill","ok":true,"at":"<ISO8601 UTC>"}`。
@@ -169,7 +167,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 ## 语义控件 ID
 
-`ui.click` / `ui.select` / `ui.toggle` 使用以下语义 ID；除领域动作外，`ui.*` 还要求控件所属页等于当前页（overview=0、sources=1、general=2），否则返回 `409 not_on_visible_page`。切换页面用 `page.show`。
+`ui.click` / `ui.select` / `ui.toggle` 使用以下语义 ID；`ui.*` 要求控件所属页等于当前页（overview=0、sources=1、general=2），否则 `409 not_on_visible_page`。切换页面用 `page.show`。
 
 | 语义 ID | 真实控件/字段 | 允许操作 |
 |---|---|---|
@@ -205,7 +203,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 |---|---|---|
 | `page.show` | `{"page":0\|1\|2}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument` |
 | `ui.click` | `{"target":"overview.prev\|overview.next\|sources.recount\|sources.allOn\|sources.allOff"}` | 仅接受这 5 个目标；`overview.next/prev` 是异步 job，其余同步 |
-| `ui.select` | `{"target":"overview.style\|overview.interval\|overview.order\|general.theme\|general.language","index":N}` | 校验页与索引后设置真实控件 `SelectedIndex`，真实处理器写入沙箱 ini；越界 422 |
+| `ui.select` | `{"target":"overview.style\|overview.interval\|overview.order\|general.theme\|general.language","index":N}` | 校验页与索引后设置真实控件 `SelectedIndex`，真实处理器写沙箱 ini；越界 422 |
 | `ui.toggle` | `{"target":"general.autoStart\|general.startMinimized\|general.updateCheck"}` | 翻转真实 `Checked` 并触发处理器；禁用 409 `control_disabled` |
 | `rotation.togglePause` | `{}` | 调用 `TogglePause()`，写沙箱 `rotation_paused=`，更新计时器与文案 |
 | `sources.add` | `{"path":"<绝对目录>"}` | 路径须在允许根内、存在且为目录；重复 409 `duplicate_source`；不存在 422 `invalid_argument`；越界/重解析点 422 `path_not_allowed` |
@@ -215,7 +213,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `manual.set` | `{"paths":["<绝对文件>",...]}` | `[]` 清除；每项须在允许根内、存在且为支持的图片；去重并忽略空项/空白项；保存失败 500 `save_failed`；之后 next 只从勾选池挑选 |
 | `hotkey.set` | `{"next":-1..9,"prev":-1..9}` | 委托 `CommitHotkey`；测试模式只做逻辑校验和内存更新，不调用 `RegisterHotKey`；冲突/拒绝 422 `hotkey_rejected` 且配置回滚；越界/非整数 422 `invalid_argument`（`field` 为 `next`/`prev`） |
 | `simulate.apply` | `{"mode":"success\|fail","delayMs":0..5000}` | 设置 dry-run 行为（默认 `success`/0）；`delayMs` 模拟耗时；不影响生产引擎；非法参数 422 |
-| `simulate.thumbnail` | `{"delayMs":0..5000}` | 仅测试：本进程每次缩略图生成在写盘前等待 `delayMs`（默认 0）；用于验证慢缩略图不会阻塞 UI 线程；不改变预览内容；非法参数 422 |
+| `simulate.thumbnail` | `{"delayMs":0..5000}` | 仅测试：本进程每次缩略图生成在写盘前等待 `delayMs`（默认 0）；验证慢缩略图不阻塞 UI 线程；不改变预览内容；非法参数 422 |
 
 ### 路径规则
 
@@ -225,18 +223,10 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 ## 隔离与限制
 
-测试模式的安全不变量：
-
 1. **沙箱**：启动即在 `--test-sandbox-root`（默认系统临时目录）下创建唯一目录 `wc-test-<pid>-<8hex>`；配置、日志、缩略图都在其中。`--test-fixtures-dir` 只读，不会被删除。
-2. **无真实副作用**：`WallpaperEngine.Apply` 被替换为 dry-run 记录器（不调用 SPI/COM/注册表）；`ThumbCache` 使用沙箱 `thumbs` 且进程内生成，不启动 `/thumb` 子进程；`AutoStartHelper` 不写/删真实 Startup `.lnk`；`HotkeyManager` 不调用 `RegisterHotKey`；托盘图标不可见且不弹气泡；不读取真实桌面壁纸；不发起更新网络请求；`sources.add`/`manual.set` 不打开原生对话框；`general.openConfigFolder` 不可触发。
+2. **无真实副作用**：`WallpaperEngine.Apply` 替换为 dry-run 记录器（不调用 SPI/COM/注册表）；`ThumbCache` 使用沙箱 `thumbs` 且进程内生成，不启动 `/thumb` 子进程；`AutoStartHelper` 不写/删真实 Startup `.lnk`；`HotkeyManager` 不调用 `RegisterHotKey`；托盘图标不可见且不弹气泡；不读取真实桌面壁纸；不发起更新网络请求；`sources.add`/`manual.set` 不打开原生对话框；`general.openConfigFolder` 不可触发。
 3. **仅隐藏窗口**：真实 `MainForm` 以隐藏方式构造并运行消息循环，不抢前台、不移动光标；测试通过 UI 线程 `BeginInvoke` 串行调用控件/业务方法，不依赖鼠标坐标。
-4. **限制**：
-   - 不提供 UIA 无障碍树或浏览器 DOM 驱动，不支持坐标点击/键盘注入。
-   - 不驱动原生模态对话框（文件夹选择、手动选择器、更新弹窗）；逻辑由既有 `/pickertest` 等 headless 诊断覆盖。
-   - 不提供跨机器访问、TLS 或 CORS；只面向本机回环上的受信任测试。
-   - 不提供 SSE/WebSocket；异步任务靠 `waitMs`、动作查询与状态长轮询。
-   - 动作记录只保留最近 64 条；未认证请求不进入动作表。
-   - 强杀进程无法执行宿主的 `finally` 清理，残留的临时根目录由测试 harness 负责删除；监听端口随进程终止释放。
+4. **限制**：不提供 UIA 无障碍树或浏览器 DOM 驱动，不支持坐标点击/键盘注入；不驱动原生模态对话框（文件夹选择、手动选择器、更新弹窗），逻辑由既有 `/pickertest` 等 headless 诊断覆盖；不提供跨机器访问、TLS 或 CORS；异步任务靠 `waitMs`、动作查询与状态长轮询；动作记录只保留最近 64 条，未认证请求不进入动作表；强杀进程无法执行 `finally` 清理，残留临时根目录由测试 harness 负责删除；监听端口随进程终止释放。
 5. **日志脱敏**：沙箱日志不记录令牌、`Authorization` 头、请求体或原始 query；HTTP 错误响应也不回显令牌。
 
 ## 扩展
@@ -248,13 +238,13 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 ## 排查
 
-- **ready 文件没出现**：检查进程退出码。2=命令行参数错（`--test-mode` 必须在 `args[0]`，路径必须绝对）；3=ready 已存在、父目录不可写、seed/fixtures/沙箱根不合法、seed 路径越界或超过 1 MiB；4=端口绑定失败（固定端口被占）或 ready 写入失败；5=宿主异常（看沙箱日志中的异常类型名）；6=达到 `--test-max-runtime-ms`。
-- **所有请求 401**：确认从 ready 文件读取 `token` 并在 `Authorization: Bearer <token>` 中发送；不要把令牌放 URL（`?token=` 也返回 401）。
-- **`409 not_on_visible_page`**：先用 `page.show` 切到目标页（overview=0、sources=1、general=2）；领域动作（`sources.*`、`manual.set`、`hotkey.set`、`rotation.togglePause`、`simulate.apply`）不受页面限制。
+- **ready 文件没出现**：看进程退出码（见上表）；5 时看沙箱日志里的异常类型名。
+- **所有请求 401**：从 ready 文件读取 `token`，放到 `Authorization: Bearer <token>`；不要把令牌放 URL（`?token=` 也返回 401）。
+- **`409 not_on_visible_page`**：先用 `page.show` 切到目标页；领域动作（`sources.*`、`manual.set`、`hotkey.set`、`rotation.togglePause`、`simulate.apply`）不受页面限制。
 - **`409 busy`**：已有 job 在跑，读取 `error.activeActionId` 后轮询 `GET /v1/actions/{id}` 或 `GET /v1/state?sinceRevision=...&waitMs=...`。
-- **`422 path_not_allowed` / seed 退出 3**：路径必须在沙箱或 `--test-fixtures-dir` 内，且不能经过重解析点、带 ADS 或结尾空格/点。fixtures 外的路径不能作为源图或手动勾选。
-- **`500 save_failed`**：沙箱目录被外部占用或不可写；检查是否有其他程序锁住沙箱文件。
-- **清理残留**：正常 shutdown / 运行时限 / 可捕获的启动失败都会删除 ready 文件和带所有权标记的沙箱目录；强制结束进程后请删除测试 harness 的临时根目录（不是真实用户目录）。
+- **`422 path_not_allowed` / seed 退出 3**：路径必须在沙箱或 `--test-fixtures-dir` 内，且不能经过重解析点、带 ADS 或结尾空格/点。
+- **`500 save_failed`**：沙箱目录被外部占用或不可写；检查文件锁。
+- **清理残留**：正常 shutdown、运行时限与可捕获的启动失败都会删除 ready 文件和带所有权标记的沙箱目录；强杀后请删除测试 harness 的临时根目录。
 - **回归命令**：先构建 Debug：
 
 ```powershell
@@ -269,9 +259,6 @@ python -m unittest tests.test_test_mode_contract tests.test_test_mode_state test
 dotnet publish native\WallpaperChanger\WallpaperChanger.csproj -c Release -r win-x64 -o "$env:TEMP\wc-release-gate" --nologo
 $env:WC_RELEASE_EXE = "$env:TEMP\wc-release-gate\WallpaperChanger.exe"
 python -m unittest tests.test_production_gate -v
-# 也可把 WC_EXE 指向 Release 输出重跑协议测试
-$env:WC_EXE = $env:WC_RELEASE_EXE
-python -m unittest tests.test_test_mode_contract tests.test_test_mode_actions -v
 ```
 
 ## PowerShell 示例
@@ -320,7 +307,6 @@ do {
   Start-Sleep -Milliseconds 100
   $status = Invoke-RestMethod -Uri "$base/v1/actions/$id" -Headers $headers
 } while ($status.action.status -eq "running")
-$status.action | ConvertTo-Json -Depth 6
 
 Invoke-RestMethod -Method Post -Uri "$base/v1/shutdown" -Headers $headers -ContentType "application/json" -Body "{}"
 ```
