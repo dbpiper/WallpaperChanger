@@ -167,6 +167,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 - `config.displayMode` / `displayUpdate` 为 0 共用/独立、0 同时/依次；`config.displayNext` 是依次更新的下一台显示器 id；`config.monitorLastApplied` 是 `monitorId -> path` 的续走游标。
 - `displays` 为活动显示器快照：`count/available/navEnabled/cards/historyTracks` 和 `items`（`id/primary/width/height/current/lastApplied/history/forward`）。测试宿主默认注入 1 台假显示器，`simulate.monitors` 可切换 1..4 台；`historyTracks` 在共用模式为 1，独立模式等于显示器数。
 - `apply.calls` 依次记录每次 dry-run 写入（`monitor`、`path`、`ok`）；`last.monitor` 在逐显示器写入时出现。
+- `cloud` 为云壁纸核心快照：`sources[]`（`id/kind/query/categories/enabled/status/freshCount/readyCount/failureCount/lastError/nextRetryAt`，`status` 为 `disabled/fetching/ready/retry/rate_limited/invalid_key/empty/cache_full`）、`cache`（`usedBytes/reservedBytes/maxBytes/freshCount/consumedCount/entryCount`）、`entries[]`（来源/作品/标题/作者/许可/页面/尺寸/字节/SHA-256/相对与绝对路径/`state=fresh|consumed`/`retired`/`pinned`/时间戳）与 `hidden[]`（`hash/kind/workId/displayName/sourceName/localPath`）。无云订阅时为空列表、字节为 0，不创建云缓存目录。
 
 ## 语义控件 ID
 
@@ -220,6 +221,16 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `simulate.apply` | `{"mode":"success\|fail","delayMs":0..5000,"target":"<可选 monitorId>"}` | 设置 dry-run 行为（默认 `success`/0）；给 `target` 时只有该显示器的逐台写入失败，共用/全局写入仍全部失败；`delayMs` 模拟耗时；不影响生产引擎；非法参数 422 |
 | `simulate.monitors` | `{"count":1..4}` | 替换测试进程的活动显示器为 N 台模拟屏并刷新拓扑；不读写真实桌面；越界 422 |
 | `simulate.thumbnail` | `{"delayMs":0..5000}` | 仅测试：本进程每次缩略图生成在写盘前等待 `delayMs`（默认 0）；验证慢缩略图不阻塞 UI 线程；不改变预览内容；非法参数 422 |
+| `simulate.cloud` | `{"kind":"commons\|nasa\|wallhaven","failure":"offline\|unauthorized\|rate_limited\|server\|empty\|bad_json\|","items":[{"id","path","title?","author?","width?","height?","published?","licenseName?","fileSize?","declaredSize?","skipDeclaredCheck?","minimalQualified?","downloadError?"}],"retryDelayMs?","maxCacheBytes?","reserveBytes?}` | 仅测试：替换该图源的假目录/失败模式；每个 `path` 必须是允许根内的真实图片夹具；可选测试预算和退避覆盖；不访问真实图源 |
+| `cloud.subscribe` | `{"kind":"commons\|nasa\|wallhaven","query?","categories?","key?}` | 订阅云源并写沙箱 ini；NASA 主题必填；Wallhaven `categories` 为三位 0/1；`key` 用 DPAPI 加密保存，响应只返回 `keyUnreadable`，不返回 key |
+| `cloud.update` | `{"id","query?","categories?","key?}` | 编辑已有订阅并立即重试；找不到 422 `source_not_found`；NASA 空主题 422 |
+| `cloud.unsubscribe` | `{"id"}` | 取消订阅；非当前/非临时保留缓存删除，当前显示文件降级为 retired 孤立文件，下次成功切换后回收 |
+| `cloud.setEnabled` | `{"id","enabled":true\|false"}` | 启停云源；停用保留缓存、不参与轮换，重新启用可复用就绪缓存 |
+| `cloud.clearCache` | `{}` | 清理可删云缓存，保留当前显示和 10 分钟内临时保留文件；订阅保留并重新补货；返回 `freedBytes` |
+| `cloud.pin` | `{"path":"<云缓存文件>"}` | 仅测试：模拟“在文件夹中显示”后的 10 分钟临时保留 |
+| `cloud.hide` | `{"path":"<本地或云缓存文件>"}` | 加入全局隐藏记录（SHA-256/来源作品 ID/规范化本地路径）；云文件非当前/非保留时立即删除；当前图不撤下，重做栈同步移除 |
+| `cloud.restoreHidden` | `{"index":N}` | 按当前隐藏列表索引恢复一条；越界 422 |
+| `cloud.restoreAllHidden` | `{}` | 恢复全部隐藏记录 |
 
 ### 路径规则
 

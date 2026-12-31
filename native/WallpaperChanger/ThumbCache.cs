@@ -376,7 +376,7 @@ namespace WallpaperChanger
         // DelayCreation + None WIC parses the metadata only. Returns false when
         // no decoder knows the format - the caller must then not hand the file
         // to GDI+, because its size is unknown and GDI+ decodes at native size.
-        private static bool TryGetSourceSize(string path, out int w, out int h)
+        internal static bool TryGetSourceSize(string path, out int w, out int h)
         {
             w = 0;
             h = 0;

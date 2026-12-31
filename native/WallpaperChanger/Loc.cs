@@ -152,6 +152,9 @@ namespace WallpaperChanger
             m["status.current.prev"] = "当前壁纸: {0}（上一张）";
             m["status.manual.emptypool"] = "手动模式已开启，但勾选集合里没有可用图片（选择器 → 彻底关闭手动选择壁纸）";
             m["status.nopictures"] = "所有文件夹里都没有可用图片";
+            m["status.cloud.preparing"] = "正在准备云端壁纸";
+            m["status.cloud.offline"] = "当前离线，暂无可用壁纸";
+            m["status.hidden.blocked"] = "此壁纸已隐藏，可在「已隐藏的壁纸」中恢复";
             m["status.applyfail"] = "壁纸设置失败: {0}";
             m["status.error"] = "出错: {0}";
             m["status.noprev"] = "没有更早的壁纸了（这是本次启动后的第一张）";
@@ -448,6 +451,9 @@ namespace WallpaperChanger
             m["status.current.prev"] = "Current: {0} (previous)";
             m["status.manual.emptypool"] = "Manual mode is on but no checked image is available (picker -> \"Turn off manual selection\")";
             m["status.nopictures"] = "No usable images found in any folder";
+            m["status.cloud.preparing"] = "Preparing cloud wallpaper";
+            m["status.cloud.offline"] = "Offline, no wallpaper available yet";
+            m["status.hidden.blocked"] = "This wallpaper is hidden. Restore it in Hidden wallpapers.";
             m["status.applyfail"] = "Failed to set wallpaper: {0}";
             m["status.error"] = "Error: {0}";
             m["status.noprev"] = "No earlier wallpaper (this is the first one since startup)";
@@ -741,6 +747,9 @@ namespace WallpaperChanger
             m["status.current.prev"] = "現在の壁紙: {0}（前の壁紙）";
             m["status.manual.emptypool"] = "手動モードが有効ですが、チェック済みの画像がありません（選択画面 → 「手動選択を完全にオフにする」）";
             m["status.nopictures"] = "どのフォルダーにも利用できる画像がありません";
+            m["status.cloud.preparing"] = "クラウド壁紙を準備中";
+            m["status.cloud.offline"] = "オフラインのため利用できる壁紙がありません";
+            m["status.hidden.blocked"] = "この壁紙は非表示です。「非表示の壁紙」から復元できます。";
             m["status.applyfail"] = "壁紙の設定に失敗: {0}";
             m["status.error"] = "エラー: {0}";
             m["status.noprev"] = "これより前の壁紙はありません（起動後最初の1枚です）";

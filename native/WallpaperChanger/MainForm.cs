@@ -284,6 +284,7 @@ namespace WallpaperChanger
             // Build the per-display tracks and restore each cursor before
             // the UI starts showing the current wallpaper.
             InitDisplayTracking();
+            InitCloudRuntime();
             // Resume the time-ordered walk where the last session stopped.
             // Leaving this null made every restart replay the pool from the
             // top, which reads as "the order was reset".
@@ -2224,6 +2225,11 @@ namespace WallpaperChanger
         // rows. Falls back to a neutral label rather than showing a path.
         private string SourceOf(string file)
         {
+            if (cloud != null)
+            {
+                string attr = cloud.AttributionForPath(file);
+                if (!string.IsNullOrEmpty(attr)) return attr;
+            }
             try
             {
                 string full = Path.GetFullPath(file);
@@ -2320,7 +2326,9 @@ namespace WallpaperChanger
             {
                 if (Directory.Exists(f)) return true;
             }
-            return false;
+            // A cloud-only setup must still allow Next/Auto access so the UI
+            // can report "preparing" or rotate already cached files.
+            return cloud != null && cloud.HasEnabledCloudSources;
         }
 
         private void SyncAutoStartCheckbox()
@@ -2568,6 +2576,11 @@ namespace WallpaperChanger
 
             busy = true;
 
+            if (cloud != null)
+            {
+                while (forward.Count > 0 && cloud.IsHiddenPath(forward[forward.Count - 1]))
+                    forward.RemoveAt(forward.Count - 1);
+            }
             if (forward.Count > 0)
             {
                 StartRedoTask();
@@ -2637,7 +2650,8 @@ namespace WallpaperChanger
                 try
                 {
                     List<string> imgs = ImageScanner.ScanMany(folders, recursive);
-                    List<string> pool = RestrictToPicked(imgs);
+                    bool usedFallback;
+                    List<string> pool = BuildRotationPool(imgs, out usedFallback);
                     count = pool.Count;
                     if (count == 0)
                     {
@@ -2645,9 +2659,10 @@ namespace WallpaperChanger
                         {
                             try
                             {
+                                string cloudMsg = CloudEmptyStatus();
                                 SetStatus(Config.ManualPicked.Count > 0
                                     ? Loc.T("status.manual.emptypool")
-                                    : Loc.T("status.nopictures"));
+                                    : (cloudMsg ?? Loc.T("status.nopictures")));
                             }
                             finally { busy = false; }
                         });
@@ -2712,7 +2727,7 @@ namespace WallpaperChanger
 
                 foreach (string p in currentSet)
                 {
-                    if (!sourceSet.Contains(p)) return false;
+                    if (!sourceSet.Contains(p) && !(cloud != null && cloud.IsCloudPath(p))) return false;
                 }
                 return true;
             }
@@ -2772,6 +2787,7 @@ namespace WallpaperChanger
         {
             lastApplied = path;
             RememberApplied(path);
+            if (cloud != null) cloud.OnApplied(path, CollectCurrentWallpaperPaths(path));
         }
 
         // Everything that has to touch the UI for a fresh pick once the shared
@@ -2849,7 +2865,7 @@ namespace WallpaperChanger
                 // around. Resume after whatever is on screen instead, and
                 // start from the first entry when that wallpaper has left the
                 // pool - or on the first pick after a restart.
-                List<string> ordered = SortByModTime(imgs, Config.RotateOrder == 1);
+                List<string> ordered = SortCloudAwareByModTime(imgs, Config.RotateOrder == 1);
                 return NextInOrder(ordered, lastApplied);
             }
         }
@@ -3129,6 +3145,7 @@ namespace WallpaperChanger
             }
             SizeHistoryCard(primaryHasRows ? 1 : 0, rows);
             RefreshDisplayPreviews();
+            SyncCloudCurrentPaths();
         }
 
         // The history card follows the strips' own height: one row of 16:9
@@ -3214,6 +3231,11 @@ namespace WallpaperChanger
             int cur = history.Count - 1;
             if (target < 0 || target >= t.Count || target == cur) return;
             string path = t[target];
+            if (cloud != null && cloud.IsHiddenPath(path))
+            {
+                SetStatus(delegate { return Loc.T("status.hidden.blocked"); });
+                return;
+            }
 
             busy = true;
             string name = Path.GetFileName(path);
@@ -3272,8 +3294,13 @@ namespace WallpaperChanger
             // busy stays set until the UI-thread callback finishes (the
             // history pop and status update), so two quick presses can never
             // read the same pre-pop state twice.
-            busy = true;
             string target = history[history.Count - 2];
+            if (cloud != null && cloud.IsHiddenPath(target))
+            {
+                SetStatus(delegate { return Loc.T("status.hidden.blocked"); });
+                return;
+            }
+            busy = true;
             string name = Path.GetFileName(target);
             ApplyNavigation(target, delegate (bool ok)
             {
@@ -3969,6 +3996,7 @@ namespace WallpaperChanger
             if (disposing)
             {
                 Motion.Forget(this);
+                if (cloud != null) { try { cloud.Dispose(); } catch { } cloud = null; }
                 if (hotkeyManager != null) hotkeyManager.Dispose();
                 if (notifyIcon != null) notifyIcon.Dispose();
                 // All three timers, not just the rotation one: uiTick and

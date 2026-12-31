@@ -407,6 +407,16 @@ namespace WallpaperChanger
                 return;
             }
 
+            // Diagnostic:  WallpaperChanger.exe /cloudprobe [commons|nasa|wallhaven]
+            // P0 probe for the real cloud adapters. Sandboxed by Main; prints
+            // only counts, titles and hosts, never an API key.
+            if (args.Length > 0 && args[0].Equals("/cloudprobe", StringComparison.OrdinalIgnoreCase))
+            {
+                string which = args.Length > 1 ? args[1] : "all";
+                Environment.Exit(RunCloudProbe(which));
+                return;
+            }
+
             // Diagnostic:  WallpaperChanger.exe /foldertest
             // Exercises the folder picker's COM activation and vtable calls
             // without showing a dialog (no window, no focus stealing). Used to
@@ -2361,6 +2371,90 @@ namespace WallpaperChanger
         // Headless: no window is shown and no wallpaper is applied (the
         // sources are throwaway stub files and DiagnosticRun skips the
         // constructor's start-up swap). The real ini is never touched.
+        private static int RunCloudProbe(string which)
+        {
+            int pass = 0, fail = 0;
+            string want = (which ?? "all").Trim().ToLowerInvariant();
+            try
+            {
+                if (want == "all" || want == "commons")
+                {
+                    CloudSourceConfig cs = new CloudSourceConfig();
+                    cs.Id = "probe"; cs.Kind = CloudKind.Commons; cs.Enabled = true;
+                    try
+                    {
+                        List<CloudCandidate> list = new CommonsAdapter().Search(cs, "", 1920);
+                        pass++; PrintCloudProbe("commons", list);
+                    }
+                    catch (Exception ex)
+                    {
+                        fail++;
+                        Console.WriteLine("cloudprobe commons FAIL " + ex.GetType().Name + " " + (ex.Message ?? ""));
+                    }
+                }
+                if (want == "all" || want == "nasa")
+                {
+                    CloudSourceConfig cs = new CloudSourceConfig();
+                    cs.Id = "probe"; cs.Kind = CloudKind.Nasa; cs.Query = "nebula"; cs.Enabled = true;
+                    try
+                    {
+                        List<CloudCandidate> list = new NasaAdapter().Search(cs, "", 1920);
+                        pass++; PrintCloudProbe("nasa", list);
+                    }
+                    catch (Exception ex)
+                    {
+                        fail++;
+                        Console.WriteLine("cloudprobe nasa FAIL " + ex.GetType().Name + " " + (ex.Message ?? ""));
+                    }
+                }
+                if (want == "all" || want == "wallhaven")
+                {
+                    CloudSourceConfig cs = new CloudSourceConfig();
+                    cs.Id = "probe"; cs.Kind = CloudKind.Wallhaven; cs.Categories = "100"; cs.Enabled = true;
+                    try
+                    {
+                        List<CloudCandidate> list = new WallhavenAdapter().Search(cs, "", 1920);
+                        pass++; PrintCloudProbe("wallhaven", list);
+                    }
+                    catch (Exception ex)
+                    {
+                        fail++;
+                        Console.WriteLine("cloudprobe wallhaven FAIL " + ex.GetType().Name + " " + (ex.Message ?? ""));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                fail++;
+                Console.WriteLine("cloudprobe FAIL " + ex.GetType().Name);
+            }
+            Console.WriteLine("RESULT cloudprobe pass=" + pass + " fail=" + fail);
+            return fail == 0 && pass > 0 ? 0 : 1;
+        }
+
+        private static void PrintCloudProbe(string kind, List<CloudCandidate> list)
+        {
+            CloudCandidate c = list != null && list.Count > 0 ? list[0] : null;
+            if (c == null)
+            {
+                Console.WriteLine("cloudprobe " + kind + " count=0");
+                return;
+            }
+            Console.WriteLine("cloudprobe " + kind + " count=" + list.Count
+                + " firstId=" + c.WorkId
+                + " title=" + (c.Title ?? "").Replace('\n', ' ').Replace('\r', ' ')
+                + " author=" + (c.Author ?? "").Replace('\n', ' ').Replace('\r', ' ')
+                + " license=" + (c.LicenseName ?? "")
+                + " dims=" + c.Width + "x" + c.Height
+                + " bytes=" + (c.FileSizeBytes.HasValue ? c.FileSizeBytes.Value.ToString() : "?")
+                + " host=" + HostOf(c.ImageUrl));
+        }
+
+        private static string HostOf(string url)
+        {
+            try { return new Uri(url).Host; } catch { return "?"; }
+        }
+
         private static int RunPauseTest()
         {
             int pass = 0, fail = 0;

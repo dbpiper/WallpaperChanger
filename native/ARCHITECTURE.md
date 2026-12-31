@@ -41,6 +41,14 @@
 - **拓扑刷新**：`WM_DISPLAYCHANGE` 防抖 300ms，忙碌时延后到本轮结束；`ScheduleTopologyRefresh` 重建卡片/轨道但不删离线轨道的游标。`TestMode` 用 `TestHooks.MonitorOverride`/`MonitorApplyOverride` + `simulate.monitors` 提供假拓扑。
 - **窗口尺寸**：主窗无 `WS_THICKFRAME`、无缩放抓手，用户不可调整大小；宽度固定 `Theme.WindowW`（948），高度 = `Theme.WindowH`（668）+ 额外历史轨道数 × `TrackRowStep`（118）：独立模式下每多一台活动显示器加一行，全部轨道无需滚动可见（`DesignWindowSize`/`ExtraTrackCount`）。`DesiredWindowSize` 按 DPI 缩放并用 `Screen.FromControl(this).WorkingArea` 封顶，超高时退回 `PageStack` 滚动；`SyncHistoryTracks` 末尾调 `SyncWindowHeightToTracks`，模式/拓扑切换时保持顶边向下伸缩。`CaptureWindowSize` 按 `DesignWindowSize` 校验后写 `window_size=`，该键不参与启动尺寸（启动走 `ApplyDesignWindowSize`）。
 
+## 云壁纸源（Cloud*.cs、MainForm.Cloud.cs）
+
+- **模型**：`CloudModels.cs` 定义 `CloudSourceConfig`（ini `cloud_source=`，字段 URI 编码、`|` 分隔）、`CloudKind`（Commons/NASA/Wallhaven）、`CloudCandidate`、固定规则（横图≥1920×1080、每源新鲜目标 4 / 低于 3 补到 4、单张 ≤10 MB 优先、10–15 MB 仅最小合格副本、>15 MB 跳过、1 GiB 缓存）。`CloudSecret.cs` 只负责 Wallhaven Key 的 DPAPI 与 HTTPS/主机白名单/重定向/流式大小限制下载。
+- **适配器**：`CloudAdapters.cs` 仅三家官方 HTTPS 端点，固定 User-Agent；Commons 读 `extmetadata` 必须明确自由许可并剥 HTML；NASA 只收 NASA 中心/学分以 NASA 开头的条目并选最接近屏幕宽度的 JPEG/PNG；Wallhaven 始终 `purity=100`、`atleast=1920x1080`、`ratios=landscape`、第一页，Key 只放 `X-API-Key` 请求头。修改端点/字段只动适配器，不散入主流程。
+- **缓存/隐藏**：`CloudStore.cs` 的 `CloudCache` 管 `AppPaths.DataDir/cloud-cache/`（`index.tsv`、`skipped.tsv`、每源子目录、可读文件名、`.part` 原子改名）；`CloudHiddenStore` 独立存 `hidden.tsv`（配置保存/清缓存/取消订阅/卸载都不得删）。淘汰顺序：retired → 非近期已看过 → 近期已看过 → 新鲜；当前显示与 10 分钟 pin 永不动，淘汰触发 `EntryEvicted` 由 `MainForm.Cloud.cs` 在 UI 线程同步清历史/重做引用。清缓存保留当前与 pin；取消订阅把当前/保留文件标 `retired`，下次成功切换回收。
+- **调度**：`CloudService.cs` 单后台循环串行下载、只保留一个连接、空闲不发请求；失败静默退避 30s/1m/5m/15m/30m（测试可覆盖），401 停到编辑/启用，429 守 `Retry-After`，空结果停到编辑/启用；**云路径禁止调用 `NotifyBalloon` / `ShowBalloonTip` / `MessageBox`**。`OnApplied` 在壁纸真正落地后标 `consumed`、更新当前保护集合并唤醒补货；失败不消费。TestHooks 可注入假适配器/预算/时钟，生产为 null。
+- **选图接入**：`MainForm.BuildRotationPool` 把启用云源的 `fresh` 本地缓存文件并入本地池；`ManualPicked` 非空时云源不参与；本地+新鲜为空时才用已看过云缓存兜底。云端排序用作品发布时间（缺省下载时间），成功仍只走 `ApplyOnWorkerThen → CommitApplied` / 独立模式 `CommitIndependentSuccess`。未实现 UI 前只能通过 test-mode 语义动作操作；`/cloudprobe [kind]` 是沙箱内真实图源 P0 探针。
+
 ## 扫描 / 缩略图
 
 - `ImageScanner`：扩展名白名单 + Hidden/System 跳过 + 逐文件魔数校验；`Scan` 无缓存每次全量读盘；`StartSourceCounts` 用 `countGeneration` 丢过期结果，其余无取消。

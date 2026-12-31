@@ -104,6 +104,10 @@ namespace WallpaperChanger
                 // The thumbnail cache reads its root on first type use; point
                 // it at the sandbox before anything can touch ThumbCache.
                 TestHooks.ThumbCacheDir = Path.Combine(sandboxDir, "thumbs");
+                // Never let a seeded cloud_source in a test touch the real
+                // network; tests configure a fake feed with simulate.cloud.
+                TestCloudCatalog.Reset();
+                TestHooks.CloudAdapterOverride = TestCloudCatalog.Adapters;
 
                 TestDryRun dryRun = new TestDryRun();
                 TestHooks.ApplyOverride = dryRun.Apply;

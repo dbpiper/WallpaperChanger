@@ -859,15 +859,17 @@ namespace WallpaperChanger
                     if (needFresh)
                     {
                         List<string> imgs = ImageScanner.ScanMany(folders, recursive);
-                        pool = RestrictToPicked(imgs);
+                        bool usedFallback;
+                        pool = BuildRotationPool(imgs, out usedFallback);
                         poolCount = pool.Count;
                         if (poolCount == 0)
                         {
                             SafeUi(delegate
                             {
+                                string cloudMsg = CloudEmptyStatus();
                                 SetStatus(Config.ManualPicked.Count > 0
                                     ? Loc.T("status.manual.emptypool")
-                                    : Loc.T("status.nopictures"));
+                                    : (cloudMsg ?? Loc.T("status.nopictures")));
                                 busy = false;
                                 SyncDisplayControls();
                             });
@@ -1008,7 +1010,7 @@ namespace WallpaperChanger
                 return fallback;
             }
 
-            List<string> ordered = SortByModTime(imgs, Config.RotateOrder == 1);
+            List<string> ordered = SortCloudAwareByModTime(imgs, Config.RotateOrder == 1);
             string candidate = NextInOrder(ordered, tr.LastApplied);
             if (candidate == null) return null;
             if (excluded == null || !excluded.Contains(NormPath(candidate))) return candidate;
@@ -1082,15 +1084,17 @@ namespace WallpaperChanger
                     else
                     {
                         List<string> imgs = ImageScanner.ScanMany(folders, recursive);
-                        List<string> pool = RestrictToPicked(imgs);
+                        bool usedFallback;
+                        List<string> pool = BuildRotationPool(imgs, out usedFallback);
                         poolCount = pool.Count;
                         if (poolCount == 0)
                         {
                             SafeUi(delegate
                             {
+                                string cloudMsg = CloudEmptyStatus();
                                 SetStatus(Config.ManualPicked.Count > 0
                                     ? Loc.T("status.manual.emptypool")
-                                    : Loc.T("status.nopictures"));
+                                    : (cloudMsg ?? Loc.T("status.nopictures")));
                                 busy = false;
                                 SyncDisplayControls();
                             });
@@ -1208,6 +1212,7 @@ namespace WallpaperChanger
                 lastTotal = plan.PoolCount > 0 ? plan.PoolCount : lastTotal;
             }
             Config.SetMonitorLastApplied(tr.MonitorId, path);
+            if (cloud != null) cloud.OnApplied(path, CollectCurrentWallpaperPaths(path));
             SetStatus(delegate
             {
                 return Loc.F(plan.FromPrevious ? "status.current.prev" : "status.current",
@@ -1277,6 +1282,11 @@ namespace WallpaperChanger
             int cur = tr.History.Count - 1;
             if (target < 0 || target >= t.Count || target == cur) return;
             string path = t[target];
+            if (cloud != null && cloud.IsHiddenPath(path))
+            {
+                SetStatus(delegate { return Loc.T("status.hidden.blocked"); });
+                return;
+            }
             busy = true;
             SyncDisplayControls();
             Task.Run(delegate
@@ -1305,6 +1315,7 @@ namespace WallpaperChanger
                         tr.LastApplied = path;
                         if (ReferenceEquals(tr, primaryTrack)) Config.LastApplied = path;
                         Config.SetMonitorLastApplied(tr.MonitorId, path);
+                        if (cloud != null) cloud.OnApplied(path, CollectCurrentWallpaperPaths(path));
                         Config.Save();
                         RebuildHistory();
                         RefreshNowCard();
