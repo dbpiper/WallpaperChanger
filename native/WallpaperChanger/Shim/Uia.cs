@@ -35,7 +35,8 @@ namespace System.Windows.Forms
         Group = 50026,
         Window = 50032,
         Pane = 50033,
-        TitleBar = 50037
+        TitleBar = 50037,
+        ToolTip = 50022
     }
 
     [Flags]

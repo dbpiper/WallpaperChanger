@@ -13,14 +13,14 @@ namespace WallpaperChanger
     internal sealed class DisplaySourceForm : Form, IThemed
     {
         private const int DesignW = 520;
-        private const int RowDesignH = 58;
+        private const int RowDesignH = 66;
         private const int RowGap = 8;
         private const int MaxVisibleRows = 6;
 
         private readonly string monitorId;
         private readonly string monitorLabel;
         private readonly Action changed;
-        private readonly List<string> folders = new List<string>();
+        private readonly List<string> tokens = new List<string>();
         private readonly List<CloudPickRow> rows = new List<CloudPickRow>();
 
         private KitLabel lblTitle;
@@ -111,9 +111,9 @@ namespace WallpaperChanger
             btnDone.Click += delegate { Close(); };
             Controls.Add(btnDone);
 
-            folders.AddRange(Config.EnabledFolders());
             List<string> bound = Config.GetMonitorSources(monitorId);
-            foreach (string folder in folders)
+            tokens.AddRange(Config.EnabledFolders());
+            foreach (string folder in tokens)
             {
                 CloudPickRow row = new CloudPickRow(MainForm.SourceName(folder), folder, "");
                 row.ShowCheck = true;
@@ -126,7 +126,43 @@ namespace WallpaperChanger
                 rows.Add(row);
                 Controls.Add(row);
             }
+            // Enabled cloud subscriptions follow the local folders, matching
+            // the order of the Sources page. Their binding token is
+            // "cloud:<subscription id>" so it cannot be confused with a folder.
+            foreach (CloudSourceConfig cs in Config.CloudSources)
+            {
+                if (cs == null || !cs.Enabled || string.IsNullOrEmpty(cs.Id)) continue;
+                string token = Config.CloudBindingToken(cs.Id);
+                CloudPickRow row = new CloudPickRow(cs.DisplayName(), CloudRowDescription(cs), "");
+                row.ShowCheck = true;
+                row.Checked = Contains(bound, token);
+                row.Activated += delegate
+                {
+                    row.Checked = !row.Checked;
+                    ApplySelection();
+                };
+                tokens.Add(token);
+                rows.Add(row);
+                Controls.Add(row);
+            }
             lblNote.Text = Loc.T(rows.Count == 0 ? "disp.bind.empty" : "disp.bind.form.note");
+        }
+
+        private static string CloudRowDescription(CloudSourceConfig cs)
+        {
+            List<string> labels = new List<string>();
+            string tags = CloudTopics.Normalize(cs.Tags);
+            if (tags.Length > 0)
+            {
+                foreach (string t in tags.Split(' '))
+                {
+                    if (t.Length == 0) continue;
+                    labels.Add(CloudTopics.Label(t));
+                }
+            }
+            if (labels.Count == 0) return Loc.T("disp.bind.cloud.desc");
+            string sep = Loc.Language == Loc.En ? ", " : "、";
+            return string.Join(sep, labels.ToArray());
         }
 
         private static bool Contains(List<string> list, string value)
@@ -138,7 +174,7 @@ namespace WallpaperChanger
             return false;
         }
 
-        // The checked rows are the binding. Folders that are currently disabled
+        // The checked rows are the binding. Sources that are currently disabled
         // (or missing from the list) keep whatever binding they already had, so
         // turning a source back on in the sources page restores it.
         private void ApplySelection()
@@ -146,11 +182,11 @@ namespace WallpaperChanger
             List<string> selected = new List<string>();
             for (int i = 0; i < rows.Count; i++)
             {
-                if (rows[i].Checked) selected.Add(folders[i]);
+                if (rows[i].Checked) selected.Add(tokens[i]);
             }
             foreach (string old in Config.GetMonitorSources(monitorId))
             {
-                if (!Contains(folders, old) && !Contains(selected, old)) selected.Add(old);
+                if (!Contains(tokens, old) && !Contains(selected, old)) selected.Add(old);
             }
             Config.SetMonitorSources(monitorId, selected);
             Config.Save();
@@ -161,6 +197,7 @@ namespace WallpaperChanger
         {
             base.OnLoad(e);
             LayoutUi();
+            CenterOver(Owner);
         }
 
         protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -265,9 +302,9 @@ namespace WallpaperChanger
             int w = S(DesignW);
             int innerW = Math.Max(0, w - S(56));
             lblTitle.SetBounds(S(28), S(18), innerW, S(26));
-            lblNote.SetBounds(S(28), S(46), innerW, S(34));
-            ruleTop.SetBounds(S(28), S(88), innerW, S(1));
-            listTop = S(100);
+            lblNote.SetBounds(S(28), S(46), innerW, S(56));
+            ruleTop.SetBounds(S(28), S(108), innerW, S(1));
+            listTop = S(120);
 
             int rowH = S(RowDesignH);
             int gap = S(RowGap);

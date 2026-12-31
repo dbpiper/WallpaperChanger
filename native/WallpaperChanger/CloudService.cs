@@ -904,10 +904,16 @@ namespace WallpaperChanger
 
         public List<string> FreshRotationPaths()
         {
+            return FreshRotationPaths(null);
+        }
+
+        // Same as FreshRotationPaths, optionally narrowed to a set of source
+        // ids (per-display cloud bindings). Null means every enabled source.
+        public List<string> FreshRotationPaths(ICollection<string> onlySourceIds)
+        {
             List<string> r = new List<string>();
             if (Config.ManualPicked.Count > 0) return r;
-            HashSet<string> enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (CloudSourceConfig cs in Sources()) if (cs.Enabled) enabled.Add(cs.Id);
+            HashSet<string> enabled = EnabledSourceIds(onlySourceIds);
             if (enabled.Count == 0) return r;
             foreach (CloudCacheEntry e in cache.Snapshot())
             {
@@ -926,10 +932,14 @@ namespace WallpaperChanger
         // setup can still cycle its cached pictures.
         public List<string> ConsumedFallbackPaths()
         {
+            return ConsumedFallbackPaths(null);
+        }
+
+        public List<string> ConsumedFallbackPaths(ICollection<string> onlySourceIds)
+        {
             List<string> r = new List<string>();
             if (Config.ManualPicked.Count > 0) return r;
-            HashSet<string> enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (CloudSourceConfig cs in Sources()) if (cs.Enabled) enabled.Add(cs.Id);
+            HashSet<string> enabled = EnabledSourceIds(onlySourceIds);
             if (enabled.Count == 0) return r;
             List<CloudCacheEntry> entries = new List<CloudCacheEntry>();
             foreach (CloudCacheEntry e in cache.Snapshot())
@@ -948,6 +958,25 @@ namespace WallpaperChanger
             });
             foreach (CloudCacheEntry e in entries) r.Add(e.FullPath(cache.Root));
             return r;
+        }
+
+        private HashSet<string> EnabledSourceIds(ICollection<string> onlySourceIds)
+        {
+            HashSet<string> allow = null;
+            if (onlySourceIds != null)
+            {
+                allow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string id in onlySourceIds)
+                    if (!string.IsNullOrEmpty(id)) allow.Add(id);
+            }
+            HashSet<string> enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (CloudSourceConfig cs in Sources())
+            {
+                if (!cs.Enabled) continue;
+                if (allow != null && !allow.Contains(cs.Id)) continue;
+                enabled.Add(cs.Id);
+            }
+            return enabled;
         }
 
         public bool IsCloudPath(string path)

@@ -54,6 +54,10 @@ namespace WallpaperChanger
             return En;
         }
 
+        // The OS-derived default language, used by ConfigDefaults so the
+        // language option has one default source like every other setting.
+        public static string DefaultLanguage() { return Detect(); }
+
         public static void SetLanguage(string lang)
         {
             if (lang != Zh && lang != En && lang != Ja) lang = Detect();
@@ -264,7 +268,8 @@ namespace WallpaperChanger
             m["disp.bind.count"] = "壁纸源：{0} 个源";
             m["disp.bind.sharedhint"] = "共用模式所有屏用同一个池；切到每台显示器独立才能按屏绑定壁纸源。";
             m["disp.bind.form.title"] = "{0} · 壁纸源";
-            m["disp.bind.form.note"] = "勾选这块屏使用的壁纸源，整个文件夹连同子文件夹一起算；一个都不勾 = 跟随全局，使用全部已启用的源。";
+            m["disp.bind.form.note"] = "勾选这块屏使用的壁纸源：本地文件夹连同子文件夹一起算，云壁纸源按订阅下载到缓存后参与轮换；一个都不勾 = 跟随全局，使用全部已启用的源。";
+            m["disp.bind.cloud.desc"] = "云端壁纸源";
             m["disp.bind.form.done"] = "完成";
             m["disp.bind.empty"] = "还没有已启用的壁纸源，请先到壁纸源页添加并启用。";
             m["status.displays.updated"] = "已更新 {0} 台显示器";
@@ -449,6 +454,27 @@ namespace WallpaperChanger
             m["cloud.tag.ocean"] = "海洋";
             m["cloud.tag.flowers"] = "花卉";
 
+            m["gen.reset.title"] = "重置设置";
+            m["gen.reset.note"] = "把常规选项恢复为默认值；壁纸源、手动勾选、云订阅、快捷键、开机启动和显示器绑定都会保留。";
+            m["gen.reset.diff"] = "当前有 {0} 项与默认不同";
+            m["gen.reset.same"] = "所有设置都是默认值";
+            m["gen.reset.all"] = "全部重置为默认值";
+            m["gen.reset.confirm.title"] = "重置 {0} 项设置？";
+            m["gen.reset.confirm.intro"] = "以下设置会恢复默认值：{0}";
+            m["gen.reset.confirm.more"] = "以及另外 {0} 项";
+            m["gen.reset.confirm.keep"] = "壁纸源、手动勾选、云订阅、快捷键、开机启动与显示器绑定保持不变。";
+            m["gen.reset.confirm.backup"] = "先导出备份";
+            m["gen.reset.confirm.ok"] = "重置";
+            m["gen.reset.confirm.cancel"] = "取消";
+            m["gen.reset.done"] = "已重置 {0} 项设置";
+            m["gen.reset.undo"] = "撤销";
+            m["gen.reset.tip"] = "将“{0}”重置为默认值";
+            m["gen.reset.menu"] = "重置为默认值：{0}";
+            m["gen.reset.backup.done"] = "已导出备份：{0}";
+            m["gen.reset.backup.fail"] = "备份失败：{0}";
+            m["gen.reset.words.on"] = "开";
+            m["gen.reset.words.off"] = "关";
+
             m["help.title"] = "使用帮助";
             m["help.sub"] = "左选章节，右看正文；设置改完记得点状态栏的「保存」。";
             m["help.toc"] = "章节";
@@ -623,7 +649,8 @@ namespace WallpaperChanger
             m["disp.bind.count"] = "Sources: {0}";
             m["disp.bind.sharedhint"] = "In shared mode every display uses the same pool; switch to separate wallpaper per display to bind sources per display.";
             m["disp.bind.form.title"] = "{0} · wallpaper sources";
-            m["disp.bind.form.note"] = "Tick the sources this display draws from; a source includes its whole folder tree. Tick none to follow the global pool of every enabled source.";
+            m["disp.bind.form.note"] = "Tick the sources this display draws from: a local folder includes its whole tree, and a cloud source joins once its subscribed pictures are cached. Tick none to follow the global pool of every enabled source.";
+            m["disp.bind.cloud.desc"] = "Cloud wallpaper source";
             m["disp.bind.form.done"] = "Done";
             m["disp.bind.empty"] = "No enabled wallpaper source yet. Add and enable one on the Sources page first.";
             m["status.displays.updated"] = "Updated {0} displays";
@@ -808,6 +835,27 @@ namespace WallpaperChanger
             m["cloud.tag.ocean"] = "Ocean";
             m["cloud.tag.flowers"] = "Flowers";
 
+            m["gen.reset.title"] = "Reset settings";
+            m["gen.reset.note"] = "Restores General options to their defaults. Wallpaper sources, manual picks, cloud subscriptions, hotkeys, startup and display bindings stay as they are.";
+            m["gen.reset.diff"] = "{0} settings differ from their defaults";
+            m["gen.reset.same"] = "All settings are at their defaults";
+            m["gen.reset.all"] = "Reset all to defaults";
+            m["gen.reset.confirm.title"] = "Reset {0} settings?";
+            m["gen.reset.confirm.intro"] = "These settings will return to their defaults: {0}";
+            m["gen.reset.confirm.more"] = "and {0} more";
+            m["gen.reset.confirm.keep"] = "Wallpaper sources, manual picks, cloud subscriptions, hotkeys, startup and display bindings are kept.";
+            m["gen.reset.confirm.backup"] = "Export a backup first";
+            m["gen.reset.confirm.ok"] = "Reset";
+            m["gen.reset.confirm.cancel"] = "Cancel";
+            m["gen.reset.done"] = "Reset {0} settings";
+            m["gen.reset.undo"] = "Undo";
+            m["gen.reset.tip"] = "Reset “{0}” to its default";
+            m["gen.reset.menu"] = "Reset to default: {0}";
+            m["gen.reset.backup.done"] = "Backup saved: {0}";
+            m["gen.reset.backup.fail"] = "Backup failed: {0}";
+            m["gen.reset.words.on"] = "On";
+            m["gen.reset.words.off"] = "Off";
+
             m["help.title"] = "Help";
             m["help.sub"] = "Pick a section on the left, read it on the right; remember to press Save in the status bar.";
             m["help.toc"] = "Sections";
@@ -982,7 +1030,8 @@ namespace WallpaperChanger
             m["disp.bind.count"] = "ソース：{0} 件";
             m["disp.bind.sharedhint"] = "共有モードではすべての画面が同じプールを使います。画面ごとに個別の壁紙にすると画面ごとのソースを選べます。";
             m["disp.bind.form.title"] = "{0} · 壁紙ソース";
-            m["disp.bind.form.note"] = "この画面で使うソースにチェックを入れます。フォルダはサブフォルダごと含まれます。0 件なら全画面共通の全有効ソースを使います。";
+            m["disp.bind.form.note"] = "この画面で使うソースにチェックを入れます。ローカルフォルダはサブフォルダごと含まれ、クラウドソースは購読画像がキャッシュされると参加します。0 件なら全画面共通の全有効ソースを使います。";
+            m["disp.bind.cloud.desc"] = "クラウド壁紙ソース";
             m["disp.bind.form.done"] = "完了";
             m["disp.bind.empty"] = "有効な壁紙ソースがありません。先にソースページで追加して有効にしてください。";
             m["status.displays.updated"] = "{0} 台のディスプレイを更新しました";
@@ -1169,6 +1218,27 @@ namespace WallpaperChanger
             m["cloud.tag.city"] = "都市";
             m["cloud.tag.ocean"] = "海";
             m["cloud.tag.flowers"] = "花";
+
+            m["gen.reset.title"] = "設定をリセット";
+            m["gen.reset.note"] = "一般オプションを既定値に戻します。壁紙ソース、手動選択、クラウド購読、ホットキー、自動起動、ディスプレイの割り当ては保持されます。";
+            m["gen.reset.diff"] = "{0} 件の設定が既定値と異なります";
+            m["gen.reset.same"] = "すべての設定が既定値です";
+            m["gen.reset.all"] = "すべて既定値に戻す";
+            m["gen.reset.confirm.title"] = "{0} 件の設定をリセットしますか？";
+            m["gen.reset.confirm.intro"] = "次の設定が既定値に戻ります：{0}";
+            m["gen.reset.confirm.more"] = "ほか {0} 件";
+            m["gen.reset.confirm.keep"] = "壁紙ソース、手動選択、クラウド購読、ホットキー、自動起動、ディスプレイの割り当ては保持されます。";
+            m["gen.reset.confirm.backup"] = "先にバックアップを書き出す";
+            m["gen.reset.confirm.ok"] = "リセット";
+            m["gen.reset.confirm.cancel"] = "キャンセル";
+            m["gen.reset.done"] = "{0} 件の設定をリセットしました";
+            m["gen.reset.undo"] = "元に戻す";
+            m["gen.reset.tip"] = "「{0}」を既定値に戻す";
+            m["gen.reset.menu"] = "既定値に戻す：{0}";
+            m["gen.reset.backup.done"] = "バックアップを書き出しました：{0}";
+            m["gen.reset.backup.fail"] = "バックアップに失敗しました：{0}";
+            m["gen.reset.words.on"] = "オン";
+            m["gen.reset.words.off"] = "オフ";
 
             m["help.title"] = "ヘルプ";
             m["help.sub"] = "左で項目を選び、右で本文を読みます。設定後はステータスバーの「保存」を忘れずに。";

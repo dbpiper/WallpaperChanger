@@ -164,12 +164,43 @@ namespace WallpaperChanger
         }
     }
 
+    // Single source of option defaults: field initialisers, load fallbacks and
+    // the Reset features all read these values, so they cannot drift apart.
+    public static class ConfigDefaults
+    {
+        public const int IntervalMinutes = 10;
+        public const WallpaperStyle Style = WallpaperStyle.Fill;
+        public const int RotateOrder = 0;
+        public const bool AutoStart = false;
+        public const bool AutoStartMinimized = true;
+        public const bool Recursive = true;
+        public const bool CheckUpdates = true;
+        public const bool AspectAware = false;
+        public const bool ColorMode = false;
+        public const bool ColorSlide = false;
+        public const bool ColorRhythm = true;
+        public const bool ColorDim = true;
+        public const int Hotkey = -1;
+        public const int HotkeyPrev = 8;
+        public const AppTheme ThemeMode = AppTheme.Light;
+        public const int PickerSort = 0;
+        public const int DisplayMode = 0;
+        public const int DisplayUpdate = 0;
+
+        // Empty means "not chosen yet": Loc.Init() detects the OS language.
+        // The effective default is that detected language.
+        public static string DefaultLanguage
+        {
+            get { return Loc.DefaultLanguage(); }
+        }
+    }
+
     // Plain key=value config file (self-contained, UTF-8).
     // "folder=" may appear multiple times to add several picture folders.
     public static class Config
     {
         public static List<string> Folders = new List<string>();
-        public static int IntervalMinutes = 10;   // 1,5,10,30,60,360,720,1440
+        public static int IntervalMinutes = ConfigDefaults.IntervalMinutes;   // 1,5,10,30,60,360,720,1440
 
         // Largest interval the rotation timer can actually be given: it stores
         // IntervalMinutes * 60000 in an int, and Timer.Interval rejects a
@@ -177,12 +208,12 @@ namespace WallpaperChanger
         // outside (the ini today, anything else tomorrow) clamps to this.
         public const int MaxIntervalMinutes = int.MaxValue / 60000;   // 35791
 
-        public static WallpaperStyle Style = WallpaperStyle.Fill;
+        public static WallpaperStyle Style = ConfigDefaults.Style;
         // Rotation order: 0 random (shuffled, no repeats), 1 newest modified
         // first, 2 oldest modified first. Stored as rotate_order=; configs
         // written before that key existed only carry random= and are mapped
         // on load. RandomOrder is derived from it so the two cannot drift.
-        public static int RotateOrder = 0;
+        public static int RotateOrder = ConfigDefaults.RotateOrder;
 
         // User-initiated pause of automatic rotation. Stored as
         // rotation_paused=; pressing pause/resume writes it straight away (like
@@ -195,7 +226,7 @@ namespace WallpaperChanger
         {
             get { return RotateOrder == 0; }
         }
-        public static bool AutoStart = false;
+        public static bool AutoStart = ConfigDefaults.AutoStart;
 
         // When the Startup shortcut launches the app, hide straight into the
         // tray instead of showing the window. Only meaningful while AutoStart
@@ -203,34 +234,34 @@ namespace WallpaperChanger
         // still kept while it is greyed so turning AutoStart back on restores
         // it. Stored as autostart_minimized=; a missing key reads as on, which
         // keeps configs written before this option existed behaving as before.
-        public static bool AutoStartMinimized = true;
-        public static bool Recursive = true;
+        public static bool AutoStartMinimized = ConfigDefaults.AutoStartMinimized;
+        public static bool Recursive = ConfigDefaults.Recursive;
 
         // Background update check at startup. On by default: it only reads the
         // static update manifest, never installs anything without the user
         // choosing "Install update" in the popup or on the General page. Stored
         // as check_updates=; a missing key reads as on.
-        public static bool CheckUpdates = true;
+        public static bool CheckUpdates = ConfigDefaults.CheckUpdates;
 
         // Prefer wallpapers whose shape matches the screen's orientation.
         // Stored as aspect_aware=; only 1/true turns it on, a missing key
         // reads as off.
-        public static bool AspectAware = false;
+        public static bool AspectAware = ConfigDefaults.AspectAware;
 
         // Colour rhythm master switch (color_mode=) and its first sub-item,
         // colour slide (color_slide=). The master is off by default; rhythm
         // and dim default on, slide defaults off.
-        public static bool ColorMode = false;
-        public static bool ColorSlide = false;
-        public static bool ColorRhythm = true;
-        public static bool ColorDim = true;
+        public static bool ColorMode = ConfigDefaults.ColorMode;
+        public static bool ColorSlide = ConfigDefaults.ColorSlide;
+        public static bool ColorRhythm = ConfigDefaults.ColorRhythm;
+        public static bool ColorDim = ConfigDefaults.ColorDim;
 
         // Version the user chose "Skip this version" for. Stored as
         // skip_version=. Only that exact version suppresses the popup; a
         // newer manifest prompts again. Missing or malformed reads as empty.
         public static string SkipVersion = "";
-        public static int Hotkey = -1;            // -1 none, 0-9 = Ctrl+digit (next wallpaper)
-        public static int HotkeyPrev = 8;         // -1 none, 0-9 = Ctrl+digit (previous wallpaper)
+        public static int Hotkey = ConfigDefaults.Hotkey;            // -1 none, 0-9 = Ctrl+digit (next wallpaper)
+        public static int HotkeyPrev = ConfigDefaults.HotkeyPrev;         // -1 none, 0-9 = Ctrl+digit (previous wallpaper)
 
         // UI language: "zh" / "en" / "ja". Empty string means "not chosen
         // yet" - the app then detects from the OS UI language on first run.
@@ -238,7 +269,7 @@ namespace WallpaperChanger
 
         // Colour scheme: light is the plain system look, dark repaints every
         // window from the palette in Theme.cs.
-        public static AppTheme ThemeMode = AppTheme.Light;
+        public static AppTheme ThemeMode = ConfigDefaults.ThemeMode;
 
         // Last window size, in 96-DPI logical units (0 = never resized, use
         // the designed size). Storing logical units means the window comes
@@ -252,7 +283,7 @@ namespace WallpaperChanger
         // 2 modified newest first, 3 oldest first, 4 largest first,
         // 5 smallest first. Out-of-range values fall back to 0 on load, so a
         // hand-edited ini cannot break the picker.
-        public static int PickerSort = 0;
+        public static int PickerSort = ConfigDefaults.PickerSort;
 
         // Manual wallpaper picker: the checked file set alone decides the mode.
         // When ManualPicked is non-empty, every forward switch (manual next,
@@ -273,8 +304,8 @@ namespace WallpaperChanger
         // Multi-monitor policy. display_mode: 0 shared, 1 independent;
         // display_update: 0 together, 1 sequential. The only valid sequential
         // state is independent, so Load() normalises contradictions to 0.
-        public static int DisplayMode = DisplayPolicy.Shared;
-        public static int DisplayUpdate = DisplayPolicy.Together;
+        public static int DisplayMode = ConfigDefaults.DisplayMode;
+        public static int DisplayUpdate = ConfigDefaults.DisplayUpdate;
 
         // Per-monitor resume cursor keyed by the shell monitor device path.
         // Only successful writes update it. Values are stored encoded so a
@@ -287,12 +318,32 @@ namespace WallpaperChanger
         public static string DisplayNext = "";
 
         // Per-monitor wallpaper-source bindings, independent mode only. One
-        // display_sources=<pct(monitorId)>|<pct(folder)> line per binding, the
-        // same repeatable shape as display_last=. A monitor with no entry
-        // follows the global pool (every enabled source), so an upgraded config
-        // keeps behaving exactly as before.
+        // display_sources=<pct(monitorId)>|<pct(source)> line per binding, the
+        // same repeatable shape as display_last=. A source is either a folder
+        // path or "cloud:<subscription id>" for an enabled cloud source. A
+        // monitor with no entry follows the global pool (every enabled source),
+        // so an upgraded config keeps behaving exactly as before.
+        public const string CloudBindingPrefix = "cloud:";
+
         public static Dictionary<string, List<string>> MonitorSources =
             new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        public static bool IsCloudBindingToken(string token)
+        {
+            return !string.IsNullOrEmpty(token)
+                && token.StartsWith(CloudBindingPrefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string CloudBindingToken(string sourceId)
+        {
+            return CloudBindingPrefix + (sourceId ?? "");
+        }
+
+        public static string CloudBindingId(string token)
+        {
+            if (!IsCloudBindingToken(token)) return "";
+            return token.Substring(CloudBindingPrefix.Length).Trim();
+        }
 
         public static List<string> GetMonitorSources(string monitorId)
         {
@@ -537,7 +588,7 @@ namespace WallpaperChanger
                 {
                     int n;
                     if (int.TryParse(v, out n) && n >= 0 && n <= 2) RotateOrder = n;
-                    else RotateOrder = 0;
+                    else RotateOrder = ConfigDefaults.RotateOrder;
                 }
                 else if (single.TryGetValue("random", out v))
                 {
@@ -567,14 +618,14 @@ namespace WallpaperChanger
                 }
                 else
                 {
-                    displayMode = DisplayPolicy.Shared;
+                    displayMode = ConfigDefaults.DisplayMode;
                 }
                 if (single.TryGetValue("display_update", out v) && int.TryParse(v, out displayUpdate))
                 {
                 }
                 else
                 {
-                    displayUpdate = DisplayPolicy.Together;
+                    displayUpdate = ConfigDefaults.DisplayUpdate;
                 }
                 DisplayPolicy.Normalize(ref displayMode, ref displayUpdate);
                 DisplayMode = displayMode;
@@ -631,23 +682,23 @@ namespace WallpaperChanger
                 if (single.TryGetValue("autostart_minimized", out v))
                     AutoStartMinimized = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
                 else
-                    AutoStartMinimized = true;
+                    AutoStartMinimized = ConfigDefaults.AutoStartMinimized;
                 if (single.TryGetValue("check_updates", out v)) CheckUpdates = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                 if (single.TryGetValue("aspect_aware", out v)) AspectAware = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                 if (single.TryGetValue("color_mode", out v)) ColorMode = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
-                else ColorMode = false;
+                else ColorMode = ConfigDefaults.ColorMode;
                 if (single.TryGetValue("color_slide", out v))
                     ColorSlide = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
                 else
-                    ColorSlide = false;
+                    ColorSlide = ConfigDefaults.ColorSlide;
                 if (single.TryGetValue("color_rhythm", out v))
                     ColorRhythm = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
                 else
-                    ColorRhythm = true;
+                    ColorRhythm = ConfigDefaults.ColorRhythm;
                 if (single.TryGetValue("color_dim", out v))
                     ColorDim = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
                 else
-                    ColorDim = true;
+                    ColorDim = ConfigDefaults.ColorDim;
                 if (single.TryGetValue("skip_version", out v))
                 {
                     string sv = v.Trim();
@@ -668,7 +719,7 @@ namespace WallpaperChanger
                 {
                     int n;
                     if (int.TryParse(v, out n) && n >= 0 && n <= 5) PickerSort = n;
-                    else PickerSort = 0;
+                    else PickerSort = ConfigDefaults.PickerSort;
                 }
                 if (single.TryGetValue("language", out v))
                 {
@@ -829,6 +880,40 @@ namespace WallpaperChanger
             }
             catch
             {
+                return false;
+            }
+        }
+
+        // Copy the freshly saved ini to the user's Downloads folder so the
+        // reset confirmation can offer "export a backup first" without any
+        // file dialog. Returns false and an empty path when anything fails.
+        public static bool ExportBackup(out string path)
+        {
+            path = "";
+            try
+            {
+                if (!Save()) return false;
+                string src = ConfigPath;
+                if (!File.Exists(src)) return false;
+                string profile = Environment.GetEnvironmentVariable("USERPROFILE");
+                string dir = "";
+                if (!string.IsNullOrEmpty(profile))
+                {
+                    string downloads = Path.Combine(profile, "Downloads");
+                    dir = Directory.Exists(downloads) ? downloads : profile;
+                }
+                if (string.IsNullOrEmpty(dir)) dir = AppPaths.DataDir;
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                string name = "WallpaperChanger-backup-"
+                    + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".ini";
+                string dest = Path.Combine(dir, name);
+                File.Copy(src, dest, true);
+                path = dest;
+                return true;
+            }
+            catch
+            {
+                path = "";
                 return false;
             }
         }

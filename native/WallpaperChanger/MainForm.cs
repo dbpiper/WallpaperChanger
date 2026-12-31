@@ -420,6 +420,7 @@ namespace WallpaperChanger
             BuildSourcesPage();
             BuildGeneralPage();
             BuildDisplayPage();
+            BuildSettingRegistry();
             pageVeil = new PageReveal();
             content.Controls.Add(pageVeil);
             ShowPage(0);
@@ -544,6 +545,7 @@ namespace WallpaperChanger
         {
             if (index < 0 || index >= pages.Count) return;
             if (index == 3 && monitors.Count < 2) index = 0;
+            HoverTip.HideAll();
             int previous = currentPage;
             currentPage = index;
             for (int i = 0; i < pages.Count; i++) pages[i].Visible = i == index;
@@ -837,10 +839,12 @@ namespace WallpaperChanger
             };
 
             CardPanel cardLook = CardText(page.AddCard(84), "gen.appearance", "gen.appearance.note");
-            cardLook.HeaderReservedWidth = LangColW + 16;
+            cardLookReset = cardLook;
+            cardLook.HeaderReservedWidth = LangColW + 52;
             SegmentedControl segTh = new SegmentedControl();
             segTh.Items = new string[] { Loc.T("gen.light"), Loc.T("gen.dark") };
             segTheme = cardLook.AddHeaderControl(segTh, LangColW, 34);
+            btnResetTheme = AddHeaderReset(cardLook, "general.theme");
             segTheme.SelectedIndexChanged += delegate
             {
                 if (loadingUi) return;
@@ -850,9 +854,11 @@ namespace WallpaperChanger
             };
 
             CardPanel cardLang = CardText(page.AddCard(84), "gen.language.title", "gen.language.note");
-            cardLang.HeaderReservedWidth = LangColW + 16;
+            cardLangReset = cardLang;
+            cardLang.HeaderReservedWidth = LangColW + 52;
 
             cmbLang = cardLang.AddHeaderControl(new KitDropdown(), LangColW, Theme.InputH);
+            btnResetLang = AddHeaderReset(cardLang, "general.language");
             cmbLang.Items = Loc.LanguageDisplayNames;
             // Leave "no selection": the real index comes from the saved
             // language in SyncLanguageCombo(). Selecting 0 unconditionally
@@ -866,8 +872,9 @@ namespace WallpaperChanger
             };
 
             cardAspect = CardText(page.AddCard(84), "gen.aspect.title", "gen.aspect.note");
-            cardAspect.HeaderReservedWidth = 64;
+            cardAspect.HeaderReservedWidth = 100;
             swAspectAware = cardAspect.AddHeaderControl(new ToggleSwitch(), Theme.SwitchW, Theme.SwitchH);
+            btnResetAspect = AddHeaderReset(cardAspect, "general.aspectAware");
             swAspectAware.CheckedChanged += delegate
             {
                 if (loadingUi) return;
@@ -884,8 +891,9 @@ namespace WallpaperChanger
             // three sibling options. While the master is off the plate and its
             // rows are hidden and the card collapses back to a single line.
             cardColor = CardText(page.AddCard(84), "gen.colormode.title", "gen.colormode.note");
-            cardColor.HeaderReservedWidth = 64;
+            cardColor.HeaderReservedWidth = 100;
             swColorMode = cardColor.AddHeaderControl(new ToggleSwitch(), Theme.SwitchW, Theme.SwitchH);
+            btnResetColorMode = AddHeaderReset(cardColor, "general.colorMode");
             swColorMode.CheckedChanged += delegate
             {
                 if (loadingUi) return;
@@ -930,6 +938,17 @@ namespace WallpaperChanger
             swColorSlide = colorSwitches[0];
             swColorRhythm = colorSwitches[1];
             swColorDim = colorSwitches[2];
+            string[] colorResetIds = { "general.colorSlide", "general.colorRhythm", "general.colorDim" };
+            ResetButton[] colorResets = new ResetButton[3];
+            for (int i = 0; i < 3; i++)
+            {
+                ResetButton rb = new ResetButton();
+                string id = colorResetIds[i];
+                rb.ResetRequested += delegate { ResetSettingById(id); };
+                colorResets[i] = rb;
+            }
+            btnResetColorRows = colorResets;
+            colorPlate.SetRowResets(colorResets, new bool[3]);
 
             CardPanel cardHk = CardText(page.AddCard(184), "rot.hotkeys.title", "rot.hotkeys.note");
 
@@ -983,6 +1002,20 @@ namespace WallpaperChanger
             cardCache.Visible = false;
 
             BuildUpdateCard(page);
+
+            cardReset = CardText(page.AddCard(180), "gen.reset.title", "gen.reset.note");
+            lblResetDiff = cardReset.AddChild(Txt(LabelStyle.Sub, true), 0, 2, 470, 26);
+            btnResetAll = cardReset.AddRightChild(new FlatButton(), 0, 190, Theme.BtnSmallH);
+            btnResetAll.Kind = BtnKind.Secondary;
+            btnResetAll.Compact = true;
+            btnResetAll.Click += delegate { ResetAllSettings(); };
+            lblResetDone = cardReset.AddChild(Txt(LabelStyle.Sub), 0, 44, 440, 24);
+            lblResetDone.Visible = false;
+            btnUndoReset = cardReset.AddRightChild(new FlatButton(), 40, 96, Theme.BtnSmallH);
+            btnUndoReset.Kind = BtnKind.Ghost;
+            btnUndoReset.Compact = true;
+            btnUndoReset.Visible = false;
+            btnUndoReset.Click += delegate { UndoResetAll(); };
         }
 
         // "Software update": one card that owns the whole check/download/
@@ -1005,9 +1038,10 @@ namespace WallpaperChanger
             btnUpdateCheck.Compact = true;
             btnUpdateCheck.Icon = IconKind.Rotate;
             btnUpdateCheck.Click += delegate { StartUpdateCheck(true); };
+            btnResetUpdate = AddHeaderReset(cardUpdate, "general.updateCheck");
             // The note must wrap before it reaches the Check button. Without
             // this the Japanese note ran underneath it and was clipped.
-            cardUpdate.HeaderReservedWidth = 136;
+            cardUpdate.HeaderReservedWidth = 172;
 
             lblUpdateCurrent = cardUpdate.AddChild(Txt(LabelStyle.Sub), 0, 1, 360, 20);
             lblUpdateAuto = cardUpdate.AddChild(Txt(LabelStyle.Cap, true), 446, 1, 190, 20);
@@ -1651,6 +1685,7 @@ namespace WallpaperChanger
             lblCfgPath.Text = ConfigPathText();
             lblAbout.Text = Loc.F("gen.about.line", Application.ProductVersion, SupportedFormats());
             RenderUpdateCard();
+            RefreshResetUi();
 
             miNext.Text = Loc.T("tray.next");
             miPrev.Text = Loc.T("tray.prev");
@@ -1792,6 +1827,7 @@ namespace WallpaperChanger
             ClearNotice();
             SyncLanguageCombo();
             ApplyTexts();
+            RefreshResetUi();
         }
 
         // Set the colour scheme and remember it right away - like the
@@ -1826,6 +1862,7 @@ namespace WallpaperChanger
                 ApplyTheme();
                 SyncThemeSeg();
             }
+            RefreshResetUi();
         }
 
         // Whole-window theme crossfade (see SetThemeMode). Every self-painted
@@ -2116,12 +2153,14 @@ namespace WallpaperChanger
             if (!ok)
             {
                 SetStatus(delegate { return Loc.T("status.savefail"); }, true);
+                RefreshResetUi();
                 return false;
             }
             if (restartTimer) RestartTimer();
             RefreshSourceSummary();
             SyncOverviewFacts();
             RefreshNowCard();
+            RefreshResetUi();
             return true;
         }
 
@@ -2186,6 +2225,7 @@ namespace WallpaperChanger
 
             int oi = Math.Min(Math.Max(Config.RotateOrder, 0), 2);
             if (cmbOrder.SelectedIndex != oi) cmbOrder.SelectedIndex = oi;
+            RefreshResetUi();
         }
 
         // Rebuild a dropdown's items for a new language, keeping whichever
@@ -2489,6 +2529,7 @@ namespace WallpaperChanger
             keyNext.Value = (Config.Hotkey >= 0 && Config.Hotkey <= 9) ? Config.Hotkey : -1;
             keyPrev.Value = (Config.HotkeyPrev >= 0 && Config.HotkeyPrev <= 9) ? Config.HotkeyPrev : -1;
             SyncThemeSeg();
+            RefreshResetUi();
         }
 
         private int IndexOfInterval(int minutes)
@@ -3808,6 +3849,7 @@ namespace WallpaperChanger
             {
                 footer.MainText = NextSwitchText();
             }
+            RefreshResetUi();
         }
 
         // The second run in the status bar: which pool is being rotated.

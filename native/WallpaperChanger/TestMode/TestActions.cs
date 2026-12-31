@@ -295,6 +295,14 @@ namespace WallpaperChanger
                     if (item.ValueKind != JsonValueKind.String)
                         return Error(422, "invalid_argument", "paths must be strings", "paths");
                     string p = item.GetString() ?? "";
+                    if (Config.IsCloudBindingToken(p))
+                    {
+                        CloudSourceConfig cs = Config.FindCloudSource(Config.CloudBindingId(p));
+                        if (cs == null || !cs.Enabled)
+                            return Error(422, "unknown_source", "not an enabled wallpaper source", "paths");
+                        paths.Add(Config.CloudBindingToken(cs.Id));
+                        continue;
+                    }
                     string match = null;
                     foreach (string f in enabled)
                     {

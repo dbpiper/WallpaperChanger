@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -562,6 +562,15 @@ namespace WallpaperChanger
 
         public int Pad { get { return pad; } set { pad = value; Invalidate(); } }
 
+        // Row differs from its defaults: paint the 3px accent bar on the left
+        // of the row (Settings reset affordance).
+        private bool rowModified;
+        public bool RowModified
+        {
+            get { return rowModified; }
+            set { if (rowModified == value) return; rowModified = value; Invalidate(); }
+        }
+
         // Title and note wrap, so changing their text changes HeaderPx, which
         // moves Body - i.e. the coordinates every placed child is built from.
         // Repainting alone left those children where the PREVIOUS text put them:
@@ -959,6 +968,15 @@ namespace WallpaperChanger
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Gfx.FillRound(g, r, rad, Theme.Surface);
             Gfx.StrokeRound(g, r, rad, Theme.Border, 1f);
+
+            if (rowModified)
+            {
+                float bw = Math.Max(2f, Gfx.S(this, 3));
+                float bx = Gfx.S(this, 6);
+                float by = p + 2f;
+                float bh = Math.Max(4f, Height - p * 2f - 4f);
+                Gfx.FillRound(g, new RectangleF(bx, by, bw, bh), bw / 2f, Theme.Accent);
+            }
 
             if (HasHeader)
             {
@@ -2084,6 +2102,7 @@ namespace WallpaperChanger
         private void Open(bool passive = false)
         {
             if (itemList.Count == 0) return;
+            HoverTip.HideAll();
             ListForm f = new ListForm(this);
             f.UiaPassive = passive;
             f.PassiveOpen = passive;
@@ -2959,21 +2978,49 @@ namespace WallpaperChanger
     }
 
     // Borderless, non-activating hover hint. The Shim ToolTip stores captions
-    // but has no popup, so this is painted by us. It is anchored to the
-    // rectangle the caller passes (a row or a whole card), never to the
-    // pointer: centred under that rect, flipped above when there is no room
-    // below, clamped into the working area. Asking again with the same anchor
-    // and text while the hint is up does nothing, so moving the mouse inside
-    // one row never makes the box twitch. Shown and dismissed with a 300 ms
-    // window-alpha fade on a layered window.
+    // but has no popup, so this is painted by us. Anchored to the rectangle the
+    // caller passes (a row, card or control), never to the pointer: it sits
+    // below that rect with an 8px gap, flips above when there is no room and
+    // clamps into the working area. It only appears after the pointer has
+    // rested for the system hover time; moving beyond the drag threshold
+    // restarts the wait. Long text wraps at an explicit 360px column. One
+    // tooltip exists per window at a time; mouse down, wheel, key presses,
+    // page switches, modal dialogs and host moves/deactivation hide it at once,
+    // and a watchdog guarantees the fade-out can never leave it on screen.
     internal class HoverTip : Form, IMotionHost
     {
-        private const int FadeMs = 300;
+        private const int FadeInMs = 160;
+        private const int FadeOutMs = 140;
+        private const int WrapDesignW = 360;
+        private const int LongChars = 48;
+        private const int PadXDesign = 8;
+        private const int PadYDesign = 4;
+        private const int RadiusDesign = 8;
+        private const int GapDesign = 8;
+        private const int ShadowDesign = 5;
+        private const uint SPI_GETMOUSEHOVERTIME = 0x0066;
+        private const int SM_CXDRAG = 68;
+        private const int SM_CYDRAG = 69;
+
+        [DllImport("user32.dll")]
+        private static extern bool SystemParametersInfo(uint action, uint param, out int value, uint winIni);
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int index);
+
+        private static readonly List<HoverTip> live = new List<HoverTip>();
+        private static HoverTip active;
+
         private string text = "";
         private string lastText = "";
         private Rectangle lastAnchor;
         private bool hasAnchor;
         private bool fadingOut;
+        private bool pending;
+        private Point stablePos;
+        private int stableSince;
+        private int fadeStarted;
+        private System.Windows.Forms.Timer watch;
+        private Form attachedForm;
         private readonly MotionValue alpha = new MotionValue(0f);
 
         public HoverTip()
@@ -2985,6 +3032,7 @@ namespace WallpaperChanger
             UiaPassive = true;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            live.Add(this);
         }
 
         // Layered so the alpha fade is a window attribute, and click-through so
@@ -3000,34 +3048,174 @@ namespace WallpaperChanger
             }
         }
 
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.ToolTip);
+            i.Name = text ?? "";
+            return i;
+        }
+
+        // Every transient hint goes away immediately on user input or when a
+        // menu / modal dialog opens.
+        internal static void HideAll()
+        {
+            if (live.Count == 0) return;
+            HoverTip[] snap = live.ToArray();
+            for (int i = 0; i < snap.Length; i++)
+            {
+                try { snap[i].ForceHide(); } catch { }
+            }
+        }
+
         public void ShowHint(string value, Rectangle anchor, Control dpiFrom)
         {
             text = value ?? "";
-            // The hint is yet unparented: before it is shown its DeviceDpi is a
-            // flat 96 and Gfx.S would lay it out at 96 dpi, which then clips the
-            // text once Windows moves the window onto the real monitor. Take
-            // the scaling from the control the hint belongs to instead.
+            if (text.Length == 0) { HideHint(); return; }
             if (dpiFrom != null && dpiFrom.DeviceDpi > 0) SetDeviceDpi(dpiFrom.DeviceDpi);
-            if (Visible && !fadingOut && hasAnchor && anchor == lastAnchor && text == lastText) return;
-            Font f = Theme.UiFont(this, Theme.FsCap);
-            Size measured = TextRenderer.MeasureText(text, f, new Size(Gfx.S(this, 260), 0),
-                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-            int padX = Gfx.S(this, 10), padY = Gfx.S(this, 7);
-            int w = measured.Width + padX * 2 + Gfx.S(this, 2);
-            int h = measured.Height + padY * 2 + Gfx.S(this, 2);
-            Rectangle wa = Screen.FromRectangle(anchor).WorkingArea;
-            int gap = Gfx.S(this, 6);
-            int x = anchor.Left + (anchor.Width - w) / 2;
-            if (x < wa.Left) x = wa.Left;
-            if (x + w > wa.Right) x = wa.Right - w;
-            if (x < wa.Left) x = wa.Left;
-            int y = anchor.Bottom + gap;
-            if (y + h > wa.Bottom) y = anchor.Top - h - gap;
-            if (y < wa.Top) y = wa.Top;
-            if (y + h > wa.Bottom) y = wa.Bottom - h;
-            Bounds = new Rectangle(x, y, w, h);
+            AttachForm(dpiFrom != null ? dpiFrom.FindForm() : null);
+            bool same = hasAnchor && anchor == lastAnchor && text == lastText;
             lastAnchor = anchor;
             lastText = text;
+            if (Visible && !fadingOut && same && alpha.Value >= 0.999f) return;
+            HideOthers();
+
+            if (Visible || Program.DiagnosticRun)
+            {
+                pending = false;
+                Present();
+                return;
+            }
+            // Rest until the system hover time before showing; the tick below
+            // restarts the wait whenever the pointer moves beyond drag tolerance.
+            Win32.POINT p;
+            stablePos = Win32.GetCursorPos(out p) ? new Point(p.X, p.Y) : Point.Empty;
+            stableSince = Environment.TickCount;
+            pending = true;
+            EnsureWatch();
+        }
+
+        public void HideHint()
+        {
+            pending = false;
+            if (!Visible)
+            {
+                StopWatchIfIdle();
+                return;
+            }
+            if (fadingOut) return;
+            if (Motion.Reduced)
+            {
+                ForceHide();
+                return;
+            }
+            fadingOut = true;
+            fadeStarted = Environment.TickCount;
+            if (alpha.To(0f, FadeOutMs, MotionEase.Linear)) Motion.Pump(this);
+            else ForceHide();
+            EnsureWatch();
+        }
+
+        private static int HoverDelayMs()
+        {
+            int t = 400;
+            try { if (!SystemParametersInfo(SPI_GETMOUSEHOVERTIME, 0, out t, 0)) t = 400; }
+            catch { t = 400; }
+            if (t < 100) t = 100;
+            if (t > 2000) t = 2000;
+            return t;
+        }
+
+        private static int DragThreshold()
+        {
+            int a = 4;
+            try
+            {
+                int x = GetSystemMetrics(SM_CXDRAG);
+                int y = GetSystemMetrics(SM_CYDRAG);
+                a = Math.Max(x, y);
+            }
+            catch { }
+            return a < 3 ? 3 : a;
+        }
+
+        private void EnsureWatch()
+        {
+            if (watch == null)
+            {
+                watch = new System.Windows.Forms.Timer();
+                watch.Interval = 30;
+                watch.Tick += delegate { OnWatchTick(); };
+            }
+            if (!watch.Enabled) watch.Start();
+        }
+
+        private void StopWatchIfIdle()
+        {
+            if (watch != null && !pending && !fadingOut && watch.Enabled) watch.Stop();
+        }
+
+        private void OnWatchTick()
+        {
+            if (pending)
+            {
+                Win32.POINT p;
+                Point cur = Win32.GetCursorPos(out p) ? new Point(p.X, p.Y) : stablePos;
+                int thr = DragThreshold();
+                if (Math.Abs(cur.X - stablePos.X) > thr || Math.Abs(cur.Y - stablePos.Y) > thr)
+                {
+                    stablePos = cur;
+                    stableSince = Environment.TickCount;
+                }
+                else if (unchecked(Environment.TickCount - stableSince) >= HoverDelayMs())
+                {
+                    Form f = attachedForm;
+                    if (f != null && (f.IsDisposed || !f.Visible || !f.Enabled
+                        || f.WindowState == FormWindowState.Minimized))
+                    {
+                        ForceHide();
+                        return;
+                    }
+                    pending = false;
+                    Present();
+                }
+            }
+            if (fadingOut && unchecked(Environment.TickCount - fadeStarted) > FadeOutMs + 250)
+            {
+                ForceHide();
+            }
+            StopWatchIfIdle();
+        }
+
+        private void Present()
+        {
+            if (text.Length == 0) return;
+            if (active != null && !ReferenceEquals(active, this)) active.ForceHide();
+            active = this;
+            Font f = Theme.UiFont(this, Theme.FsCardNote);
+            int maxW = Gfx.S(this, WrapDesignW);
+            Size one = TextRenderer.MeasureText(text, f, new Size(10000, 0),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            bool longText = text.Length > LongChars || one.Width > maxW;
+            Size measured = longText
+                ? TextRenderer.MeasureText(text, f, new Size(maxW, 0),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix)
+                : one;
+            int padX = Gfx.S(this, PadXDesign), padY = Gfx.S(this, PadYDesign);
+            int cardW = Math.Max(1, measured.Width) + padX * 2;
+            int cardH = Math.Max(1, measured.Height) + padY * 2;
+            int shadow = Gfx.S(this, ShadowDesign);
+            int drop = Math.Max(1, shadow / 2);
+            int gap = Gfx.S(this, GapDesign);
+            Rectangle wa = Screen.FromRectangle(lastAnchor).WorkingArea;
+            int cardX = lastAnchor.Left + (lastAnchor.Width - cardW) / 2;
+            if (cardX + cardW > wa.Right) cardX = wa.Right - cardW;
+            if (cardX < wa.Left) cardX = wa.Left;
+            int cardY = lastAnchor.Bottom + gap;
+            if (cardY + cardH > wa.Bottom) cardY = lastAnchor.Top - gap - cardH;
+            if (cardY + cardH > wa.Bottom) cardY = wa.Bottom - cardH;
+            if (cardY < wa.Top) cardY = wa.Top;
+            Bounds = new Rectangle(cardX - shadow, cardY - shadow,
+                cardW + shadow * 2, cardH + shadow * 2 + drop);
             hasAnchor = true;
             fadingOut = false;
             if (!Visible)
@@ -3038,33 +3226,63 @@ namespace WallpaperChanger
                 Show();
             }
             if (Motion.Reduced) alpha.Snap(1f);
-            else if (alpha.To(1f, FadeMs, MotionEase.OutCubic)) Motion.Pump(this);
+            else if (alpha.To(1f, FadeInMs, MotionEase.OutCubic)) Motion.Pump(this);
             ApplyAlpha();
             Invalidate();
         }
 
-        public void HideHint()
+        private void ForceHide()
         {
-            if (!Visible) return;
-            if (fadingOut) return;
-            if (Motion.Reduced)
-            {
-                FinishHide();
-                return;
-            }
-            fadingOut = true;
-            if (alpha.To(0f, FadeMs, MotionEase.Linear)) Motion.Pump(this);
-            else FinishHide();
-        }
-
-        private void FinishHide()
-        {
+            pending = false;
             fadingOut = false;
             hasAnchor = false;
+            if (watch != null && watch.Enabled) watch.Stop();
             if (alpha.Active) alpha.Snap(0f);
             Motion.Forget(this);
+            if (IsHandleCreated) ApplyAlpha();
             if (Visible) Hide();
+            DetachForm();
+            if (ReferenceEquals(active, this)) active = null;
         }
+
+        private void HideOthers()
+        {
+            if (live.Count == 0) return;
+            HoverTip[] snap = live.ToArray();
+            for (int i = 0; i < snap.Length; i++)
+            {
+                if (ReferenceEquals(snap[i], this)) continue;
+                try { snap[i].ForceHide(); } catch { }
+            }
+        }
+
+        private void AttachForm(Form f)
+        {
+            if (ReferenceEquals(attachedForm, f)) return;
+            DetachForm();
+            attachedForm = f;
+            if (f == null) return;
+            f.Deactivate += HostStateChanged;
+            f.VisibleChanged += HostStateChanged;
+            f.LocationChanged += HostStateChanged;
+            f.Resize += HostStateChanged;
+            f.FormClosing += HostClosing;
+        }
+
+        private void DetachForm()
+        {
+            Form f = attachedForm;
+            if (f == null) return;
+            attachedForm = null;
+            f.Deactivate -= HostStateChanged;
+            f.VisibleChanged -= HostStateChanged;
+            f.LocationChanged -= HostStateChanged;
+            f.Resize -= HostStateChanged;
+            f.FormClosing -= HostClosing;
+        }
+
+        private void HostStateChanged(object sender, EventArgs e) { ForceHide(); }
+        private void HostClosing(object sender, FormClosingEventArgs e) { ForceHide(); }
 
         private void ApplyAlpha()
         {
@@ -3079,10 +3297,15 @@ namespace WallpaperChanger
             ApplyAlpha();
             if (!live)
             {
-                if (fadingOut) FinishHide();
+                if (fadingOut) ForceHide();
                 return false;
             }
-            if (!fadingOut && alpha.Value >= 0.999f && !alpha.Active) return false;
+            if (fadingOut && !alpha.Active)
+            {
+                ForceHide();
+                return false;
+            }
+            if (!fadingOut && !alpha.Active && alpha.Value >= 0.999f) return false;
             return true;
         }
 
@@ -3091,14 +3314,382 @@ namespace WallpaperChanger
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.FormBack);
-            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            float rad = Gfx.S(this, 6);
-            Gfx.FillRound(g, r, rad, Theme.Surface);
-            Gfx.StrokeRound(g, r, rad, Theme.Border, 1f);
-            Gfx.Text(g, text, Theme.UiFont(this, Theme.FsCap), Theme.Fore,
-                new Rectangle(Gfx.S(this, 10), Gfx.S(this, 7),
-                    Width - Gfx.S(this, 20), Height - Gfx.S(this, 14)),
+            int m = Gfx.S(this, ShadowDesign);
+            int drop = Math.Max(1, m / 2);
+            RectangleF card = new RectangleF(m, m, Math.Max(1, Width - 2 * m),
+                Math.Max(1, Height - 2 * m - drop));
+            float rad = Gfx.S(this, RadiusDesign);
+            // Light elevation shadow in the form's own wall colour, then the
+            // overlay card: 8px corner radius, menu surface, hairline border.
+            Gfx.FillRound(g, new RectangleF(m - 2, m + drop, card.Width + 4, card.Height + drop),
+                rad + 2, Gfx.Mix(Theme.FormBack, Color.Black, 0.06f));
+            Gfx.FillRound(g, new RectangleF(m - 1, m + 1, card.Width + 2, card.Height + drop - 1),
+                rad + 1, Gfx.Mix(Theme.FormBack, Color.Black, 0.14f));
+            Gfx.FillRound(g, card, rad, Theme.MenuBack);
+            Gfx.StrokeRound(g, card, rad, Theme.Border, 1f);
+            int padX = Gfx.S(this, PadXDesign), padY = Gfx.S(this, PadYDesign);
+            Gfx.Text(g, text, Theme.UiFont(this, Theme.FsCardNote), Theme.MenuFore,
+                new Rectangle((int)card.X + padX, (int)card.Y + padY,
+                    Math.Max(1, (int)card.Width - padX * 2),
+                    Math.Max(1, (int)card.Height - padY * 2)),
                 Gfx.LeftTop);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                live.Remove(this);
+                if (ReferenceEquals(active, this)) active = null;
+                DetachForm();
+                if (watch != null)
+                {
+                    try { watch.Stop(); watch.Dispose(); } catch { }
+                    watch = null;
+                }
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    // ---- setting row reset affordance -----------------------------------
+
+    // Small circular-arrow button for a setting row. It stays transparent
+    // until the row is hovered or the button focused, keeps its Tab stop and
+    // UIA entry at all times, explains itself with a hover tip and offers the
+    // reset menu on right click / Shift+F10.
+    internal sealed class ResetButton : Control, IThemed, IMotionHost
+    {
+        private bool shown;
+        private bool hover;
+        private bool down;
+        private readonly MotionValue hoverT = new MotionValue(0f);
+        private HoverTip tip;
+
+        public string TipText = "";
+        public string DefaultWords = "";
+        public string RowTitle = "";
+        public event EventHandler ResetRequested;
+
+        public ResetButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            TabStop = true;
+            Cursor = Cursors.Hand;
+        }
+
+        public bool Hovered { get { return hover; } }
+
+        public void ApplyTheme() { Invalidate(); }
+
+        // Unmodified rows carry no reset button at all: hiding the control takes
+        // it out of the Tab order and the UIA tree as well as off the paint.
+        public void SetAvailable(bool value)
+        {
+            if (Visible == value) return;
+            Visible = value;
+            if (!value)
+            {
+                shown = false;
+                hover = false;
+                down = false;
+                HideTip();
+            }
+            Invalidate();
+        }
+
+        public void SetShown(bool value)
+        {
+            if (shown == value) return;
+            shown = value;
+            if (!shown && !hover && !Focused)
+            {
+                down = false;
+                HideTip();
+            }
+            Invalidate();
+        }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.Button);
+            i.Name = string.IsNullOrEmpty(TipText) ? (AccessibleName ?? "") : TipText;
+            i.HelpText = AccessibleDescription ?? "";
+            i.Patterns = UiaPatterns.Invoke;
+            i.Enabled = Enabled;
+            i.KeyboardFocusable = Enabled && Visible && TabStop;
+            return i;
+        }
+
+        internal override bool UiaInvokeAction()
+        {
+            if (!Enabled) return false;
+            if (CanFocus) Focus();
+            RaiseReset();
+            return true;
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            hover = true;
+            if (hoverT.To(1f, 140f, MotionEase.OutCubic)) Motion.Pump(this);
+            ShowTip();
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hover = false;
+            down = false;
+            HideTip();
+            Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (!Enabled) return;
+            Focus();
+            if (e.Button == MouseButtons.Right)
+            {
+                ShowMenu(true);
+                return;
+            }
+            if (e.Button == MouseButtons.Left)
+            {
+                down = true;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (!down) return;
+            down = false;
+            Invalidate();
+            if (Enabled && ClientRectangle.Contains(e.Location)) RaiseReset();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (!Enabled) return;
+            if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
+            {
+                RaiseReset();
+                e.Handled = true;
+            }
+            else if (e.Shift && e.KeyCode == Keys.F10)
+            {
+                ShowMenu(false);
+                e.Handled = true;
+            }
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Invalidate();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            down = false;
+            Invalidate();
+        }
+
+        private void RaiseReset()
+        {
+            EventHandler h = ResetRequested;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        private void ShowTip()
+        {
+            if (string.IsNullOrEmpty(TipText)) return;
+            if (tip == null) tip = new HoverTip();
+            tip.ShowHint(TipText, RectangleToScreen(ClientRectangle), this);
+        }
+
+        private void HideTip()
+        {
+            if (tip != null) tip.HideHint();
+        }
+
+        private void ShowMenu(bool atPointer)
+        {
+            if (string.IsNullOrEmpty(DefaultWords)) return;
+            HoverTip.HideAll();
+            string item = Loc.F("gen.reset.menu", DefaultWords);
+            Point at;
+            if (atPointer)
+            {
+                Win32.POINT p;
+                at = Win32.GetCursorPos(out p) ? new Point(p.X, p.Y) : RectangleToScreen(ClientRectangle).Location;
+            }
+            else
+            {
+                Rectangle r = RectangleToScreen(ClientRectangle);
+                at = new Point(r.Left, r.Bottom + Gfx.S(this, 4));
+            }
+            ResetMenuForm menu = new ResetMenuForm(item, delegate { RaiseReset(); });
+            menu.ShowMenu(at, this);
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = hoverT.Step(now);
+            if (live) Invalidate();
+            return live;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && tip != null)
+            {
+                try { tip.Dispose(); } catch { }
+                tip = null;
+            }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent) { }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
+            if (!Visible) return;
+            bool visible = shown || hover || down || Focused;
+            if (!visible) return;
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float rad = Gfx.S(this, Theme.RadBtnSm);
+            if (down || hover)
+                Gfx.FillRound(g, r, rad, down ? Theme.Subtle : Theme.Hover);
+            Color ink = hover || Focused ? Theme.Accent : Theme.MutedStrong;
+            int icon = Gfx.S(this, 15);
+            IconPainter.Draw(g, IconKind.Rotate,
+                new RectangleF((Width - icon) / 2f, (Height - icon) / 2f, icon, icon),
+                ink, 1.8f);
+            if (InputMode.Keyboard && Focused) Gfx.FocusRing(g, r, rad, this);
+        }
+    }
+
+    // One-item self-painted popup for the reset row menu: it writes the
+    // default value right in the item ("Reset to default: On") so the user
+    // knows what clicking returns to before committing.
+    internal sealed class ResetMenuForm : Form, IThemed
+    {
+        private readonly string item;
+        private readonly Action chosen;
+        private bool hover;
+        private int openedAt;
+
+        public ResetMenuForm(string itemText, Action onChosen)
+        {
+            item = itemText ?? "";
+            chosen = onChosen;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            KeyPreview = true;
+            AutoScaleMode = AutoScaleMode.None;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public void ShowMenu(Point at, Control dpiFrom)
+        {
+            int dpi = dpiFrom != null && dpiFrom.DeviceDpi > 0 ? dpiFrom.DeviceDpi : 96;
+            SetDeviceDpi(dpi);
+            Font f = Theme.UiFont(this, Theme.FsSub);
+            Size m = TextRenderer.MeasureText(item, f, new Size(10000, 0),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            int padX = Gfx.S(this, 12), h = Gfx.S(this, 34);
+            int w = m.Width + padX * 2;
+            Rectangle wa = Screen.FromPoint(at).WorkingArea;
+            int x = at.X, y = at.Y;
+            if (x + w > wa.Right) x = wa.Right - w;
+            if (x < wa.Left) x = wa.Left;
+            if (y + h > wa.Bottom) y = at.Y - h;
+            if (y < wa.Top) y = wa.Top;
+            Bounds = new Rectangle(x, y, w, h);
+            Show();
+            Activate();
+            openedAt = Environment.TickCount;
+        }
+
+        public void ApplyTheme() { Invalidate(); }
+
+        internal override UiaInfo UiaDescribe()
+        {
+            UiaInfo i = new UiaInfo(UiaControlType.MenuItem);
+            i.Name = item;
+            i.Patterns = UiaPatterns.Invoke;
+            i.Enabled = Enabled;
+            return i;
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (unchecked(Environment.TickCount - openedAt) < 200) return;
+            Close();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool now = ClientRectangle.Contains(e.Location);
+            if (now != hover) { hover = now; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && ClientRectangle.Contains(e.Location)) Choose();
+            else Close();
+        }
+
+        protected override bool ProcessDialogKey(Keys keyData)
+        {
+            Keys code = keyData & Keys.KeyCode;
+            if (code == Keys.Escape) { Close(); return true; }
+            if (code == Keys.Enter || code == Keys.Space) { Choose(); return true; }
+            return base.ProcessDialogKey(keyData);
+        }
+
+        private void Choose()
+        {
+            Action c = chosen;
+            Close();
+            if (c != null) c();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent) { }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Theme.FormBack);
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float rad = Gfx.S(this, Theme.RadInput);
+            Gfx.FillRound(g, r, rad, Theme.MenuBack);
+            Gfx.StrokeRound(g, r, rad, Theme.Border, 1f);
+            if (hover)
+                Gfx.FillRound(g, new RectangleF(3f, 3f, Width - 6f, Height - 6f),
+                    Gfx.S(this, Theme.RadInput), Theme.MenuHover);
+            Gfx.Text(g, item, Theme.UiFont(this, Theme.FsSub), Theme.MenuFore,
+                new Rectangle(Gfx.S(this, 12), 0, Math.Max(0, Width - Gfx.S(this, 24)), Height),
+                Gfx.LeftMid);
         }
     }
 
@@ -5817,6 +6408,8 @@ namespace WallpaperChanger
         private KitLabel[] titles;
         private KitLabel[] notes;
         private ToggleSwitch[] switches;
+        private ResetButton[] resets;
+        private bool[] rowModified;
 
         public GroupPlate()
         {
@@ -5840,6 +6433,31 @@ namespace WallpaperChanger
             LayoutRows();
         }
 
+        public void SetRowResets(ResetButton[] rowResets, bool[] modified)
+        {
+            resets = rowResets;
+            rowModified = modified;
+            if (resets != null)
+            {
+                for (int i = 0; i < resets.Length; i++)
+                    if (resets[i] != null) Controls.Add(resets[i]);
+            }
+            LayoutRows();
+        }
+
+        public ResetButton ResetAt(int i)
+        {
+            return resets != null && i >= 0 && i < resets.Length ? resets[i] : null;
+        }
+
+        public void ApplyResetState(int i, bool modified)
+        {
+            if (rowModified == null || i < 0 || i >= rowModified.Length) return;
+            if (rowModified[i] == modified) return;
+            rowModified[i] = modified;
+            Invalidate();
+        }
+
         // Design coordinates scaled to the live DPI: rows are 48 tall, text
         // starts 18 in from the left, switches end 18 from the right and the
         // text column stops short of them.
@@ -5849,13 +6467,18 @@ namespace WallpaperChanger
             int pad = Gfx.S(this, Pad);
             int swW = Gfx.S(this, Theme.SwitchW);
             int swH = Gfx.S(this, Theme.SwitchH);
-            int textW = Math.Max(0, Width - pad * 2 - swW - Gfx.S(this, RowGap));
+            int resetW = resets != null ? Gfx.S(this, 24) : 0;
+            int resetGap = resets != null ? Gfx.S(this, 6) : 0;
+            int textW = Math.Max(0, Width - pad * 2 - swW - Gfx.S(this, RowGap) - resetW - resetGap);
             for (int i = 0; i < titles.Length; i++)
             {
                 int top = Gfx.S(this, i * RowH);
                 titles[i].SetBounds(pad, top + Gfx.S(this, 7), textW, Gfx.S(this, 18));
                 notes[i].SetBounds(pad, top + Gfx.S(this, 26), textW, Gfx.S(this, 16));
-                switches[i].SetBounds(Width - pad - swW, top + Gfx.S(this, 8), swW, swH);
+                int swX = Width - pad - swW;
+                switches[i].SetBounds(swX, top + Gfx.S(this, 8), swW, swH);
+                if (resets != null && resets[i] != null)
+                    resets[i].SetBounds(swX - resetGap - resetW, top + Gfx.S(this, 12), resetW, Gfx.S(this, 24));
             }
         }
 
@@ -5881,6 +6504,17 @@ namespace WallpaperChanger
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Gfx.FillRound(g, r, Gfx.S(this, Theme.RadInput), Theme.InputBack);
             Gfx.StrokeRound(g, r, Gfx.S(this, Theme.RadInput), Theme.Border, 1f);
+            if (rowModified != null)
+            {
+                float bw = Math.Max(2f, Gfx.S(this, 3));
+                for (int i = 0; i < rowModified.Length && i < titles.Length; i++)
+                {
+                    if (!rowModified[i]) continue;
+                    int top = Gfx.S(this, i * RowH);
+                    Gfx.FillRound(g, new RectangleF(Gfx.S(this, 5), top + Gfx.S(this, 9),
+                        bw, Math.Max(4f, Gfx.S(this, RowH - 18))), bw / 2f, Theme.Accent);
+                }
+            }
         }
     }
 

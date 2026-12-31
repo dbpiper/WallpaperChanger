@@ -255,6 +255,7 @@ namespace System.Windows.Forms
             }
             if (ownerF == this) ownerF = null;
             if (ownerF != null) ownerForm = ownerF;
+            WallpaperChanger.HoverTip.HideAll();
 
             if (ownerF != null) ownerF.Enabled = false;
             bool prevTopMost = TopMost;
@@ -576,9 +577,44 @@ namespace System.Windows.Forms
                     if (formBorderStyle == FormBorderStyle.FixedToolWindow ||
                         formBorderStyle == FormBorderStyle.SizableToolWindow) ex |= Win32.WS_EX_TOOLWINDOW;
                     cp.ExStyle = ex;
+
+                    // Focus window: a borderless modal dialog is created from a
+                    // class that carries CS_DROPSHADOW, so Windows draws the
+                    // elevation shadow around it. The main window and the
+                    // transient popups keep the plain class and stay flat.
+                    if (wasShownModal && formBorderStyle == FormBorderStyle.None)
+                    {
+                        EnsureFocusWindowClass();
+                        cp.ClassName = FocusWindowClassName;
+                    }
                 }
                 return cp;
             }
+        }
+
+        private const string FocusWindowClassName = "WallpaperChangerFocusWindow";
+        private static bool focusWindowClassRegistered;
+        private static Win32.WndProcDelegate focusWindowProc;
+
+        private static void EnsureFocusWindowClass()
+        {
+            if (focusWindowClassRegistered) return;
+            focusWindowProc = new Win32.WndProcDelegate(Win32.DefWindowProcW);
+            Win32.WNDCLASSEXW wc = new Win32.WNDCLASSEXW();
+            wc.cbSize = (uint)Marshal.SizeOf(typeof(Win32.WNDCLASSEXW));
+            wc.style = Win32.CS_DROPSHADOW | Win32.CS_DBLCLKS;
+            wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(focusWindowProc);
+            wc.hInstance = Win32.GetModuleHandleW(null);
+            wc.hCursor = Win32.LoadCursorW(IntPtr.Zero, (IntPtr)32512);
+            wc.hbrBackground = IntPtr.Zero;
+            wc.lpszClassName = FocusWindowClassName;
+            ushort atom = Win32.RegisterClassExW(ref wc);
+            if (atom == 0)
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (err != 1410) throw new InvalidOperationException("RegisterClassExW failed: " + err);
+            }
+            focusWindowClassRegistered = true;
         }
 
         protected override void WndProc(ref Message m)

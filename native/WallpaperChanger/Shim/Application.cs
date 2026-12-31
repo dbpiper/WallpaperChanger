@@ -277,6 +277,7 @@ namespace System.Windows.Forms
 
             if (msg.message == Win32.WM_QUIT) { exitRequested = true; return false; }
 
+            HideHintsForInput(msg.message);
             bool filtered = false;
             try { filtered = FilterMessage(ref msg); }
             catch { }
@@ -336,6 +337,7 @@ namespace System.Windows.Forms
             while (Win32.PeekMessageW(out msg, IntPtr.Zero, 0, 0, Win32.PM_REMOVE))
             {
                 if (msg.message == Win32.WM_QUIT) { exitRequested = true; break; }
+                HideHintsForInput(msg.message);
                 bool filtered = false;
                 try { filtered = FilterMessage(ref msg); }
                 catch { }
@@ -362,6 +364,19 @@ namespace System.Windows.Forms
                 DrainPostedInvokes();
             }
             DrainPostedInvokes();
+        }
+
+        // A hover hint never survives a click, wheel turn or key press: it goes
+        // away before the message reaches the control, so no handler has to
+        // remember to dismiss it.
+        private static void HideHintsForInput(uint message)
+        {
+            if (message != Win32.WM_LBUTTONDOWN && message != Win32.WM_RBUTTONDOWN
+                && message != Win32.WM_MBUTTONDOWN && message != Win32.WM_MOUSEWHEEL
+                && message != Win32.WM_KEYDOWN && message != Win32.WM_SYSKEYDOWN
+                && message != 0x00A1u && message != 0x00A4u) return;
+            try { WallpaperChanger.HoverTip.HideAll(); }
+            catch { }
         }
 
         internal static void RunModalLoop(Form form)

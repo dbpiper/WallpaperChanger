@@ -277,6 +277,70 @@ class DisplaySourcesTests(unittest.TestCase):
             self.assertTrue(seen0 & {"s1.png", "s2.png"}, seen0)
             self.assertEqual(seen1, {"s1.png", "s2.png"})
 
+    def test_cloud_source_can_be_bound_per_display(self):
+        root = self._fixture_root()
+        local = root / "local"
+        h.make_png(local / "l1.png", 400, 300, (200, 40, 40))
+        h.make_png(local / "l2.png", 400, 300, (210, 60, 60))
+        cloud_dir = root / "cloud"
+        colors = [(20, 80, 200), (40, 160, 60), (220, 180, 30)]
+        items = []
+        for i, color in enumerate(colors, 1):
+            p = h.make_png(cloud_dir / f"c{i}.png", 1920, 1080, color)
+            items.append({
+                "id": f"c{i}",
+                "title": f"Cloud {i}",
+                "author": "Tester",
+                "licenseName": "CC0",
+                "path": str(p),
+                "width": 1920,
+                "height": 1080,
+                "published": f"2026-01-{i:02d}T00:00:00Z",
+            })
+        seed = self._seed([
+            "folder=" + str(local),
+            "rotation_paused=1",
+            "style=Fill",
+            "rotate_order=0",
+            "display_mode=1",
+            "display_update=0",
+        ])
+        with h.TestProcess(seed_text=seed, fixtures_dir=root) as tp:
+            self._wait_sources(tp, 1)
+            self._ok(tp.action("simulate.cloud", {"kind": "commons", "items": items}))
+            sub = self._ok(tp.action("cloud.subscribe", {"kind": "commons"}))
+            sid = sub["action"]["result"]["id"]
+            token = "cloud:" + sid
+            st = h.poll_state(
+                tp,
+                lambda j: j["cloud"]["sources"]
+                and j["cloud"]["sources"][0]["id"] == sid
+                and j["cloud"]["sources"][0]["freshCount"] >= 2,
+                timeout=25,
+            )
+            self.assertEqual(st.status, 200, st.raw)
+            self._ok(tp.action("simulate.monitors", {"count": 2}))
+            j = self._ok(tp.action("display.setSources", {
+                "monitor": "mock-display-1", "paths": [token]}))
+            rows = j["state"]["displays"]["items"]
+            self.assertEqual(rows[0]["sources"], [token])
+            self.assertEqual(rows[0]["bindText"], "壁纸源：1 个源")
+            self._ok(tp.action("display.setSources", {
+                "monitor": "mock-display-2", "paths": [str(local)]}))
+            ini = tp.read_ini()
+            self.assertIn("display_sources=mock-display-1|" + h_quote(token), ini)
+
+            for _ in range(2):
+                rows = self._next(tp)["state"]["displays"]["items"]
+                p0 = str(rows[0]["current"] or "")
+                p1 = str(rows[1]["current"] or "")
+                self.assertIn("cloud-cache", p0, rows)
+                self.assertTrue(Path(p1).name.startswith("l"), rows)
+
+            self._ok(tp.action("cloud.setEnabled", {"id": sid, "enabled": False}))
+            self._err(tp.action("display.setSources", {
+                "monitor": "mock-display-2", "paths": [token]}), 422, "unknown_source")
+
     def test_set_sources_rejects_unknown_monitor_and_source(self):
         root, a, b = self._two_sources()
         seed = self._seed([

@@ -550,6 +550,7 @@ namespace WallpaperChanger
             }
             cardDisplayPolicy?.Relayout();
             SyncBindButtons();
+            RefreshResetUi();
         }
 
         private bool SaveDisplaySettings()
@@ -702,19 +703,22 @@ namespace WallpaperChanger
 
         private void OpenDisplaySources(string monitorId)
         {
-            if (!UseIndependentMode) return;
-            CloseDisplaySources();
+            if (!UseIndependentMode || bindForm != null) return;
             MonitorInfo m = FindMonitor(monitorId);
             string label = m != null ? MonitorLabel(m) : "";
-            bindForm = new DisplaySourceForm(monitorId, label, SyncBindButtons);
-            bindForm.FormClosed += delegate
+            using (DisplaySourceForm form = new DisplaySourceForm(monitorId, label, SyncBindButtons))
             {
-                bindForm = null;
-                SyncBindButtons();
-            };
-            bindForm.Show();
-            bindForm.CenterOver(this);
-            bindForm.Activate();
+                bindForm = form;
+                try
+                {
+                    form.ShowDialog(this);
+                }
+                finally
+                {
+                    if (ReferenceEquals(bindForm, form)) bindForm = null;
+                    SyncBindButtons();
+                }
+            }
         }
 
         private void CloseDisplaySources()
@@ -743,7 +747,7 @@ namespace WallpaperChanger
             foreach (DisplayCardView v in displayCards)
             {
                 if (v.Bind == null) continue;
-                int n = EnabledBoundSources(v.MonitorId).Count;
+                int n = EnabledBoundSourceCount(v.MonitorId);
                 v.Bind.Text = n == 0 ? Loc.T("disp.bind.all") : Loc.F("disp.bind.count", n);
                 v.Bind.AccessibleName = Loc.T("disp.bind.title");
                 v.Bind.Enabled = ready;
@@ -772,15 +776,57 @@ namespace WallpaperChanger
             return result;
         }
 
-        // The rotation pool for one monitor: its bound sources' images when it
-        // has any, otherwise the shared pool the caller already built.
+        // Enabled cloud subscriptions bound to a monitor, as canonical source
+        // ids. Unknown or switched-off subscriptions take no part.
+        internal static List<string> EnabledBoundCloudSourceIds(string monitorId)
+        {
+            List<string> result = new List<string>();
+            foreach (string token in Config.GetMonitorSources(monitorId))
+            {
+                if (!Config.IsCloudBindingToken(token)) continue;
+                string id = Config.CloudBindingId(token);
+                CloudSourceConfig cs = Config.FindCloudSource(id);
+                if (cs == null || !cs.Enabled) continue;
+                if (result.Contains(cs.Id)) continue;
+                result.Add(cs.Id);
+            }
+            return result;
+        }
+
+        internal static int EnabledBoundSourceCount(string monitorId)
+        {
+            return EnabledBoundSources(monitorId).Count + EnabledBoundCloudSourceIds(monitorId).Count;
+        }
+
+        // The rotation pool for one monitor: its bound local sources and/or
+        // bound cloud subscriptions when it has any, otherwise the shared pool
+        // the caller already built.
         private List<string> PoolForMonitor(MonitorInfo m, List<string> globalPool, bool recursive)
         {
-            List<string> bound = EnabledBoundSources(m != null ? m.Id : "");
-            if (bound.Count == 0) return globalPool;
-            List<string> scan = ImageScanner.ScanMany(bound, recursive);
+            string id = m != null ? m.Id : "";
+            List<string> bound = EnabledBoundSources(id);
+            List<string> cloudIds = EnabledBoundCloudSourceIds(id);
+            if (bound.Count == 0 && cloudIds.Count == 0) return globalPool;
+            List<string> scan = bound.Count > 0
+                ? ImageScanner.ScanMany(bound, recursive) : new List<string>();
             bool usedFallback;
-            return BuildRotationPool(scan, out usedFallback, false);
+            List<string> pool = BuildRotationPool(scan, out usedFallback, false);
+            if (cloudIds.Count > 0 && Config.ManualPicked.Count == 0 && cloud != null)
+            {
+                HashSet<string> have = new HashSet<string>(pool, StringComparer.OrdinalIgnoreCase);
+                foreach (string p in cloud.FreshRotationPaths(cloudIds))
+                {
+                    if (have.Add(p)) pool.Add(p);
+                }
+                if (pool.Count == 0)
+                {
+                    foreach (string p in cloud.ConsumedFallbackPaths(cloudIds))
+                    {
+                        if (have.Add(p)) pool.Add(p);
+                    }
+                }
+            }
+            return pool;
         }
 
         private void RefreshDisplayPreviews()
