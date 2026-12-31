@@ -46,10 +46,46 @@ namespace WallpaperChanger
                         return UiToggle(form, args);
                     case "rotation.togglePause":
                         return RotationTogglePause(form);
+                    case "rotation.auto":
+                        return new TestActionOutcome
+                        {
+                            Ok = true,
+                            IsJob = true,
+                            JobTarget = "rotation.auto",
+                            ResultJson = Json(delegate (Utf8JsonWriter w)
+                            {
+                                w.WriteString("target", "rotation.auto");
+                            })
+                        };
+                    case "features.warm":
+                        return FeaturesWarm(args, dataDir, fixturesDir);
+                    case "features.get":
+                        return FeaturesGet(args, dataDir, fixturesDir);
+                    case "time.set":
+                        return TimeSet(args);
+                    case "time.clear":
+                        ColorClock.FixedNow = null;
+                        return Success("{}");
+                    case "night.evict":
+                        NightFilter.Evict();
+                        int remaining = 0;
+                        try
+                        {
+                            if (Directory.Exists(NightFilter.Dir))
+                                remaining = Directory.GetFiles(NightFilter.Dir, "*.jpg").Length;
+                        }
+                        catch { }
+                        int left = remaining;
+                        return Success(Json(delegate (Utf8JsonWriter w)
+                        {
+                            w.WriteNumber("remaining", left);
+                        }));
                     case "simulate.apply":
                         return SimulateApply(dryRun, args);
                     case "simulate.monitors":
                         return SimulateMonitors(form, args);
+                    case "display.setSources":
+                        return DisplaySetSources(form, args);
                     case "simulate.thumbnail":
                         return SimulateThumbnail(args);
                     case "simulate.cloud":
@@ -203,11 +239,82 @@ namespace WallpaperChanger
             if (!TryInt(args, "count", out count, out err)) return Fail(err);
             if (count < 1 || count > 4)
                 return Error(422, "invalid_argument", "count must be 1..4", "count");
-            TestHooks.MonitorOverride = DisplayTopology.Fake(count);
+            JsonElement sizesEl;
+            if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("sizes", out sizesEl))
+            {
+                if (sizesEl.ValueKind != JsonValueKind.Array || sizesEl.GetArrayLength() != count)
+                    return Error(422, "invalid_argument", "sizes must list one size per monitor", "sizes");
+                List<MonitorInfo> sized = DisplayTopology.Fake(count);
+                int x = 0;
+                int i = 0;
+                foreach (JsonElement item in sizesEl.EnumerateArray())
+                {
+                    int w, h;
+                    if (item.ValueKind != JsonValueKind.Object
+                        || !TryInt(item, "width", out w, out err) || !TryInt(item, "height", out h, out err))
+                        return Error(422, "invalid_argument", "size needs width and height", "sizes");
+                    if (w < 100 || w > 10000 || h < 100 || h > 10000)
+                        return Error(422, "invalid_argument", "size out of range", "sizes");
+                    sized[i].Bounds = new System.Drawing.Rectangle(x, 0, w, h);
+                    x += w;
+                    i++;
+                }
+                TestHooks.MonitorOverride = DisplayTopology.Clone(sized);
+            }
+            else
+            {
+                TestHooks.MonitorOverride = DisplayTopology.Fake(count);
+            }
             form.Test_RefreshTopology();
             return Success(Json(delegate (Utf8JsonWriter w)
             {
                 w.WriteNumber("count", count);
+            }));
+        }
+
+        private static TestActionOutcome DisplaySetSources(MainForm form, JsonElement args)
+        {
+            string monitor;
+            TestError err;
+            if (!TryString(args, "monitor", out monitor, out err)) return Fail(err);
+            bool known = false;
+            foreach (MainForm.TestDisplayRow d in form.Test_DisplayRows())
+            {
+                if (string.Equals(d.Id, monitor, StringComparison.OrdinalIgnoreCase)) { known = true; break; }
+            }
+            if (!known) return Error(422, "invalid_argument", "unknown monitor", "monitor");
+            List<string> paths = new List<string>();
+            JsonElement el;
+            if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("paths", out el))
+            {
+                if (el.ValueKind != JsonValueKind.Array)
+                    return Error(422, "invalid_argument", "paths must be an array", "paths");
+                List<string> enabled = Config.EnabledFolders();
+                foreach (JsonElement item in el.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                        return Error(422, "invalid_argument", "paths must be strings", "paths");
+                    string p = item.GetString() ?? "";
+                    string match = null;
+                    foreach (string f in enabled)
+                    {
+                        if (f != null && string.Equals(f.Trim(), p.Trim(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            match = f;
+                            break;
+                        }
+                    }
+                    if (match == null)
+                        return Error(422, "unknown_source", "not an enabled wallpaper source", "paths");
+                    paths.Add(match);
+                }
+            }
+            if (!form.Test_SetDisplaySources(monitor, paths))
+                return Error(500, "internal_error", "internal error", null);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("monitor", monitor);
+                w.WriteNumber("count", paths.Count);
             }));
         }
 
@@ -693,7 +800,9 @@ namespace WallpaperChanger
             TestError err;
             if (!TryString(args, "target", out target, out err)) return Fail(err);
             if (target != "general.autoStart" && target != "general.startMinimized"
-                && target != "general.updateCheck")
+                && target != "general.updateCheck" && target != "general.aspectAware"
+                && target != "general.colorMode" && target != "general.colorSlide"
+                && target != "general.colorRhythm" && target != "general.colorDim")
             {
                 return Error(422, "invalid_argument", "unknown control id", "target");
             }
@@ -701,6 +810,79 @@ namespace WallpaperChanger
             return MapUi(st, Json(delegate (Utf8JsonWriter w)
             {
                 w.WriteString("target", target);
+            }));
+        }
+
+        private static TestActionOutcome TimeSet(JsonElement args)
+        {
+            int hour, minute = 0;
+            TestError err;
+            if (!TryInt(args, "hour", out hour, out err)) return Fail(err);
+            if (hour < 0 || hour > 23) return Error(422, "invalid_argument", "hour out of range", "hour");
+            JsonElement el;
+            if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("minute", out el))
+            {
+                if (!TryInt(args, "minute", out minute, out err)) return Fail(err);
+                if (minute < 0 || minute > 59) return Error(422, "invalid_argument", "minute out of range", "minute");
+            }
+            ColorClock.FixedNow = DateTime.Today.AddHours(hour).AddMinutes(minute);
+            int h = hour, m = minute;
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteNumber("hour", h);
+                w.WriteNumber("minute", m);
+            }));
+        }
+
+        private static TestActionOutcome FeaturesWarm(JsonElement args, string dataDir, string fixturesDir)
+        {
+            JsonElement el;
+            if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty("paths", out el)
+                || el.ValueKind != JsonValueKind.Array)
+            {
+                return Error(422, "invalid_argument", "paths must be an array", "paths");
+            }
+            int warmed = 0;
+            foreach (JsonElement item in el.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                    return Error(422, "invalid_argument", "paths must be strings", "paths");
+                string raw = item.GetString() ?? "";
+                string full, code, message;
+                if (!TestPaths.Validate(raw, dataDir, fixturesDir, out full, out code, out message))
+                    return Error(422, code, message, "paths");
+                if (!File.Exists(full))
+                    return Error(422, "invalid_argument", "path is not a file", "paths");
+                ThumbCache.Generate(full, 264, 148);
+                ImageFeature f;
+                if (ImageFeatures.TryGet(full, out f)) warmed++;
+            }
+            ImageFeatures.Flush();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteNumber("warmed", warmed);
+            }));
+        }
+
+        private static TestActionOutcome FeaturesGet(JsonElement args, string dataDir, string fixturesDir)
+        {
+            string raw;
+            TestError err;
+            if (!TryString(args, "path", out raw, out err)) return Fail(err);
+            string full, code, message;
+            if (!TestPaths.Validate(raw, dataDir, fixturesDir, out full, out code, out message))
+                return Error(422, code, message, "path");
+            ImageFeature f;
+            bool found = ImageFeatures.TryGet(full, out f);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteBoolean("found", found);
+                if (!found) return;
+                w.WriteNumber("w", f.W);
+                w.WriteNumber("h", f.H);
+                w.WriteNumber("bright", Math.Round(f.Bright, 3));
+                w.WriteNumber("warm", Math.Round(f.Warm, 3));
+                w.WriteNumber("sat", Math.Round(f.Sat, 3));
             }));
         }
 

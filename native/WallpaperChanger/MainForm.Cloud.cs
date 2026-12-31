@@ -433,6 +433,12 @@ namespace WallpaperChanger
         // local or fresh candidate exists.
         private List<string> BuildRotationPool(List<string> localImgs, out bool usedConsumedFallback)
         {
+            return BuildRotationPool(localImgs, out usedConsumedFallback, true);
+        }
+
+        private List<string> BuildRotationPool(List<string> localImgs, out bool usedConsumedFallback,
+            bool includeCloud)
+        {
             usedConsumedFallback = false;
             List<string> pool = RestrictToPicked(localImgs ?? new List<string>());
             List<string> visibleLocal = new List<string>();
@@ -442,7 +448,7 @@ namespace WallpaperChanger
                 visibleLocal.Add(p);
             }
             pool = visibleLocal;
-            if (Config.ManualPicked.Count == 0 && cloud != null && cloud.HasEnabledCloudSources)
+            if (includeCloud && Config.ManualPicked.Count == 0 && cloud != null && cloud.HasEnabledCloudSources)
             {
                 HashSet<string> have = new HashSet<string>(pool, StringComparer.OrdinalIgnoreCase);
                 List<string> fresh = cloud.FreshRotationPaths();

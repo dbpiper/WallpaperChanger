@@ -2838,6 +2838,14 @@ namespace WallpaperChanger
                 // Seed the sandbox ini before MainForm reads it. The folder is
                 // only listed and counted; the constructor's auto-swap is
                 // disabled for diagnostic runs, so the desktop stays untouched.
+                // Diagnostic: WC_DIAG_COLOR_MODE=1 turns the colour-rhythm master
+                // switch on before the window reads Config, so its dependent
+                // rows can be photographed.
+                if (Environment.GetEnvironmentVariable("WC_DIAG_COLOR_MODE") == "1")
+                {
+                    Config.ColorMode = true;
+                    Config.Save();
+                }
                 bool seeded = !string.IsNullOrEmpty(seedFolder) && System.IO.Directory.Exists(seedFolder);
                 if (seeded)
                 {
@@ -2925,6 +2933,21 @@ namespace WallpaperChanger
                 // Screenshot-only preview of the enabled startup row; plain
                 // /dpiwindow runs keep the sandbox default (autostart off, so
                 // the dependent tray option is greyed).
+                // Screenshot-only scroll offset for the general page, so a card
+                // below the fold can be photographed too.
+                int diagScroll;
+                if (int.TryParse(Environment.GetEnvironmentVariable("WC_DIAG_SCROLL_PX"), out diagScroll)
+                    && diagScroll != 0)
+                {
+                    PageStack gp = Field<PageStack>(form, "generalPage");
+                    if (gp != null)
+                    {
+                        gp.ScrollTo(diagScroll);
+                        Pump(400);
+                        Log.Write("dpiwindow: scrolled general page to " + diagScroll);
+                    }
+                }
+
                 if (startupPreview == "on" || startupPreview == "on-off")
                 {
                     form.Test_PreviewStartupSwitches(true, startupPreview == "on");

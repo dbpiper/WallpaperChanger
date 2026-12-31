@@ -29,6 +29,8 @@ namespace WallpaperChanger
                 AppPaths.KnownFolder(Environment.SpecialFolder.LocalApplicationData),
                 "WallpaperChanger", "thumbs");
 
+        internal static string Dir { get { return CacheDir; } }
+
         private static readonly HashSet<string> Generating =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -194,16 +196,34 @@ namespace WallpaperChanger
                     w.ToString(CultureInfo.InvariantCulture),
                     h.ToString(CultureInfo.InvariantCulture),
                     sourcePath);
+                psi.RedirectStandardOutput = true;
                 using (Process p = Process.Start(psi))
                 {
                     if (p == null) return;
                     if (!p.WaitForExit(30000))
                     {
                         try { p.Kill(); } catch { }
+                        return;
                     }
+                    string line = null;
+                    try { line = p.StandardOutput.ReadToEnd(); } catch { }
+                    AcceptFeatureLine(sourcePath, line);
                 }
             }
             catch { }
+        }
+
+        private static void AcceptFeatureLine(string sourcePath, string output)
+        {
+            if (string.IsNullOrEmpty(output)) return;
+            foreach (string raw in output.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (!line.StartsWith("WCFEATURE ", StringComparison.Ordinal)) continue;
+                ImageFeature f;
+                if (!ImageFeatures.TryDecode(line.Substring(10), out f)) continue;
+                ImageFeatures.Record(sourcePath, f);
+            }
         }
 
         // Entry point for "WallpaperChanger.exe /thumb <w> <h> <sourcePath>".
@@ -247,6 +267,7 @@ namespace WallpaperChanger
             if (thumb == null) return;
             try
             {
+                PublishFeature(sourcePath, thumb);
                 Directory.CreateDirectory(CacheDir);
                 // Save to a side file and move it into place. Saving straight
                 // to cp meant a process killed mid-write left a truncated
@@ -268,6 +289,28 @@ namespace WallpaperChanger
             }
             catch { }
             finally { thumb.Dispose(); }
+        }
+
+        // Runs in the same pass as the thumbnail: the bitmap is already
+        // decoded, so the colour numbers cost one pixel sweep, no extra decode.
+        // In production this happens inside the /thumb child, which prints the
+        // numbers on stdout for the tray process to record; test mode decodes
+        // in-process and records directly.
+        private static void PublishFeature(string sourcePath, Bitmap thumb)
+        {
+            try
+            {
+                ImageFeature f = ImageFeatures.Measure(thumb);
+                int sw, sh;
+                if (ImageAspect.TryGetSize(sourcePath, out sw, out sh))
+                {
+                    f.W = sw;
+                    f.H = sh;
+                }
+                if (Program.TestMode) ImageFeatures.Record(sourcePath, f);
+                else Console.WriteLine("WCFEATURE " + ImageFeatures.Encode(f));
+            }
+            catch { }
         }
 
         private static string CachePath(string sourcePath, int w, int h)

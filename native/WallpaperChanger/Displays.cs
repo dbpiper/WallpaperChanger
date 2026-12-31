@@ -23,6 +23,11 @@ namespace WallpaperChanger
         {
             get { return Id ?? ""; }
         }
+
+        public bool IsPortrait
+        {
+            get { return Bounds.Height > Bounds.Width; }
+        }
     }
 
     internal static class DisplayTopology
@@ -126,7 +131,16 @@ namespace WallpaperChanger
 
         public static List<MonitorInfo> Fake(int count)
         {
+            return Fake(count, 0, 0);
+        }
+
+        // width/height 0 keeps the default 1920x1080 landscape geometry; a
+        // test asks for other sizes to model a rotated screen.
+        public static List<MonitorInfo> Fake(int count, int width, int height)
+        {
             if (count < 1) count = 1;
+            int w = width > 0 ? width : 1920;
+            int h = height > 0 ? height : 1080;
             List<MonitorInfo> result = new List<MonitorInfo>();
             for (int i = 0; i < count; i++)
             {
@@ -134,7 +148,7 @@ namespace WallpaperChanger
                 {
                     Id = "mock-display-" + (i + 1),
                     GdiName = "\\\\.\\DISPLAY" + (i + 1),
-                    Bounds = new Rectangle(i * 1920, 0, 1920, 1080),
+                    Bounds = new Rectangle(i * w, 0, w, h),
                     IsPrimary = i == 0,
                     Number = i + 1
                 });

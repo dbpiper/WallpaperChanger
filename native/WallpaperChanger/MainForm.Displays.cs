@@ -83,6 +83,7 @@ namespace WallpaperChanger
             public KitLabel Label;
             public KitLabel File;
             public KitLabel Source;
+            public FlatButton Bind;
             public string LastPath = "";
         }
 
@@ -548,6 +549,7 @@ namespace WallpaperChanger
                 lblDisplayNote.Text = Loc.T(key);
             }
             cardDisplayPolicy?.Relayout();
+            SyncBindButtons();
         }
 
         private bool SaveDisplaySettings()
@@ -582,6 +584,7 @@ namespace WallpaperChanger
         private void RebuildDisplayCards()
         {
             if (displayPage == null || cardDisplayPreviews == null) return;
+            CloseDisplaySources();
             foreach (DisplayCardView old in displayCards)
             {
                 if (old.Preview != null)
@@ -604,9 +607,13 @@ namespace WallpaperChanger
                     cardDisplayPreviews.RemoveChild(old.Source);
                     try { old.Source.Dispose(); } catch { }
                 }
+                if (old.Bind != null)
+                {
+                    cardDisplayPreviews.RemoveChild(old.Bind);
+                    try { old.Bind.Dispose(); } catch { }
+                }
             }
             displayCards.Clear();
-
             List<MonitorInfo> list = new List<MonitorInfo>();
             foreach (MonitorInfo m in monitors)
             {
@@ -621,7 +628,8 @@ namespace WallpaperChanger
             int yLabel = previewH + 6;
             int yFile = yLabel + 20;
             int ySource = yFile + 18;
-            int contentH = ySource + 16;
+            int yBind = ySource + 20;
+            int contentH = yBind + Theme.BtnSmallH;
 
             for (int i = 0; i < list.Count; i++)
             {
@@ -640,6 +648,17 @@ namespace WallpaperChanger
                 label.Ellipsis = true;
                 file.Ellipsis = true;
                 source.Ellipsis = true;
+                string monitorId = m.Id;
+                FlatButton bind = cardDisplayPreviews.AddChild(
+                    new FlatButton(), x, yBind, tileW, Theme.BtnSmallH);
+                bind.Kind = BtnKind.Secondary;
+                bind.Compact = true;
+                bind.Click += delegate { OpenDisplaySources(monitorId); };
+                bind.MouseEnter += delegate
+                {
+                    if (!bind.Enabled && !UseIndependentMode) ShowBindTip(bind);
+                };
+                bind.MouseLeave += delegate { HideBindTip(); };
                 pv.Visible = true;
                 displayCards.Add(new DisplayCardView
                 {
@@ -647,7 +666,8 @@ namespace WallpaperChanger
                     Preview = pv,
                     Label = label,
                     File = file,
-                    Source = source
+                    Source = source,
+                    Bind = bind
                 });
             }
             cardDisplayPreviews.ApplyPlacements();
@@ -671,7 +691,96 @@ namespace WallpaperChanger
                     v.Preview.Pill = m.IsPrimary ? Loc.T("disp.primary") : "";
                 }
             }
+            SyncBindButtons();
             if (displayPage != null) displayPage.RefreshLayout();
+        }
+
+        // ---- per-monitor source bindings -----------------------------------
+
+        private DisplaySourceForm bindForm;
+        private HoverTip bindTip;
+
+        private void OpenDisplaySources(string monitorId)
+        {
+            if (!UseIndependentMode) return;
+            CloseDisplaySources();
+            MonitorInfo m = FindMonitor(monitorId);
+            string label = m != null ? MonitorLabel(m) : "";
+            bindForm = new DisplaySourceForm(monitorId, label, SyncBindButtons);
+            bindForm.FormClosed += delegate
+            {
+                bindForm = null;
+                SyncBindButtons();
+            };
+            bindForm.Show();
+            bindForm.CenterOver(this);
+            bindForm.Activate();
+        }
+
+        private void CloseDisplaySources()
+        {
+            if (bindForm == null) return;
+            DisplaySourceForm f = bindForm;
+            bindForm = null;
+            try { f.Close(); } catch { }
+        }
+
+        private void ShowBindTip(Control anchor)
+        {
+            if (anchor == null) return;
+            if (bindTip == null) bindTip = new HoverTip();
+            bindTip.ShowHint(Loc.T("disp.bind.sharedhint"), anchor.RectangleToScreen(anchor.ClientRectangle));
+        }
+
+        private void HideBindTip()
+        {
+            if (bindTip != null) bindTip.HideHint();
+        }
+
+        private void SyncBindButtons()
+        {
+            bool ready = UseIndependentMode && !busy;
+            foreach (DisplayCardView v in displayCards)
+            {
+                if (v.Bind == null) continue;
+                int n = EnabledBoundSources(v.MonitorId).Count;
+                v.Bind.Text = n == 0 ? Loc.T("disp.bind.all") : Loc.F("disp.bind.count", n);
+                v.Bind.AccessibleName = Loc.T("disp.bind.title");
+                v.Bind.Enabled = ready;
+                if (!ready) HideBindTip();
+            }
+        }
+
+        // Folders bound to a monitor that are still configured and enabled.
+        // Anything else (a removed or turned-off source, a monitor id that is
+        // not plugged in right now) simply takes no part.
+        internal static List<string> EnabledBoundSources(string monitorId)
+        {
+            List<string> result = new List<string>();
+            foreach (string folder in Config.GetMonitorSources(monitorId))
+            {
+                if (!Config.IsSourceEnabled(folder)) continue;
+                foreach (string f in Config.Folders)
+                {
+                    if (f != null && string.Equals(f.Trim(), folder.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        result.Add(folder);
+                        break;
+                    }
+                }
+            }
+            return result;
+        }
+
+        // The rotation pool for one monitor: its bound sources' images when it
+        // has any, otherwise the shared pool the caller already built.
+        private List<string> PoolForMonitor(MonitorInfo m, List<string> globalPool, bool recursive)
+        {
+            List<string> bound = EnabledBoundSources(m != null ? m.Id : "");
+            if (bound.Count == 0) return globalPool;
+            List<string> scan = ImageScanner.ScanMany(bound, recursive);
+            bool usedFallback;
+            return BuildRotationPool(scan, out usedFallback, false);
         }
 
         private void RefreshDisplayPreviews()
@@ -897,16 +1006,19 @@ namespace WallpaperChanger
                             continue;
                         }
                         if (pool == null) continue;
+                        List<string> own = PoolForMonitor(m, pool, recursive);
+                        if (own.Count == 0) continue;
                         HashSet<string> excluded = new HashSet<string>(used, StringComparer.OrdinalIgnoreCase);
                         AddCurrentWallpapersToExcluded(excluded, tr, snapshot);
-                        string picked = PickFreshForTrack(tr, pool, excluded);
+                        string picked = PickFreshForTrack(tr,
+                            NarrowPool(own, m, TrackCurrent(tr), !auto), excluded);
                         if (picked == null) continue;
                         plans.Add(new RoundPlan
                         {
                             Monitor = m,
                             Track = tr,
                             Path = picked,
-                            PoolCount = poolCount
+                            PoolCount = own.Count
                         });
                         used.Add(NormPath(picked));
                     }
@@ -932,6 +1044,16 @@ namespace WallpaperChanger
             });
         }
 
+        // Long side of the screen a wallpaper is going to: the night filter
+        // scales its copy to at most this size.
+        internal static int MonitorLongSide(MonitorInfo m)
+        {
+            if (m == null) return 1920;
+            int w = m.Bounds.Width, h = m.Bounds.Height;
+            if (w < 64 || h < 64) return 1920;
+            return Math.Max(w, h);
+        }
+
         // Canonical form for the exclusion sets: tracks store full paths
         // (PushTrackHistory/Commit run Path.GetFullPath, which also expands
         // 8.3 aliases), while a scan can hand back the folder exactly as it
@@ -941,6 +1063,14 @@ namespace WallpaperChanger
             if (string.IsNullOrEmpty(p)) return p ?? "";
             try { return Path.GetFullPath(p); }
             catch { return p; }
+        }
+
+        // What this track is showing right now: the newest history entry, or
+        // the restored cursor when the track has no history yet.
+        private static string TrackCurrent(DisplayTrack tr)
+        {
+            if (tr == null) return "";
+            return tr.History.Count > 0 ? tr.History[tr.History.Count - 1] : (tr.LastApplied ?? "");
         }
 
         // Wallpapers that are on screen right now: this display's own and every
@@ -1102,7 +1232,19 @@ namespace WallpaperChanger
                         }
                         HashSet<string> excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         AddCurrentWallpapersToExcluded(excluded, tr, snapshot);
-                        string picked = PickFreshForTrack(tr, pool, excluded);
+                        List<string> own = PoolForMonitor(target, pool, recursive);
+                        if (own.Count == 0)
+                        {
+                            SafeUi(delegate
+                            {
+                                SetStatus(delegate { return Loc.T("status.nothingnext"); }, true);
+                                busy = false;
+                                SyncDisplayControls();
+                            });
+                            return;
+                        }
+                        string picked = PickFreshForTrack(tr,
+                            NarrowPool(own, target, TrackCurrent(tr), !auto), excluded);
                         if (picked == null)
                         {
                             SafeUi(delegate
@@ -1118,7 +1260,7 @@ namespace WallpaperChanger
                             Monitor = target,
                             Track = tr,
                             Path = picked,
-                            PoolCount = poolCount
+                            PoolCount = own.Count
                         };
                     }
                 }
@@ -1130,7 +1272,11 @@ namespace WallpaperChanger
                 }
 
                 bool ok = false;
-                try { ok = WallpaperEngine.ApplyMonitor(tr.MonitorId, plan.Path, Config.Style); }
+                try
+                {
+                    ok = WallpaperEngine.ApplyMonitor(tr.MonitorId,
+                        NightFilter.Prepare(plan.Path, MonitorLongSide(target)), Config.Style);
+                }
                 catch { ok = false; }
                 RoundPlan applied = plan;
                 List<RoundPlan> plans = new List<RoundPlan> { applied };
@@ -1158,7 +1304,12 @@ namespace WallpaperChanger
             foreach (RoundPlan plan in plans)
             {
                 bool ok = false;
-                try { ok = WallpaperEngine.ApplyMonitor(plan.Track.MonitorId, plan.Path, Config.Style); }
+                try
+                {
+                    MonitorInfo planMon = FindMonitor(plan.Track.MonitorId);
+                    ok = WallpaperEngine.ApplyMonitor(plan.Track.MonitorId,
+                        NightFilter.Prepare(plan.Path, MonitorLongSide(planMon)), Config.Style);
+                }
                 catch { ok = false; }
                 results.Add(new RoundResult { Plan = plan, Ok = ok });
             }

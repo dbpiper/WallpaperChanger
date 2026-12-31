@@ -212,6 +212,19 @@ namespace WallpaperChanger
         // as check_updates=; a missing key reads as on.
         public static bool CheckUpdates = true;
 
+        // Prefer wallpapers whose shape matches the screen's orientation.
+        // Stored as aspect_aware=; only 1/true turns it on, a missing key
+        // reads as off.
+        public static bool AspectAware = false;
+
+        // Colour rhythm master switch (color_mode=) and its first sub-item,
+        // colour slide (color_slide=). The master is off by default; rhythm
+        // and dim default on, slide defaults off.
+        public static bool ColorMode = false;
+        public static bool ColorSlide = false;
+        public static bool ColorRhythm = true;
+        public static bool ColorDim = true;
+
         // Version the user chose "Skip this version" for. Stored as
         // skip_version=. Only that exact version suppresses the popup; a
         // newer manifest prompts again. Missing or malformed reads as empty.
@@ -272,6 +285,48 @@ namespace WallpaperChanger
         // Monitor id the next sequential step targets, so a restart resumes
         // the A -> B -> C cycle instead of starting over on the primary.
         public static string DisplayNext = "";
+
+        // Per-monitor wallpaper-source bindings, independent mode only. One
+        // display_sources=<pct(monitorId)>|<pct(folder)> line per binding, the
+        // same repeatable shape as display_last=. A monitor with no entry
+        // follows the global pool (every enabled source), so an upgraded config
+        // keeps behaving exactly as before.
+        public static Dictionary<string, List<string>> MonitorSources =
+            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        public static List<string> GetMonitorSources(string monitorId)
+        {
+            List<string> list;
+            if (!string.IsNullOrEmpty(monitorId)
+                && MonitorSources.TryGetValue(monitorId, out list) && list != null)
+            {
+                return new List<string>(list);
+            }
+            return new List<string>();
+        }
+
+        // An empty selection clears the monitor's lines entirely: "no binding"
+        // and "bound to nothing" are the same state (follow the global pool).
+        public static void SetMonitorSources(string monitorId, List<string> folders)
+        {
+            if (string.IsNullOrEmpty(monitorId)) return;
+            List<string> keep = new List<string>();
+            if (folders != null)
+            {
+                foreach (string f in folders)
+                {
+                    if (string.IsNullOrEmpty(f)) continue;
+                    bool seen = false;
+                    foreach (string k in keep)
+                    {
+                        if (string.Equals(k, f, StringComparison.OrdinalIgnoreCase)) { seen = true; break; }
+                    }
+                    if (!seen) keep.Add(f);
+                }
+            }
+            if (keep.Count == 0) MonitorSources.Remove(monitorId);
+            else MonitorSources[monitorId] = keep;
+        }
 
         // Optional cloud wallpaper subscriptions. Each entry is one
         // cloud_source= line (percent-encoded fields); old builds ignore the
@@ -375,6 +430,7 @@ namespace WallpaperChanger
             DisplayUpdate = DisplayPolicy.Together;
             MonitorLastApplied.Clear();
             DisplayNext = "";
+            MonitorSources = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             CloudSources = new List<CloudSourceConfig>();
             WallhavenKeyCipher = "";
             try
@@ -385,6 +441,7 @@ namespace WallpaperChanger
                 List<string> pickedList = new List<string>();
                 List<string> disabledList = new List<string>();
                 List<string> displayLastList = new List<string>();
+                List<string> displaySourceList = new List<string>();
                 List<string> cloudSourceList = new List<string>();
                 foreach (string rawLine in File.ReadAllLines(ConfigPath, Encoding.UTF8))
                 {
@@ -425,6 +482,10 @@ namespace WallpaperChanger
                     else if (string.Equals(key, "display_last", StringComparison.OrdinalIgnoreCase))
                     {
                         if (val.Length > 0) displayLastList.Add(val);
+                    }
+                    else if (string.Equals(key, "display_sources", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (val.Length > 0) displaySourceList.Add(val);
                     }
                     else if (string.Equals(key, "cloud_source", StringComparison.OrdinalIgnoreCase))
                     {
@@ -544,6 +605,25 @@ namespace WallpaperChanger
                     }
                     if (id.Length > 0 && path.Length > 0) SetMonitorLastApplied(id, path);
                 }
+                foreach (string entry in displaySourceList)
+                {
+                    int bar = entry.IndexOf('|');
+                    if (bar <= 0 || bar >= entry.Length - 1) continue;
+                    string id, folder;
+                    try
+                    {
+                        id = Uri.UnescapeDataString(entry.Substring(0, bar));
+                        folder = Uri.UnescapeDataString(entry.Substring(bar + 1));
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    if (id.Length == 0 || folder.Length == 0) continue;
+                    List<string> bound = GetMonitorSources(id);
+                    bound.Add(folder);
+                    MonitorSources[id] = bound;
+                }
                 if (single.TryGetValue("auto_start", out v)) AutoStart = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                 // Explicitly off only for a recognised "off" spelling. A missing key
                 // restores the compiled default (on), and junk falls back to it
@@ -553,6 +633,21 @@ namespace WallpaperChanger
                 else
                     AutoStartMinimized = true;
                 if (single.TryGetValue("check_updates", out v)) CheckUpdates = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                if (single.TryGetValue("aspect_aware", out v)) AspectAware = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                if (single.TryGetValue("color_mode", out v)) ColorMode = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                else ColorMode = false;
+                if (single.TryGetValue("color_slide", out v))
+                    ColorSlide = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
+                else
+                    ColorSlide = false;
+                if (single.TryGetValue("color_rhythm", out v))
+                    ColorRhythm = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
+                else
+                    ColorRhythm = true;
+                if (single.TryGetValue("color_dim", out v))
+                    ColorDim = !(v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase));
+                else
+                    ColorDim = true;
                 if (single.TryGetValue("skip_version", out v))
                 {
                     string sv = v.Trim();
@@ -697,9 +792,30 @@ namespace WallpaperChanger
                             + Uri.EscapeDataString(path));
                     }
                 }
+                if (MonitorSources.Count > 0)
+                {
+                    List<string> ids = new List<string>(MonitorSources.Keys);
+                    ids.Sort(StringComparer.OrdinalIgnoreCase);
+                    foreach (string id in ids)
+                    {
+                        List<string> bound = MonitorSources[id];
+                        if (string.IsNullOrEmpty(id) || bound == null) continue;
+                        foreach (string f in bound)
+                        {
+                            if (string.IsNullOrEmpty(f)) continue;
+                            sb.AppendLine("display_sources=" + Uri.EscapeDataString(id) + "|"
+                                + Uri.EscapeDataString(f));
+                        }
+                    }
+                }
                 sb.AppendLine("auto_start=" + (AutoStart ? "1" : "0"));
                 sb.AppendLine("autostart_minimized=" + (AutoStartMinimized ? "1" : "0"));
                 sb.AppendLine("check_updates=" + (CheckUpdates ? "1" : "0"));
+                sb.AppendLine("aspect_aware=" + (AspectAware ? "1" : "0"));
+                sb.AppendLine("color_mode=" + (ColorMode ? "1" : "0"));
+                sb.AppendLine("color_slide=" + (ColorSlide ? "1" : "0"));
+                sb.AppendLine("color_rhythm=" + (ColorRhythm ? "1" : "0"));
+                sb.AppendLine("color_dim=" + (ColorDim ? "1" : "0"));
                 if (SkipVersion.Length > 0) sb.AppendLine("skip_version=" + SkipVersion);
                 sb.AppendLine("recursive=" + (Recursive ? "1" : "0"));
                 sb.AppendLine("sort=" + PickerSort);

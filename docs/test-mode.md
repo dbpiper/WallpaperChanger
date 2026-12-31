@@ -138,14 +138,15 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
   "ui": {
     "visible": false, "page": 0,
     "pageTitles": ["", "壁纸源", "常规"],
-    "labels": {"manualBadge": "关闭", "pauseMenu": "暂停轮换"},
+    "labels": {"manualBadge": "关闭", "pauseMenu": "暂停轮换", "colorSlideVisible": false, "colorRhythmVisible": false, "colorDimVisible": false},
     "preview": {"hasImage": false, "caption": ""},
     "status": {"main": "...", "sub": "...", "notice": "", "isError": false}
   },
   "config": {
     "folders": [], "disabledFolders": [], "manualPicked": [],
     "style": "Fill", "intervalMinutes": 10, "rotateOrder": 0, "rotationPaused": false,
-    "autoStart": false, "autoStartMinimized": true, "checkUpdates": false,
+    "autoStart": false, "autoStartMinimized": true, "checkUpdates": false, "aspectAware": false,
+    "colorMode": false, "colorSlide": false, "colorRhythm": true, "colorDim": true,
     "language": "zh", "theme": "light", "sortPicker": 0,
     "hotkey": -1, "hotkeyPrev": -1, "recursive": true, "lastApplied": ""
   },
@@ -165,7 +166,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 - `apply.mode` 恒为 `dry-run`；`behavior` 为 `simulate.apply` 设置的故障注入参数；`attempts` 包含失败尝试；`last` 为 `null` 或 `{"path":"...","style":"Fill","ok":true,"at":"<ISO8601 UTC>"}`。
 - `history.current` 为当前主显示器历史壁纸路径或 `null`；`entries` / `forward` 为主显示器轨道的历史/重做栈。
 - `config.displayMode` / `displayUpdate` 为 0 共用/独立、0 同时/依次；`config.displayNext` 是依次更新的下一台显示器 id；`config.monitorLastApplied` 是 `monitorId -> path` 的续走游标。
-- `displays` 为活动显示器快照：`count/available/navEnabled/cards/historyTracks` 和 `items`（`id/primary/width/height/current/lastApplied/history/forward`）。测试宿主默认注入 1 台假显示器，`simulate.monitors` 可切换 1..4 台；`historyTracks` 在共用模式为 1，独立模式等于显示器数。
+- `displays` 为活动显示器快照：`count/available/navEnabled/cards/historyTracks` 和 `items`（`id/primary/width/height/current/lastApplied/history/forward`，以及 `sources`（该屏绑定的源目录）/ `bindText`（壁纸源按钮文案）/ `bindEnabled`（按钮是否可用，共用模式下为 `false`））。测试宿主默认注入 1 台假显示器，`simulate.monitors` 可切换 1..4 台；`historyTracks` 在共用模式为 1，独立模式等于显示器数。
 - `apply.calls` 依次记录每次 dry-run 写入（`monitor`、`path`、`ok`）；`last.monitor` 在逐显示器写入时出现。
 - `cloud` 为云壁纸核心快照：`sources[]`（`id/kind/query/categories/tags/enabled/status/freshCount/readyCount/failureCount/lastError/nextRetryAt`，`status` 为 `disabled/fetching/ready/retry/rate_limited/invalid_key/empty/cache_full`）、`cache`（`usedBytes/reservedBytes/maxBytes/freshCount/consumedCount/entryCount`）、`entries[]`（来源/作品/标题/作者/许可/页面/尺寸/字节/SHA-256/相对与绝对路径/`state=fresh|consumed`/`retired`/`pinned`/时间戳）与 `hidden[]`（`hash/kind/workId/displayName/sourceName/localPath`）。无云订阅时为空列表、字节为 0，不创建云缓存目录。
 - `cloud.ui` 为订阅界面快照：`subscribeText`、`lastOpenedUrl`（最近一次请求打开官网的 URL；测试模式只记录不外跳）、`cacheCardVisible`（有订阅时为 `true`，独立于隐藏测试窗口的 `Visible`）、`cacheUsedText`、`cacheReadyText`、`clearEnabled`、`cacheProgress`（0..1000）、`rows[]`（`id/name/status/count/enabled/warn`，与真实 `SourceList` 云行同源；`name` 只有源名称）、`formOpen`；单页订阅表单打开时 `form` 含 `submitText/selectedTags/tags[]/sources[]/errors`（`tags[]` 为 `token/label/selected`，顺序 `popular/nature/animals/astronomy/architecture/city/ocean/flowers`；`sources[]` 为 `kind/label/checked`；`errors` 含 `tags/sources`）。Wallhaven 使用公开 SFW 接口，界面与状态均无 API Key 字段。
@@ -197,6 +198,11 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `general.configPath` | `lblCfgPath` | state-only |
 | `general.openConfigFolder` | `btnOpenFolder` | **不可 `ui.click`**（会启动 explorer.exe） |
 | `general.updateCheck` | `swUpdateCheck` | `ui.toggle`（仅持久化偏好，不联网） |
+| `general.aspectAware` | `swAspectAware` | `ui.toggle`（屏幕比例感知开关，写沙箱 ini 的 `aspect_aware=`） |
+| `general.colorMode` | `swColorMode` | `ui.toggle`（色彩作息总开关，写 `color_mode=`；关掉时下方子项卡片隐藏） |
+| `general.colorSlide` | `swColorSlide` | `ui.toggle`（色彩滑行子项，写 `color_slide=`） |
+| `general.colorRhythm` | `swColorRhythm` | `ui.toggle`（昼夜节律子项，写 `color_rhythm=`；`color_mode=0` 时卡片隐藏） |
+| `general.colorDim` | `swColorDim` | `ui.toggle`（夜间压暗子项，写 `color_dim=`；`color_mode=0` 时卡片隐藏） |
 | `general.updateCheckButton` / `general.updatePrimary` / `general.updateLink` | 更新按钮 | **不可 `ui.click`**（网络/安装/外链） |
 | `display.mode` | `segDisplayMode` | `ui.select` 0=共用 / 1=独立；单屏或 `Span` 时禁用 |
 | `display.update` | `segDisplayUpdate` | `ui.select` 0=同时 / 1=依次（每次下一张/上一张只操作一台，按显示器顺序循环）；仅独立模式可用，禁用时返回 `409 control_disabled` |
@@ -213,8 +219,14 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `page.show` | `{"page":0\|1\|2\|3}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument`；page 3 在单显示器时留在 page 0 |
 | `ui.click` | `{"target":"overview.prev\|overview.next\|sources.recount\|sources.allOn\|sources.allOff\|sources.subscribe\|sources.clearCache"}` | 仅接受这 7 个目标；`overview.next/prev` 是异步 job，其余同步 |
 | `ui.select` | `{"target":"overview.style\|overview.interval\|overview.order\|general.theme\|general.language\|display.mode\|display.update","index":N}` | 校验页、启用状态与索引后设置真实控件 `SelectedIndex`，真实处理器写沙箱 ini；越界 422，禁用 409 `control_disabled` |
-| `ui.toggle` | `{"target":"general.autoStart\|general.startMinimized\|general.updateCheck"}` | 翻转真实 `Checked` 并触发处理器；禁用 409 `control_disabled` |
+| `ui.toggle` | `{"target":"general.autoStart\|general.startMinimized\|general.updateCheck\|general.aspectAware\|general.colorMode\|general.colorSlide\|general.colorRhythm\|general.colorDim"}` | 翻转真实 `Checked` 并触发处理器；禁用 409 `control_disabled` |
 | `rotation.togglePause` | `{}` | 调用 `TogglePause()`，写沙箱 `rotation_paused=`，更新计时器与文案 |
+| `rotation.auto` | `{}` | 异步 job：调用真实 `AutoRotate()`（等同定时器触发，非手动），完成后返回；`rotation_paused=1` 时不动作 |
+| `features.warm` | `{"paths":["<绝对文件>",...]}` | 对每个文件走真实缩略图流水线（测试进程内生成缩略图并计算特征），然后立即落盘 features.json；返回 `warmed`；路径须在允许根内且为文件 |
+| `features.get` | `{"path":"<绝对文件>"}` | 读特征缓存（含 size/mtime 新鲜度校验）；返回 `found` 及 `w/h/bright/warm/sat` |
+| `time.set` | `{"hour":0..23,"minute":0..59}` | 把色彩作息用的本地时间固定到今天的这个时刻（`ColorClock.FixedNow`），不依赖真实时钟；越界 422 |
+| `time.clear` | `{}` | 取消固定时间，恢复系统本地时间 |
+| `night.evict` | `{}` | 调用 `NightFilter.Evict()` 做一次夜间缓存 LRU 清理，返回剩余 `*.jpg` 数 `remaining` |
 | `sources.add` | `{"path":"<绝对目录>"}` | 路径须在允许根内、存在且为目录；重复 409 `duplicate_source`；不存在 422 `invalid_argument`；越界/重解析点 422 `path_not_allowed` |
 | `sources.remove` | `{"path":"..."}` | 不区分大小写匹配后移除；找不到 422 `source_not_found` |
 | `sources.setEnabled` | `{"path":"...","enabled":true\|false}` | 单行启用/禁用并保存；找不到 422 `source_not_found` |
@@ -222,7 +234,8 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `manual.set` | `{"paths":["<绝对文件>",...]}` | `[]` 清除；每项须在允许根内、存在且为支持的图片；去重并忽略空项/空白项；保存失败 500 `save_failed`；之后 next 只从勾选池挑选 |
 | `hotkey.set` | `{"next":-1..9,"prev":-1..9}` | 委托 `CommitHotkey`；测试模式只做逻辑校验和内存更新，不调用 `RegisterHotKey`；冲突/拒绝 422 `hotkey_rejected` 且配置回滚；越界/非整数 422 `invalid_argument`（`field` 为 `next`/`prev`） |
 | `simulate.apply` | `{"mode":"success\|fail","delayMs":0..5000,"target":"<可选 monitorId>"}` | 设置 dry-run 行为（默认 `success`/0）；给 `target` 时只有该显示器的逐台写入失败，共用/全局写入仍全部失败；`delayMs` 模拟耗时；不影响生产引擎；非法参数 422 |
-| `simulate.monitors` | `{"count":1..4}` | 替换测试进程的活动显示器为 N 台模拟屏并刷新拓扑；不读写真实桌面；越界 422 |
+| `simulate.monitors` | `{"count":1..4,"sizes":[{"width","height"},...]}` | 替换测试进程的活动显示器为 N 台模拟屏并刷新拓扑；不读写真实桌面；越界 422。可选 `sizes` 每台一项（100..10000），省略时全部 1920x1080，用来模拟竖屏 |
+| `display.setSources` | `{"monitor":"<monitorId>","paths":["<已启用的源目录>",...]}` | 设置该屏的壁纸源绑定（`paths` 为空数组 = 跟随全局），写沙箱 ini 的 `display_sources=`；未知显示器 422 `invalid_argument`，非已启用源 422 `unknown_source` |
 | `simulate.thumbnail` | `{"delayMs":0..5000}` | 仅测试：本进程每次缩略图生成在写盘前等待 `delayMs`（默认 0）；验证慢缩略图不阻塞 UI 线程；不改变预览内容；非法参数 422 |
 | `simulate.cloud` | `{"kind":"commons\|wallhaven","failure":"offline\|unauthorized\|rate_limited\|server\|empty\|bad_json\|","items":[{"id","path","title?","author?","width?","height?","published?","licenseName?","fileSize?","declaredSize?","skipDeclaredCheck?","minimalQualified?","downloadError?"}],"retryDelayMs?","maxCacheBytes?","reserveBytes?}` | 仅测试：替换该图源的假目录/失败模式；每个 `path` 必须是允许根内的真实图片夹具；可选测试预算和退避覆盖；不访问真实图源 |
 | `cloud.subscribe` | `{"kind":"commons\|wallhaven","query?","categories?","key?}` | 订阅云源并写沙箱 ini；Wallhaven `categories` 为三位 0/1；`key` 用 DPAPI 加密保存，响应只返回 `keyUnreadable`，不返回 key |

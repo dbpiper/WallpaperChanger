@@ -73,6 +73,9 @@ namespace WallpaperChanger
                     w.WriteStartObject("labels");
                     w.WriteString("manualBadge", form.Test_ManualBadgeText);
                     w.WriteString("pauseMenu", form.Test_PauseMenuText);
+                    w.WriteBoolean("colorSlideVisible", form.Test_ColorSlideCardVisible);
+                    w.WriteBoolean("colorRhythmVisible", form.Test_RhythmCardVisible);
+                    w.WriteBoolean("colorDimVisible", form.Test_DimCardVisible);
                     w.WriteEndObject();
                     w.WriteStartObject("status");
                     w.WriteString("main", form.Test_StatusMain);
@@ -97,6 +100,11 @@ namespace WallpaperChanger
                     w.WriteBoolean("autoStart", Config.AutoStart);
                     w.WriteBoolean("autoStartMinimized", Config.AutoStartMinimized);
                     w.WriteBoolean("checkUpdates", Config.CheckUpdates);
+                    w.WriteBoolean("aspectAware", Config.AspectAware);
+                    w.WriteBoolean("colorMode", Config.ColorMode);
+                    w.WriteBoolean("colorSlide", Config.ColorSlide);
+                    w.WriteBoolean("colorRhythm", Config.ColorRhythm);
+                    w.WriteBoolean("colorDim", Config.ColorDim);
                     w.WriteString("language", Loc.Language);
                     w.WriteString("theme", Theme.ToConfig(Config.ThemeMode));
                     w.WriteNumber("sortPicker", Config.PickerSort);
@@ -135,6 +143,9 @@ namespace WallpaperChanger
                         w.WriteString("lastApplied", d.LastApplied ?? "");
                         WriteStringArray(w, "history", d.History);
                         WriteStringArray(w, "forward", d.Forward);
+                        WriteStringArray(w, "sources", d.Sources);
+                        w.WriteString("bindText", d.BindText ?? "");
+                        w.WriteBoolean("bindEnabled", d.BindEnabled);
                         w.WriteEndObject();
                     }
                     w.WriteEndArray();

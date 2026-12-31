@@ -1014,10 +1014,59 @@ namespace System.Drawing
 
         public void Save(string filename, ImageFormat format)
         {
+            Save(filename, format, -1);
+        }
+
+        // quality >= 0 passes the JPEG quality encoder parameter (0..100);
+        // -1 keeps GDI+'s default.
+        public void Save(string filename, ImageFormat format, int quality)
+        {
             CheckDisposed();
             Guid clsid = EncoderClsid(format);
-            int st = GdiPlusNative.GdipSaveImageToFile(GpImage, filename, ref clsid, IntPtr.Zero);
+            int st;
+            if (quality < 0)
+            {
+                st = GdiPlusNative.GdipSaveImageToFile(GpImage, filename, ref clsid, IntPtr.Zero);
+            }
+            else
+            {
+                EncoderParametersNative pars = new EncoderParametersNative();
+                pars.Count = 1;
+                pars.Param0.Guid = new Guid("1d5be4b5-fa4a-452d-9cdd-5db35105e7eb");
+                pars.Param0.NumberOfValues = 1;
+                pars.Param0.Type = 4;
+                IntPtr qPtr = Marshal.AllocHGlobal(4);
+                IntPtr parsPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(EncoderParametersNative)));
+                try
+                {
+                    Marshal.WriteInt32(qPtr, quality > 100 ? 100 : quality);
+                    pars.Param0.Value = qPtr;
+                    Marshal.StructureToPtr(pars, parsPtr, false);
+                    st = GdiPlusNative.GdipSaveImageToFile(GpImage, filename, ref clsid, parsPtr);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(parsPtr);
+                    Marshal.FreeHGlobal(qPtr);
+                }
+            }
             if (st != 0) throw new IOException("GdipSaveImageToFile failed: " + st);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct EncoderParameterNative
+        {
+            public Guid Guid;
+            public uint NumberOfValues;
+            public uint Type;
+            public IntPtr Value;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct EncoderParametersNative
+        {
+            public uint Count;
+            public EncoderParameterNative Param0;
         }
 
         public void Save(Stream stream)
@@ -1896,6 +1945,16 @@ namespace System.Drawing.Drawing2D
             GdiPlusRuntime.Ensure();
             int st = GdiPlusNative.GdipCreateImageAttributes(out Native);
             if (st != 0) throw new InvalidOperationException("GdipCreateImageAttributes failed: " + st);
+        }
+
+        public unsafe void SetColorMatrix(float[] matrix)
+        {
+            if (matrix == null || matrix.Length != 25)
+                throw new ArgumentException("color matrix must have 25 entries");
+            float* m = stackalloc float[25];
+            for (int i = 0; i < 25; i++) m[i] = matrix[i];
+            int st = GdiPlusNative.GdipSetImageAttributesColorMatrix(Native, 1, true, (IntPtr)m, IntPtr.Zero, 0);
+            if (st != 0) throw new InvalidOperationException("GdipSetImageAttributesColorMatrix failed: " + st);
         }
 
         public unsafe void SetAlpha(float alpha)

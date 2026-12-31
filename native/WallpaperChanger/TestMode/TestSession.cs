@@ -363,7 +363,8 @@ namespace WallpaperChanger
                         lock (actionsLock) { activeJob = rec; }
                         // PerformClick drives the real Next/Prev button handler;
                         // the work itself runs on MainForm's worker task.
-                        form.Test_Click(outcome.JobTarget);
+                        if (outcome.JobTarget == "rotation.auto") form.Test_AutoRotate();
+                        else form.Test_Click(outcome.JobTarget);
                         return;
                     }
                     TestActionRecord syncRec = CreateRecordLocked(name, "completed",

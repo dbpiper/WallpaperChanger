@@ -5717,6 +5717,88 @@ namespace WallpaperChanger
         }
     }
 
+    // ---- grouped sub-rows plate ------------------------------------------
+
+    // The recessed plate that groups the rows belonging to one master switch
+    // inside a card. It is a real container: the rows live inside it, so their
+    // labels (which clear with Parent.BackColor) paint on the plate's own fill
+    // instead of punching holes in it, and the switches are laid out against
+    // the plate's width rather than the card's.
+    internal sealed class GroupPlate : Panel, IThemed
+    {
+        private const int RowH = 48;
+        private const int Pad = 18;
+        private const int RowGap = 12;
+        private KitLabel[] titles;
+        private KitLabel[] notes;
+        private ToggleSwitch[] switches;
+
+        public GroupPlate()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            TabStop = false;
+            BackColor = Theme.InputBack;
+        }
+
+        public void SetRows(KitLabel[] rowTitles, KitLabel[] rowNotes, ToggleSwitch[] rowSwitches)
+        {
+            titles = rowTitles;
+            notes = rowNotes;
+            switches = rowSwitches;
+            for (int i = 0; i < titles.Length; i++)
+            {
+                Controls.Add(titles[i]);
+                Controls.Add(notes[i]);
+                Controls.Add(switches[i]);
+            }
+            LayoutRows();
+        }
+
+        // Design coordinates scaled to the live DPI: rows are 48 tall, text
+        // starts 18 in from the left, switches end 18 from the right and the
+        // text column stops short of them.
+        public void LayoutRows()
+        {
+            if (titles == null) return;
+            int pad = Gfx.S(this, Pad);
+            int swW = Gfx.S(this, Theme.SwitchW);
+            int swH = Gfx.S(this, Theme.SwitchH);
+            int textW = Math.Max(0, Width - pad * 2 - swW - Gfx.S(this, RowGap));
+            for (int i = 0; i < titles.Length; i++)
+            {
+                int top = Gfx.S(this, i * RowH);
+                titles[i].SetBounds(pad, top + Gfx.S(this, 7), textW, Gfx.S(this, 18));
+                notes[i].SetBounds(pad, top + Gfx.S(this, 26), textW, Gfx.S(this, 16));
+                switches[i].SetBounds(Width - pad - swW, top + Gfx.S(this, 8), swW, swH);
+            }
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutRows();
+        }
+
+        public void ApplyTheme()
+        {
+            BackColor = Theme.InputBack;
+            Invalidate();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent) { }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Surface);
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            Gfx.FillRound(g, r, Gfx.S(this, Theme.RadInput), Theme.InputBack);
+            Gfx.StrokeRound(g, r, Gfx.S(this, Theme.RadInput), Theme.Border, 1f);
+        }
+    }
+
     // ---- hairline separator ---------------------------------------------
 
     // The design's ".sep": a full-width hairline in the border colour.

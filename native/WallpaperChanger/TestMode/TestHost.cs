@@ -151,6 +151,7 @@ namespace WallpaperChanger
                         {
                             try { Log.Write("test: watchdog forcing exit"); } catch { }
                             try { if (watchdogServer != null) watchdogServer.Stop(); } catch { }
+                            try { ImageFeatures.Close(); } catch { }
                             try { DeleteSandbox(sandboxDir, markerValue); } catch { }
                             AppPaths.DataDirOverride = null;
                             try { if (File.Exists(watchdogReady)) File.Delete(watchdogReady); } catch { }
@@ -192,6 +193,7 @@ namespace WallpaperChanger
                 Program.DiagnosticRun = false;
                 if (sandboxCreated)
                 {
+                    ImageFeatures.Close();
                     if (!DeleteSandbox(sandboxDir, markerValue)) cleanupFailed = true;
                 }
                 AppPaths.DataDirOverride = null;

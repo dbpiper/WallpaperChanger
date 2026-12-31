@@ -86,6 +86,21 @@ namespace WallpaperChanger
         private KitLabel lblStartTrayNote;
         private SegmentedControl segTheme;
         private KitDropdown cmbLang;
+        private ToggleSwitch swAspectAware;
+        private HoverTip aspectTip;
+        private ToggleSwitch swColorMode;
+        private ToggleSwitch swColorSlide;
+        private ToggleSwitch swColorRhythm;
+        private ToggleSwitch swColorDim;
+        private CardPanel cardColor;
+        private Rule colorRule;
+        private GroupPlate colorPlate;
+        private readonly KitLabel[] colorSubTitles = new KitLabel[3];
+        private readonly KitLabel[] colorSubNotes = new KitLabel[3];
+        private HoverTip colorTip;
+        private bool colorSlideShown;
+        private const int ColorRowH = 48;
+        private const int ColorRowY = 10;
         private KitLabel lblCfgPath;
         private KitLabel lblAbout;
         private FlatButton btnOpenFolder;
@@ -386,7 +401,7 @@ namespace WallpaperChanger
             if (!Program.DiagnosticRun && !Config.RotationPaused
                 && HasValidFolders() && !CurrentWallpaperInSource())
             {
-                NextWallpaper();
+                NextWallpaper(false);
             }
             RestartTimer();
 
@@ -848,6 +863,72 @@ namespace WallpaperChanger
                 if (i < 0 || i >= Loc.LanguageCodes.Length) return;
                 ChangeLanguage(Loc.LanguageCodes[i]);
             };
+
+            CardPanel cardAspect = CardText(page.AddCard(84), "gen.aspect.title", "gen.aspect.note");
+            cardAspect.HeaderReservedWidth = 64;
+            swAspectAware = cardAspect.AddHeaderControl(new ToggleSwitch(), Theme.SwitchW, Theme.SwitchH);
+            swAspectAware.CheckedChanged += delegate
+            {
+                if (loadingUi) return;
+                ApplyLive(false);
+            };
+            cardAspect.MouseEnter += delegate { ShowAspectTip(cardAspect); };
+            cardAspect.MouseLeave += delegate { HideAspectTip(); };
+            swAspectAware.MouseEnter += delegate { ShowAspectTip(swAspectAware); };
+            swAspectAware.MouseLeave += delegate { HideAspectTip(); };
+
+            // The whole colour-rhythm family lives in one card: master switch on
+            // the header line, its three sub-items below a hairline inside a
+            // recessed plate so they read as children of the switch rather than
+            // three sibling options. While the master is off the plate and its
+            // rows are hidden and the card collapses back to a single line.
+            cardColor = CardText(page.AddCard(84), "gen.colormode.title", "gen.colormode.note");
+            cardColor.HeaderReservedWidth = 64;
+            swColorMode = cardColor.AddHeaderControl(new ToggleSwitch(), Theme.SwitchW, Theme.SwitchH);
+            swColorMode.CheckedChanged += delegate
+            {
+                if (loadingUi) return;
+                ApplyLive(false);
+                SyncColorSlideVisible();
+            };
+            colorRule = cardColor.AddChild(new Rule(), 0, 0, 684, 1);
+            colorPlate = cardColor.AddChild(new GroupPlate(), 0, ColorRowY, 684, ColorRowH * 3);
+            string[] colorTitleKeys = { "gen.colorslide.title", "gen.rhythm.title", "gen.night.title" };
+            string[] colorNoteKeys = { "gen.colorslide.note", "gen.rhythm.note", "gen.night.note" };
+            string[] colorTipKeys = { "", "gen.rhythm.tip", "gen.night.tip" };
+            ToggleSwitch[] colorSwitches = new ToggleSwitch[3];
+            for (int i = 0; i < 3; i++)
+            {
+                KitLabel title = Txt(LabelStyle.BodyBold);
+                title.Text = Loc.T(colorTitleKeys[i]);
+                KitLabel note = Txt(LabelStyle.Cap, true);
+                note.Text = Loc.T(colorNoteKeys[i]);
+                ToggleSwitch sw = new ToggleSwitch();
+                sw.AccessibleName = Loc.T(colorTitleKeys[i]);
+                sw.CheckedChanged += delegate
+                {
+                    if (loadingUi) return;
+                    ApplyLive(false);
+                };
+                colorSubTitles[i] = title;
+                colorSubNotes[i] = note;
+                colorSwitches[i] = sw;
+                if (colorTipKeys[i].Length > 0)
+                {
+                    string tipKey = colorTipKeys[i];
+                    sw.AccessibleDescription = Loc.T(tipKey);
+                    title.MouseEnter += delegate { ShowColorTip(title, tipKey); };
+                    title.MouseLeave += delegate { HideColorTip(); };
+                    note.MouseEnter += delegate { ShowColorTip(note, tipKey); };
+                    note.MouseLeave += delegate { HideColorTip(); };
+                    sw.MouseEnter += delegate { ShowColorTip(sw, tipKey); };
+                    sw.MouseLeave += delegate { HideColorTip(); };
+                }
+            }
+            colorPlate.SetRows(colorSubTitles, colorSubNotes, colorSwitches);
+            swColorSlide = colorSwitches[0];
+            swColorRhythm = colorSwitches[1];
+            swColorDim = colorSwitches[2];
 
             CardPanel cardHk = CardText(page.AddCard(184), "rot.hotkeys.title", "rot.hotkeys.note");
 
@@ -1387,6 +1468,49 @@ namespace WallpaperChanger
             }
         }
 
+        // The General page switch's hover text. The Shim ToolTip has no popup,
+        // so the tip is our own borderless form (same one the nav rail uses).
+        private void ShowAspectTip(Control anchor)
+        {
+            if (anchor == null) return;
+            string tip = Loc.T("gen.aspect.tip");
+            if (string.IsNullOrEmpty(tip)) return;
+            if (aspectTip == null) aspectTip = new HoverTip();
+            aspectTip.ShowHint(tip, anchor.RectangleToScreen(anchor.ClientRectangle));
+        }
+
+        private void HideAspectTip()
+        {
+            if (aspectTip != null) aspectTip.HideHint();
+        }
+
+        private void ShowColorTip(Control anchor, string tipKey)
+        {
+            if (anchor == null) return;
+            string tip = Loc.T(tipKey);
+            if (string.IsNullOrEmpty(tip)) return;
+            if (colorTip == null) colorTip = new HoverTip();
+            colorTip.ShowHint(tip, anchor.RectangleToScreen(anchor.ClientRectangle));
+        }
+
+        private void HideColorTip()
+        {
+            if (colorTip != null) colorTip.HideHint();
+        }
+
+        // The colour-rhythm sub-items only exist while the master switch is on:
+        // hiding the plate and its rows collapses the card back to one line and
+        // the page layout takes the space back.
+        private void SyncColorSlideVisible()
+        {
+            if (cardColor == null) return;
+            bool on = Config.ColorMode;
+            colorSlideShown = on;
+            if (colorPlate != null) colorPlate.Visible = on;
+            if (colorRule != null) colorRule.Visible = on;
+            cardColor.Relayout();
+        }
+
         // Re-apply every user-visible string of this form (and the tray) in
         // the active language. Called once after the controls exist and
         // again whenever the user switches the language, so no restart is
@@ -1518,6 +1642,29 @@ namespace WallpaperChanger
             if (swAutoStart != null) swAutoStart.AccessibleName = Loc.T("gen.startup.title");
             if (swStartTray != null) swStartTray.AccessibleName = Loc.T("gen.startup.minimize");
             if (swUpdateCheck != null) swUpdateCheck.AccessibleName = Loc.T("update.auto");
+            if (swAspectAware != null)
+            {
+                swAspectAware.AccessibleName = Loc.T("gen.aspect.title");
+                swAspectAware.AccessibleDescription = Loc.T("gen.aspect.tip");
+            }
+            if (swColorMode != null) swColorMode.AccessibleName = Loc.T("gen.colormode.title");
+            if (swColorSlide != null) swColorSlide.AccessibleName = Loc.T("gen.colorslide.title");
+            if (swColorRhythm != null)
+            {
+                swColorRhythm.AccessibleName = Loc.T("gen.rhythm.title");
+                swColorRhythm.AccessibleDescription = Loc.T("gen.rhythm.tip");
+            }
+            if (swColorDim != null)
+            {
+                swColorDim.AccessibleName = Loc.T("gen.night.title");
+                swColorDim.AccessibleDescription = Loc.T("gen.night.tip");
+            }
+            if (colorSubTitles[0] != null) colorSubTitles[0].Text = Loc.T("gen.colorslide.title");
+            if (colorSubTitles[1] != null) colorSubTitles[1].Text = Loc.T("gen.rhythm.title");
+            if (colorSubTitles[2] != null) colorSubTitles[2].Text = Loc.T("gen.night.title");
+            if (colorSubNotes[0] != null) colorSubNotes[0].Text = Loc.T("gen.colorslide.note");
+            if (colorSubNotes[1] != null) colorSubNotes[1].Text = Loc.T("gen.rhythm.note");
+            if (colorSubNotes[2] != null) colorSubNotes[2].Text = Loc.T("gen.night.note");
             if (segTheme != null) segTheme.AccessibleName = Loc.T("gen.appearance");
             if (cmbLang != null) cmbLang.AccessibleName = Loc.T("gen.language.title");
             if (keyNext != null) keyNext.AccessibleName = Loc.T("a11y.hotkey.next");
@@ -2234,7 +2381,7 @@ namespace WallpaperChanger
             }
         }
 
-        private static string SourceName(string folder)
+        internal static string SourceName(string folder)
         {
             try
             {
@@ -2294,6 +2441,12 @@ namespace WallpaperChanger
             swAutoStart.Checked = Config.AutoStart;
             swStartTray.Checked = Config.AutoStartMinimized;
             if (swUpdateCheck != null) swUpdateCheck.Checked = Config.CheckUpdates;
+            if (swAspectAware != null) swAspectAware.Checked = Config.AspectAware;
+            if (swColorMode != null) swColorMode.Checked = Config.ColorMode;
+            if (swColorSlide != null) swColorSlide.Checked = Config.ColorSlide;
+            if (swColorRhythm != null) swColorRhythm.Checked = Config.ColorRhythm;
+            if (swColorDim != null) swColorDim.Checked = Config.ColorDim;
+            SyncColorSlideVisible();
             keyNext.Value = (Config.Hotkey >= 0 && Config.Hotkey <= 9) ? Config.Hotkey : -1;
             keyPrev.Value = (Config.HotkeyPrev >= 0 && Config.HotkeyPrev <= 9) ? Config.HotkeyPrev : -1;
             SyncThemeSeg();
@@ -2334,6 +2487,11 @@ namespace WallpaperChanger
             // choice autostart will use again once switched back on.
             Config.AutoStartMinimized = swStartTray.Checked;
             if (swUpdateCheck != null) Config.CheckUpdates = swUpdateCheck.Checked;
+            if (swAspectAware != null) Config.AspectAware = swAspectAware.Checked;
+            if (swColorMode != null) Config.ColorMode = swColorMode.Checked;
+            if (swColorSlide != null) Config.ColorSlide = swColorSlide.Checked;
+            if (swColorRhythm != null) Config.ColorRhythm = swColorRhythm.Checked;
+            if (swColorDim != null) Config.ColorDim = swColorDim.Checked;
             // Hotkeys are written straight to Config by the key caps on
             // commit, so there is nothing to collect for them here.
         }
@@ -2587,7 +2745,7 @@ namespace WallpaperChanger
         // Manual "next" entry (hotkey / button / tray): redo-aware. If the
         // user pressed "previous" and is pressing "next" again, restore the
         // wallpaper they stepped away from instead of jumping to a new pick.
-        private void NextWallpaper()
+        private void NextWallpaper(bool manual = true)
         {
             if (UseIndependentMode)
             {
@@ -2614,7 +2772,7 @@ namespace WallpaperChanger
                 return;
             }
 
-            StartFreshPickTask();
+            StartFreshPickTask(true);
         }
 
         // Automatic rotation: always move to a fresh wallpaper and abandon
@@ -2631,7 +2789,7 @@ namespace WallpaperChanger
             if (Config.RotationPaused) return;   // a stray tick after pausing must not switch
             if (!HasValidFolders()) return;
             busy = true;
-            StartFreshPickTask();
+            StartFreshPickTask(false);
         }
 
         // Restore the most recent "previous"-departed wallpaper (redo).
@@ -2664,11 +2822,12 @@ namespace WallpaperChanger
             });
         }
 
-        private void StartFreshPickTask()
+        private void StartFreshPickTask(bool manual)
         {
             forward.Clear();
             List<string> folders = Config.EnabledFolders();
             bool recursive = Config.Recursive;
+            MonitorInfo mon = monitors.Count > 0 ? monitors[0] : null;
 
             Task.Run(delegate
             {
@@ -2695,7 +2854,7 @@ namespace WallpaperChanger
                         });
                         return;
                     }
-                    picked = PickNext(pool);
+                    picked = PickNext(NarrowPool(pool, mon, lastApplied, manual));
                 }
                 catch (Exception ex)
                 {
@@ -2780,7 +2939,12 @@ namespace WallpaperChanger
         private void ApplyOnWorkerThen(string path, Action<bool> onApplied)
         {
             bool ok = false;
-            try { ok = WallpaperEngine.Apply(path, Config.Style); }
+            try
+            {
+                MonitorInfo primary = monitors.Count > 0 ? monitors[0] : null;
+                string applied = NightFilter.Prepare(path, MonitorLongSide(primary));
+                ok = WallpaperEngine.Apply(applied, Config.Style);
+            }
             catch { ok = false; }
             SafeUi(delegate
             {
@@ -2852,6 +3016,138 @@ namespace WallpaperChanger
         private void ReportBusy()
         {
             SetStatus(delegate { return Loc.T("status.busy"); });
+        }
+
+        // The one place where preferences narrow the candidate pool before the
+        // usual pick rules run. Every pick path calls it; later phases add
+        // their rule inside this function instead of at each call site.
+        internal static List<string> NarrowPool(List<string> pool, MonitorInfo monitor,
+            string current, bool manual)
+        {
+            if (pool == null) return new List<string>();
+            List<string> result = pool;
+            if (Config.AspectAware)
+                result = FilterByAspect(result, monitor != null && monitor.IsPortrait, current);
+            if (Config.ColorMode && Config.RandomOrder && !manual)
+            {
+                if (Config.ColorRhythm) result = NarrowByDaytime(result, ColorClock.Now);
+                if (Config.ColorSlide) result = NarrowByColorSlide(result, current);
+            }
+            return result;
+        }
+
+        // Daytime rhythm: score every candidate on the numbers the feature
+        // cache already holds and keep the top slice. Day (07:00-17:00) wants
+        // bright, evening (17:00-21:00) wants warm, night (21:00-07:00) wants
+        // dim. Fewer than two scored pictures means the pool is handed back
+        // untouched, same as colour slide.
+        internal static List<string> NarrowByDaytime(List<string> pool, DateTime now)
+        {
+            if (pool == null || pool.Count < 3) return pool;
+            int hour = now.Hour;
+            List<string> paths = new List<string>();
+            List<double> score = new List<double>();
+            foreach (string p in pool)
+            {
+                ImageFeature f;
+                if (!ImageFeatures.TryGet(p, out f)) continue;
+                paths.Add(p);
+                score.Add(RhythmScore(f, hour));
+            }
+            if (paths.Count < 2) return pool;
+            List<int> order = new List<int>();
+            for (int i = 0; i < paths.Count; i++) order.Add(i);
+            order.Sort(delegate (int a, int b)
+            {
+                int c = score[b].CompareTo(score[a]);
+                return c != 0 ? c : a.CompareTo(b);
+            });
+            int take = paths.Count / 3;
+            if (take < 3) take = 3;
+            if (take > 20) take = 20;
+            if (take > order.Count) take = order.Count;
+            List<string> narrowed = new List<string>();
+            for (int i = 0; i < take; i++) narrowed.Add(paths[order[i]]);
+            return narrowed;
+        }
+
+        internal static double RhythmScore(ImageFeature f, int hour)
+        {
+            if (hour >= 7 && hour < 17) return f.Bright;
+            if (hour >= 17 && hour < 21) return f.Warm;
+            return 100.0 - f.Bright;
+        }
+
+        // Colour slide: keep the candidates whose warm/sat are closest to the
+        // picture on screen (distance |dwarm| + |dsat|): everything within 1.5x
+        // of the closest distance, but at least the 3 and at most the 5
+        // nearest. Pools with no usable features come back untouched, so an
+        // empty feature cache leaves the pick exactly as it was.
+        internal static List<string> NarrowByColorSlide(List<string> pool, string current)
+        {
+            if (pool == null || pool.Count < 3) return pool;
+            ImageFeature cur;
+            if (string.IsNullOrEmpty(current) || !ImageFeatures.TryGet(current, out cur)) return pool;
+            List<string> paths = new List<string>();
+            List<double> dist = new List<double>();
+            foreach (string p in pool)
+            {
+                ImageFeature f;
+                if (!ImageFeatures.TryGet(p, out f)) continue;
+                paths.Add(p);
+                dist.Add(Math.Abs(f.Warm - cur.Warm) + Math.Abs(f.Sat - cur.Sat));
+            }
+            if (paths.Count < 2) return pool;
+            double min = double.MaxValue;
+            for (int i = 0; i < dist.Count; i++)
+            {
+                if (dist[i] < min) min = dist[i];
+            }
+            List<int> order = new List<int>();
+            for (int i = 0; i < paths.Count; i++) order.Add(i);
+            order.Sort(delegate (int a, int b)
+            {
+                int c = dist[a].CompareTo(dist[b]);
+                return c != 0 ? c : a.CompareTo(b);
+            });
+            int within = 0;
+            double limit = min * 1.5 + 1e-9;
+            for (int i = 0; i < order.Count; i++)
+            {
+                if (dist[order[i]] <= limit) within++;
+            }
+            int take = Math.Max(3, within);
+            if (take > 5) take = 5;
+            if (take > order.Count) take = order.Count;
+            List<string> narrowed = new List<string>();
+            for (int i = 0; i < take; i++) narrowed.Add(paths[order[i]]);
+            return narrowed;
+        }
+
+        // Aspect-aware prefilter for the pool. A portrait screen keeps images
+        // at most 1.1x wider than tall (portrait plus near-square); a landscape
+        // screen keeps images at least 0.9x as wide as tall (landscape plus
+        // near-square). When nothing survives, or the only survivor is the
+        // wallpaper already on screen, the whole pool is handed back unchanged
+        // so the switch still happens the usual way.
+        internal static List<string> FilterByAspect(List<string> pool, bool wantPortrait, string current)
+        {
+            if (pool == null) return new List<string>();
+            List<string> filtered = new List<string>();
+            foreach (string p in pool)
+            {
+                int w, h;
+                if (!ImageAspect.TryGetSize(p, out w, out h)) continue;
+                bool fits = wantPortrait ? (w * 10 <= h * 11) : (w * 10 >= h * 9);
+                if (fits) filtered.Add(p);
+            }
+            if (filtered.Count == 0) return pool;
+            if (filtered.Count == 1 && !string.IsNullOrEmpty(current)
+                && string.Equals(NormPath(filtered[0]), NormPath(current), StringComparison.OrdinalIgnoreCase))
+            {
+                return pool;
+            }
+            return filtered;
         }
 
         private string PickNext(List<string> imgs)

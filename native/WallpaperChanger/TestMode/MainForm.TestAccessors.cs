@@ -33,6 +33,9 @@ namespace WallpaperChanger
             public string LastApplied;
             public List<string> History;
             public List<string> Forward;
+            public List<string> Sources;
+            public string BindText;
+            public bool BindEnabled;
         }
 
         // ---- read-only snapshot accessors ---------------------------------
@@ -72,6 +75,18 @@ namespace WallpaperChanger
                 r.Forward = tr == null ? new List<string>() : new List<string>(tr.Forward);
                 r.Current = r.History.Count > 0 ? r.History[r.History.Count - 1] : null;
                 r.LastApplied = tr == null ? "" : (tr.LastApplied ?? "");
+                r.Sources = Config.GetMonitorSources(m.Id);
+                DisplayCardView card = null;
+                foreach (DisplayCardView v in displayCards)
+                {
+                    if (v != null && string.Equals(v.MonitorId, m.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        card = v;
+                        break;
+                    }
+                }
+                r.BindText = card != null && card.Bind != null ? card.Bind.Text : "";
+                r.BindEnabled = card != null && card.Bind != null && card.Bind.Enabled;
                 rows.Add(r);
             }
             return rows;
@@ -176,6 +191,11 @@ namespace WallpaperChanger
                 case "general.autoStart": sw = swAutoStart; break;
                 case "general.startMinimized": sw = swStartTray; break;
                 case "general.updateCheck": sw = swUpdateCheck; break;
+                case "general.aspectAware": sw = swAspectAware; break;
+                case "general.colorMode": sw = swColorMode; break;
+                case "general.colorSlide": sw = swColorSlide; break;
+                case "general.colorRhythm": sw = swColorRhythm; break;
+                case "general.colorDim": sw = swColorDim; break;
                 default: return TestUiStatus.UnknownTarget;
             }
             if (currentPage != 2) return TestUiStatus.NotOnPage;
@@ -271,6 +291,35 @@ namespace WallpaperChanger
             RefreshNowCard();
             RefreshStatusLine();
             return saved;
+        }
+
+        internal void Test_AutoRotate()
+        {
+            AutoRotate();
+        }
+
+        internal bool Test_ColorSlideCardVisible
+        {
+            get { return cardColor != null && colorSlideShown; }
+        }
+
+        internal bool Test_RhythmCardVisible
+        {
+            get { return cardColor != null && colorSlideShown; }
+        }
+
+        internal bool Test_DimCardVisible
+        {
+            get { return cardColor != null && colorSlideShown; }
+        }
+
+        internal bool Test_SetDisplaySources(string monitorId, List<string> folders)
+        {
+            if (FindMonitor(monitorId) == null) return false;
+            Config.SetMonitorSources(monitorId, folders);
+            bool ok = Config.Save();
+            SyncBindButtons();
+            return ok;
         }
 
         internal bool Test_TryCommitHotkey(int next, int prev)
