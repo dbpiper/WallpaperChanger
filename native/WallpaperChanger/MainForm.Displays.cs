@@ -729,7 +729,7 @@ namespace WallpaperChanger
         {
             if (anchor == null) return;
             if (bindTip == null) bindTip = new HoverTip();
-            bindTip.ShowHint(Loc.T("disp.bind.sharedhint"), anchor.RectangleToScreen(anchor.ClientRectangle));
+            bindTip.ShowHint(Loc.T("disp.bind.sharedhint"), anchor.RectangleToScreen(anchor.ClientRectangle), anchor);
         }
 
         private void HideBindTip()

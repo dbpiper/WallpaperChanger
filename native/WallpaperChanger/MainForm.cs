@@ -87,6 +87,7 @@ namespace WallpaperChanger
         private SegmentedControl segTheme;
         private KitDropdown cmbLang;
         private ToggleSwitch swAspectAware;
+        private CardPanel cardAspect;
         private HoverTip aspectTip;
         private ToggleSwitch swColorMode;
         private ToggleSwitch swColorSlide;
@@ -864,7 +865,7 @@ namespace WallpaperChanger
                 ChangeLanguage(Loc.LanguageCodes[i]);
             };
 
-            CardPanel cardAspect = CardText(page.AddCard(84), "gen.aspect.title", "gen.aspect.note");
+            cardAspect = CardText(page.AddCard(84), "gen.aspect.title", "gen.aspect.note");
             cardAspect.HeaderReservedWidth = 64;
             swAspectAware = cardAspect.AddHeaderControl(new ToggleSwitch(), Theme.SwitchW, Theme.SwitchH);
             swAspectAware.CheckedChanged += delegate
@@ -917,12 +918,12 @@ namespace WallpaperChanger
                 {
                     string tipKey = colorTipKeys[i];
                     sw.AccessibleDescription = Loc.T(tipKey);
-                    title.MouseEnter += delegate { ShowColorTip(title, tipKey); };
-                    title.MouseLeave += delegate { HideColorTip(); };
-                    note.MouseEnter += delegate { ShowColorTip(note, tipKey); };
-                    note.MouseLeave += delegate { HideColorTip(); };
-                    sw.MouseEnter += delegate { ShowColorTip(sw, tipKey); };
-                    sw.MouseLeave += delegate { HideColorTip(); };
+                    title.MouseEnter += delegate { ShowColorRowTip(i, tipKey); };
+                    title.MouseLeave += delegate { HideColorRowTip(i); };
+                    note.MouseEnter += delegate { ShowColorRowTip(i, tipKey); };
+                    note.MouseLeave += delegate { HideColorRowTip(i); };
+                    sw.MouseEnter += delegate { ShowColorRowTip(i, tipKey); };
+                    sw.MouseLeave += delegate { HideColorRowTip(i); };
                 }
             }
             colorPlate.SetRows(colorSubTitles, colorSubNotes, colorSwitches);
@@ -1476,26 +1477,64 @@ namespace WallpaperChanger
             string tip = Loc.T("gen.aspect.tip");
             if (string.IsNullOrEmpty(tip)) return;
             if (aspectTip == null) aspectTip = new HoverTip();
-            aspectTip.ShowHint(tip, anchor.RectangleToScreen(anchor.ClientRectangle));
+            // Anchor the whole card, not whichever control the pointer is on:
+            // crossing from the card to its switch keeps the hint in one place.
+            Rectangle r = cardAspect != null && cardAspect.Visible
+                ? cardAspect.RectangleToScreen(cardAspect.ClientRectangle)
+                : anchor.RectangleToScreen(anchor.ClientRectangle);
+            aspectTip.ShowHint(tip, r, cardAspect ?? anchor);
         }
 
         private void HideAspectTip()
         {
-            if (aspectTip != null) aspectTip.HideHint();
+            if (aspectTip == null) return;
+            if (cardAspect != null && cardAspect.Visible
+                && cardAspect.RectangleToScreen(cardAspect.ClientRectangle).Contains(CursorScreenPos())) return;
+            aspectTip.HideHint();
         }
 
-        private void ShowColorTip(Control anchor, string tipKey)
+        private void ShowColorTip(Rectangle anchor, string tipKey)
         {
-            if (anchor == null) return;
             string tip = Loc.T(tipKey);
-            if (string.IsNullOrEmpty(tip)) return;
+            if (string.IsNullOrEmpty(tip) || anchor.Width <= 0) return;
             if (colorTip == null) colorTip = new HoverTip();
-            colorTip.ShowHint(tip, anchor.RectangleToScreen(anchor.ClientRectangle));
+            colorTip.ShowHint(tip, anchor, (Control)colorPlate ?? this);
         }
 
         private void HideColorTip()
         {
             if (colorTip != null) colorTip.HideHint();
+        }
+
+        // A colour sub-row's own rect on screen: the hover hint anchors to the
+        // whole row, so moving between its title, note and switch leaves the
+        // hint exactly where it is.
+        private Rectangle ColorRowScreenRect(int index)
+        {
+            if (colorPlate == null) return Rectangle.Empty;
+            int top = Gfx.S(colorPlate, index * ColorRowH);
+            int h = Gfx.S(colorPlate, ColorRowH);
+            return colorPlate.RectangleToScreen(new Rectangle(0, top, colorPlate.Width, h));
+        }
+
+        private void ShowColorRowTip(int index, string tipKey)
+        {
+            ShowColorTip(ColorRowScreenRect(index), tipKey);
+        }
+
+        private void HideColorRowTip(int index)
+        {
+            if (colorTip == null) return;
+            Rectangle r = ColorRowScreenRect(index);
+            if (r.Width > 0 && r.Contains(CursorScreenPos())) return;
+            colorTip.HideHint();
+        }
+
+        private static Point CursorScreenPos()
+        {
+            Win32.POINT p;
+            if (Win32.GetCursorPos(out p)) return new Point(p.X, p.Y);
+            return Point.Empty;
         }
 
         // The colour-rhythm sub-items only exist while the master switch is on:

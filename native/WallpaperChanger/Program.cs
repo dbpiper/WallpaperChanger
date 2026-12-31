@@ -2948,6 +2948,90 @@ namespace WallpaperChanger
                     }
                 }
 
+                // Screenshot-only hover hint: WC_DIAG_TIP=aspect|rhythm|night shows
+                // that hint through the product's own hover path and photographs
+                // the hint window on its own (the main PrintWindow does not
+                // contain other top-level windows).
+                string diagTip = Environment.GetEnvironmentVariable("WC_DIAG_TIP");
+                if (!string.IsNullOrEmpty(diagTip))
+                {
+                    bool diagTipShown = false;
+                    System.Text.StringBuilder tipLog = new System.Text.StringBuilder();
+                    System.Reflection.BindingFlags priv = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    if (diagTip == "bottom")
+                    {
+                        System.Drawing.Rectangle wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                        System.Drawing.Rectangle low = new System.Drawing.Rectangle(wa.Left + 200, wa.Bottom - 20, 300, 20);
+                        object hint = typeof(MainForm).GetField("aspectTip", priv) != null
+                            ? Field<System.Windows.Forms.Control>(form, "aspectTip") : null;
+                        System.Reflection.MethodInfo m = typeof(MainForm).Assembly.GetType("WallpaperChanger.HoverTip")
+                            .GetMethod("ShowHint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+                        System.Windows.Forms.Control tc2 = hint as System.Windows.Forms.Control;
+                        if (tc2 == null)
+                        {
+                            tc2 = (System.Windows.Forms.Control)Activator.CreateInstance(typeof(MainForm).Assembly.GetType("WallpaperChanger.HoverTip"));
+                            typeof(MainForm).GetField("aspectTip", priv).SetValue(form, tc2);
+                        }
+                        m.Invoke(tc2, new object[] { Loc.T("gen.aspect.tip"), low, form });
+                        tipLog.AppendLine("anchor=" + low + " workarea=" + wa);
+                        Pump(500);
+                        tipLog.AppendLine("bounds=" + tc2.Bounds.X + "," + tc2.Bounds.Y + "," + tc2.Width + "x" + tc2.Height
+                            + " visible=" + tc2.Visible);
+                        using (System.Drawing.Bitmap tb2 = new System.Drawing.Bitmap(Math.Max(1, tc2.Width), Math.Max(1, tc2.Height)))
+                        {
+                            using (System.Drawing.Graphics tg2 = System.Drawing.Graphics.FromImage(tb2))
+                            {
+                                IntPtr h2 = tg2.GetHdc();
+                                try { PrintWindow(tc2.Handle, h2, 2); }
+                                finally { tg2.ReleaseHdc(h2); }
+                            }
+                            tb2.Save(pngPath + ".tip.png", System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                        try { System.IO.File.WriteAllText(pngPath + ".txt", tipLog.ToString()); } catch { }
+                        diagTipShown = true;
+                    }
+                    if (!diagTipShown && diagTip == "aspect")
+                    {
+                        System.Windows.Forms.Control card = Field<System.Windows.Forms.Control>(form, "cardAspect");
+                        System.Reflection.MethodInfo showAsp = typeof(MainForm).GetMethod("ShowAspectTip", priv);
+                        if (showAsp != null && card != null) showAsp.Invoke(form, new object[] { card });
+                        tipLog.AppendLine("anchor=" + (card == null ? "none" : card.RectangleToScreen(card.ClientRectangle).ToString()));
+                    }
+                    else if (!diagTipShown)
+                    {
+                        bool night = diagTip == "night";
+                        System.Reflection.MethodInfo showRow = typeof(MainForm).GetMethod("ShowColorRowTip", priv);
+                        if (showRow != null)
+                            showRow.Invoke(form, new object[] { night ? 2 : 1, night ? "gen.night.tip" : "gen.rhythm.tip" });
+                        System.Reflection.MethodInfo rowRect = typeof(MainForm).GetMethod("ColorRowScreenRect", priv);
+                        if (rowRect != null)
+                            tipLog.AppendLine("anchor=" + rowRect.Invoke(form, new object[] { night ? 2 : 1 }));
+                    }
+                    Pump(500);
+                    System.Windows.Forms.Control tip = diagTipShown ? null : Field<System.Windows.Forms.Control>(form,
+                        diagTip == "aspect" ? "aspectTip" : "colorTip");
+                    if (tip != null)
+                    {
+                        tipLog.AppendLine("bounds=" + tip.Bounds.X + "," + tip.Bounds.Y + ","
+                            + tip.Width + "x" + tip.Height + " visible=" + tip.Visible
+                            + " workarea=" + System.Windows.Forms.Screen.FromControl(tip).WorkingArea);
+                        using (System.Drawing.Bitmap tb = new System.Drawing.Bitmap(Math.Max(1, tip.Width), Math.Max(1, tip.Height)))
+                        {
+                            bool tok = false;
+                            using (System.Drawing.Graphics tg = System.Drawing.Graphics.FromImage(tb))
+                            {
+                                IntPtr thdc = tg.GetHdc();
+                                try { tok = PrintWindow(tip.Handle, thdc, 2); }
+                                finally { tg.ReleaseHdc(thdc); }
+                            }
+                            tb.Save(pngPath + ".tip.png", System.Drawing.Imaging.ImageFormat.Png);
+                            tipLog.AppendLine("saved ok=" + tok);
+                        }
+                    }
+                    if (!diagTipShown)
+                        try { System.IO.File.WriteAllText(pngPath + ".txt", tipLog.ToString()); } catch { }
+                }
+
                 if (startupPreview == "on" || startupPreview == "on-off")
                 {
                     form.Test_PreviewStartupSwitches(true, startupPreview == "on");

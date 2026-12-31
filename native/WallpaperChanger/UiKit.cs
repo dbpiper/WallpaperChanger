@@ -2709,7 +2709,7 @@ namespace WallpaperChanger
             if (index < 0 || index >= itemRects.Count || string.IsNullOrEmpty(disabledHint)) return;
             if (hoverTip == null) hoverTip = new HoverTip();
             Rectangle r = RectangleToScreen(itemRects[index]);
-            hoverTip.ShowHint(disabledHint, r);
+            hoverTip.ShowHint(disabledHint, r, this);
         }
 
         private void HideHoverHint()
@@ -2958,11 +2958,23 @@ namespace WallpaperChanger
         }
     }
 
-    // Borderless, non-activating hover hint used for disabled nav items. The
-    // Shim ToolTip stores captions but has no popup, so this is painted by us.
-    internal class HoverTip : Form
+    // Borderless, non-activating hover hint. The Shim ToolTip stores captions
+    // but has no popup, so this is painted by us. It is anchored to the
+    // rectangle the caller passes (a row or a whole card), never to the
+    // pointer: centred under that rect, flipped above when there is no room
+    // below, clamped into the working area. Asking again with the same anchor
+    // and text while the hint is up does nothing, so moving the mouse inside
+    // one row never makes the box twitch. Shown and dismissed with a 300 ms
+    // window-alpha fade on a layered window.
+    internal class HoverTip : Form, IMotionHost
     {
+        private const int FadeMs = 300;
         private string text = "";
+        private string lastText = "";
+        private Rectangle lastAnchor;
+        private bool hasAnchor;
+        private bool fadingOut;
+        private readonly MotionValue alpha = new MotionValue(0f);
 
         public HoverTip()
         {
@@ -2975,9 +2987,28 @@ namespace WallpaperChanger
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
-        public void ShowHint(string value, Rectangle anchor)
+        // Layered so the alpha fade is a window attribute, and click-through so
+        // the hint itself never steals the hover it belongs to.
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Win32.WS_EX_LAYERED | Win32.WS_EX_TRANSPARENT
+                    | Win32.WS_EX_NOACTIVATE | Win32.WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
+
+        public void ShowHint(string value, Rectangle anchor, Control dpiFrom)
         {
             text = value ?? "";
+            // The hint is yet unparented: before it is shown its DeviceDpi is a
+            // flat 96 and Gfx.S would lay it out at 96 dpi, which then clips the
+            // text once Windows moves the window onto the real monitor. Take
+            // the scaling from the control the hint belongs to instead.
+            if (dpiFrom != null && dpiFrom.DeviceDpi > 0) SetDeviceDpi(dpiFrom.DeviceDpi);
+            if (Visible && !fadingOut && hasAnchor && anchor == lastAnchor && text == lastText) return;
             Font f = Theme.UiFont(this, Theme.FsCap);
             Size measured = TextRenderer.MeasureText(text, f, new Size(Gfx.S(this, 260), 0),
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
@@ -2985,20 +3016,74 @@ namespace WallpaperChanger
             int w = measured.Width + padX * 2 + Gfx.S(this, 2);
             int h = measured.Height + padY * 2 + Gfx.S(this, 2);
             Rectangle wa = Screen.FromRectangle(anchor).WorkingArea;
-            int x = anchor.Right + Gfx.S(this, 6);
-            if (x + w > wa.Right) x = anchor.Left - w - Gfx.S(this, 6);
-            int y = anchor.Top + (anchor.Height - h) / 2;
+            int gap = Gfx.S(this, 6);
+            int x = anchor.Left + (anchor.Width - w) / 2;
             if (x < wa.Left) x = wa.Left;
+            if (x + w > wa.Right) x = wa.Right - w;
+            if (x < wa.Left) x = wa.Left;
+            int y = anchor.Bottom + gap;
+            if (y + h > wa.Bottom) y = anchor.Top - h - gap;
             if (y < wa.Top) y = wa.Top;
             if (y + h > wa.Bottom) y = wa.Bottom - h;
             Bounds = new Rectangle(x, y, w, h);
-            if (!Visible) Show();
+            lastAnchor = anchor;
+            lastText = text;
+            hasAnchor = true;
+            fadingOut = false;
+            if (!Visible)
+            {
+                alpha.Snap(0f);
+                IntPtr created = Handle;
+                if (created != IntPtr.Zero) ApplyAlpha();
+                Show();
+            }
+            if (Motion.Reduced) alpha.Snap(1f);
+            else if (alpha.To(1f, FadeMs, MotionEase.OutCubic)) Motion.Pump(this);
+            ApplyAlpha();
             Invalidate();
         }
 
         public void HideHint()
         {
+            if (!Visible) return;
+            if (fadingOut) return;
+            if (Motion.Reduced)
+            {
+                FinishHide();
+                return;
+            }
+            fadingOut = true;
+            if (alpha.To(0f, FadeMs, MotionEase.Linear)) Motion.Pump(this);
+            else FinishHide();
+        }
+
+        private void FinishHide()
+        {
+            fadingOut = false;
+            hasAnchor = false;
+            if (alpha.Active) alpha.Snap(0f);
+            Motion.Forget(this);
             if (Visible) Hide();
+        }
+
+        private void ApplyAlpha()
+        {
+            if (!IsHandleCreated) return;
+            byte a = (byte)Math.Round(Math.Max(0f, Math.Min(1f, alpha.Value)) * 255f);
+            Win32.SetLayeredWindowAttributes(Handle, 0, a, Win32.LWA_ALPHA);
+        }
+
+        public bool StepMotion(double now)
+        {
+            bool live = alpha.Step(now);
+            ApplyAlpha();
+            if (!live)
+            {
+                if (fadingOut) FinishHide();
+                return false;
+            }
+            if (!fadingOut && alpha.Value >= 0.999f && !alpha.Active) return false;
+            return true;
         }
 
         protected override void OnPaint(PaintEventArgs e)
