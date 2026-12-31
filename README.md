@@ -50,7 +50,7 @@ Grab the latest installer from the [Releases](https://github.com/tiny-andr/Wallp
 
 No .NET runtime needed — the app is self-contained.
 
-> Current version: **v3.0.5**
+> Current version: **v3.0.6**
 
 ## Usage
 
