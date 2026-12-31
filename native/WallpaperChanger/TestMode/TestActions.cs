@@ -64,6 +64,20 @@ namespace WallpaperChanger
                         return CloudSetEnabled(form, args);
                     case "cloud.clearCache":
                         return CloudClearCache(form);
+                    case "cloud.uiOpen":
+                        return CloudUiOpen(form, args);
+                    case "cloud.uiSubmit":
+                        return CloudUiSubmit(form);
+                    case "cloud.uiCancel":
+                        return CloudUiCancel(form);
+                    case "cloud.uiToggleTag":
+                        return CloudUiToggleTag(form, args);
+                    case "cloud.uiToggleSource":
+                        return CloudUiToggleSource(form, args);
+                    case "cloud.uiOpenLink":
+                        return CloudUiOpenLink(form, args);
+                    case "cloud.uiToggleRow":
+                        return CloudUiToggleRow(form, args);
                     case "cloud.pin":
                         return CloudPin(form, args, dataDir, fixturesDir);
                     case "cloud.hide":
@@ -135,6 +149,8 @@ namespace WallpaperChanger
                 case "sources.recount":
                 case "sources.allOn":
                 case "sources.allOff":
+                case "sources.subscribe":
+                case "sources.clearCache":
                     return MapUi(form.Test_Click(target), Json(delegate (Utf8JsonWriter w)
                     {
                         w.WriteString("target", target);
@@ -384,8 +400,6 @@ namespace WallpaperChanger
             string query = OptionalString(args, "query", "");
             string categories = OptionalString(args, "categories", "100");
             string key = OptionalString(args, "key", "");
-            if (kind == CloudKind.Nasa && query.Trim().Length == 0)
-                return Error(422, "invalid_argument", "NASA topic is required", "query");
             if (kind == CloudKind.Wallhaven && categories != CloudSourceConfig.NormalizeCategories(categories))
                 return Error(422, "invalid_argument", "categories must be three 0/1 bits", "categories");
             bool unreadable;
@@ -412,8 +426,6 @@ namespace WallpaperChanger
             string categories = args.TryGetProperty("categories", out JsonElement cel)
                 ? OptionalString(args, "categories", "100") : old.Categories;
             string key = OptionalString(args, "key", "");
-            if (old.Kind == CloudKind.Nasa && query.Trim().Length == 0)
-                return Error(422, "invalid_argument", "NASA topic is required", "query");
             if (old.Kind == CloudKind.Wallhaven && categories != CloudSourceConfig.NormalizeCategories(categories))
                 return Error(422, "invalid_argument", "categories must be three 0/1 bits", "categories");
             if (!form.Test_CloudUpdate(id, query, categories, key))
@@ -456,6 +468,154 @@ namespace WallpaperChanger
         {
             long freed = form.Test_CloudClearCache();
             return Success(Json(delegate (Utf8JsonWriter w) { w.WriteNumber("freedBytes", freed); }));
+        }
+
+        private static string KindKey(CloudKind k)
+        {
+            return k == CloudKind.Commons ? "commons" : "wallhaven";
+        }
+
+        private static TestActionOutcome CloudUiOpen(MainForm form, JsonElement args)
+        {
+            string id = OptionalString(args, "id", "");
+            CloudSourceForm f = form.Test_OpenCloudForm(id.Length == 0 ? null : id);
+            if (f == null) return Error(422, "source_not_found", "cloud source not found", "id");
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteBoolean("open", true);
+                w.WriteString("selectedTags", f.Test_SelectedTags());
+                w.WriteStartArray("sources");
+                foreach (CloudKind k in new CloudKind[] { CloudKind.Commons, CloudKind.Wallhaven })
+                {
+                    w.WriteStartObject();
+                    w.WriteString("kind", KindKey(k));
+                    w.WriteBoolean("checked", f.Test_SourceChecked(k));
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }));
+        }
+
+        private static TestActionOutcome CloudUiSubmit(MainForm form)
+        {
+            CloudSourceForm f = form.Test_CloudForm;
+            if (f == null) return Error(422, "no_form", "no cloud form is open", null);
+            f.Test_Submit();
+            bool submitted = f.Submitted;
+            string err = "";
+            if (!submitted)
+            {
+                string[] fields = { "tags", "sources" };
+                foreach (string fld in fields)
+                {
+                    string e = f.Test_Error(fld);
+                    if (!string.IsNullOrEmpty(e)) { err = e; break; }
+                }
+                return Success(Json(delegate (Utf8JsonWriter w)
+                {
+                    w.WriteBoolean("submitted", false);
+                    w.WriteString("error", err);
+                }));
+            }
+            string tags = f.ResultTags;
+            bool wantCommons = f.ResultKind(CloudKind.Commons);
+            bool wantWall = f.ResultKind(CloudKind.Wallhaven);
+            bool applied = form.Test_ApplyTestCloudForm();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteBoolean("submitted", true);
+                w.WriteBoolean("applied", applied);
+                w.WriteString("tags", tags);
+                w.WriteStartArray("kinds");
+                if (wantCommons) w.WriteStringValue("commons");
+                if (wantWall) w.WriteStringValue("wallhaven");
+                w.WriteEndArray();
+            }));
+        }
+
+        private static TestActionOutcome CloudUiCancel(MainForm form)
+        {
+            CloudSourceForm f = form.Test_CloudForm;
+            if (f != null) f.Test_Cancel();
+            form.Test_ClearCloudForm();
+            return Success("{\"cancelled\":true}");
+        }
+
+        private static TestActionOutcome CloudUiToggleTag(MainForm form, JsonElement args)
+        {
+            CloudSourceForm f = form.Test_CloudForm;
+            if (f == null) return Error(422, "no_form", "no cloud form is open", null);
+            int count = CloudSourceForm.TagTokens.Length;
+            int index = -1;
+            if (args.TryGetProperty("token", out JsonElement tel) && tel.ValueKind == JsonValueKind.String)
+            {
+                string token = tel.GetString() ?? "";
+                for (int i = 0; i < count; i++)
+                    if (string.Equals(CloudSourceForm.TagTokens[i], token, StringComparison.OrdinalIgnoreCase)) index = i;
+                if (index < 0) return Error(422, "invalid_argument", "unknown tag token", "token");
+            }
+            else
+            {
+                TestError err;
+                if (!TryInt(args, "index", out index, out err)) return Fail(err);
+                if (index < 0 || index >= count)
+                    return Error(422, "invalid_argument", "index out of range", "index");
+            }
+            f.Test_ToggleTag(index);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteBoolean("selected", f.Test_TagChips[index].Selected);
+                w.WriteString("selectedTags", f.Test_SelectedTags());
+            }));
+        }
+
+        private static TestActionOutcome CloudUiToggleSource(MainForm form, JsonElement args)
+        {
+            CloudSourceForm f = form.Test_CloudForm;
+            if (f == null) return Error(422, "no_form", "no cloud form is open", null);
+            string kindRaw;
+            TestError err;
+            if (!TryString(args, "kind", out kindRaw, out err)) return Fail(err);
+            CloudKind kind;
+            if (!CloudSourceConfig.TryParseKind(kindRaw, out kind))
+                return Error(422, "invalid_argument", "unknown cloud kind", "kind");
+            f.Test_ToggleSource(kind);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("kind", KindKey(kind));
+                w.WriteBoolean("checked", f.Test_SourceChecked(kind));
+            }));
+        }
+
+        private static TestActionOutcome CloudUiOpenLink(MainForm form, JsonElement args)
+        {
+            CloudSourceForm f = form.Test_CloudForm;
+            if (f == null) return Error(422, "no_form", "no cloud form is open", null);
+            string target;
+            TestError err;
+            if (!TryString(args, "target", out target, out err)) return Fail(err);
+            string url = f.Test_OpenLink(target);
+            if (url == null) return Error(422, "invalid_argument", "link is not available in the current page", "target");
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("target", target);
+                w.WriteString("url", url);
+            }));
+        }
+
+        private static TestActionOutcome CloudUiToggleRow(MainForm form, JsonElement args)
+        {
+            string id;
+            TestError err;
+            if (!TryString(args, "id", out id, out err)) return Fail(err);
+            if (!form.Test_CloudUiToggle(id))
+                return Error(422, "source_not_found", "cloud source row not found", "id");
+            CloudSourceConfig cs = Config.FindCloudSource(id);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("id", id);
+                w.WriteBoolean("enabled", cs != null && cs.Enabled);
+            }));
         }
 
         private static TestActionOutcome CloudPin(MainForm form, JsonElement args,

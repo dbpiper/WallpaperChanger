@@ -181,7 +181,6 @@ namespace WallpaperChanger
         {
             switch (kind)
             {
-                case CloudKind.Nasa: return "images-api.nasa.gov";
                 case CloudKind.Wallhaven: return "wallhaven.cc";
                 default: return "commons.wikimedia.org";
             }
@@ -193,8 +192,6 @@ namespace WallpaperChanger
             host = host.ToLowerInvariant();
             switch (kind)
             {
-                case CloudKind.Nasa:
-                    return host == "images-assets.nasa.gov";
                 case CloudKind.Wallhaven:
                     return host == "w.wallhaven.cc";
                 default:

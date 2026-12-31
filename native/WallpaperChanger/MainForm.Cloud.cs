@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 
@@ -8,6 +9,7 @@ namespace WallpaperChanger
     public partial class MainForm
     {
         private CloudService cloud;
+        private bool cloudCacheCardVisible;
 
         private void InitCloudRuntime()
         {
@@ -18,9 +20,293 @@ namespace WallpaperChanger
             cloud.Cache.EntryEvicted += OnCloudEntryEvicted;
             cloud.StateChanged += delegate
             {
-                SafeUi(delegate { RefreshStatusLine(); });
+                SafeUi(delegate
+                {
+                    if (IsDisposed) return;
+                    RefreshStatusLine();
+                    RefreshCloudUi();
+                });
             };
             cloud.Start();
+            RefreshCloudUi();
+        }
+
+        // ---- cloud sources / cache UI (P2) ---------------------------------
+
+        private static string FormatCloudBytes(long bytes)
+        {
+            if (bytes <= 0) return "0 MB";
+            if (bytes >= 1073741824L)
+                return (bytes / 1073741824.0).ToString("0.##", CultureInfo.InvariantCulture) + " GB";
+            double mb = bytes / 1048576.0;
+            if (mb >= 10) return Math.Round(mb, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture) + " MB";
+            if (mb >= 0.05) return mb.ToString("0.#", CultureInfo.InvariantCulture) + " MB";
+            return "0 MB";
+        }
+
+        private string CloudStatusText(CloudSourceConfig cs, CloudRuntimeInfo info)
+        {
+            if (!cs.Enabled) return Loc.T("cloud.status.paused");
+            switch (info.Status)
+            {
+                case CloudSourceStatus.Disabled:
+                    return Loc.T("cloud.status.paused");
+                case CloudSourceStatus.Fetching:
+                    return Loc.T("cloud.status.fetching");
+                case CloudSourceStatus.Ready:
+                    return Loc.T("cloud.status.ready");
+                case CloudSourceStatus.Retry:
+                    return Loc.T(info.ReadyCount > 0 ? "cloud.status.offline.cached" : "cloud.status.offline.empty");
+                case CloudSourceStatus.RateLimited:
+                    return Loc.T(cs.Kind == CloudKind.Wallhaven ? "cloud.status.rate.wallhaven" : "cloud.status.rate.generic");
+                case CloudSourceStatus.InvalidKey:
+                    return Loc.T("cloud.status.invalidkey");
+                case CloudSourceStatus.Empty:
+                    return Loc.T("cloud.status.empty");
+                case CloudSourceStatus.CacheFull:
+                    return Loc.T("cloud.status.cachefull");
+            }
+            return Loc.T("cloud.status.fetching");
+        }
+
+        private static bool CloudStatusWarns(CloudSourceConfig cs, CloudRuntimeInfo info)
+        {
+            if (!cs.Enabled) return false;
+            return info.Status == CloudSourceStatus.InvalidKey
+                || info.Status == CloudSourceStatus.Empty
+                || info.Status == CloudSourceStatus.CacheFull;
+        }
+
+        private void RefreshCloudUi()
+        {
+            if (srcList == null || cloud == null) return;
+            List<CloudSourceConfig> sources = cloud.Sources();
+            List<CloudRow> rows = new List<CloudRow>();
+            foreach (CloudSourceConfig cs in sources)
+            {
+                CloudRuntimeInfo info = cloud.InfoFor(cs.Id);
+                CloudRow row = new CloudRow();
+                row.Id = cs.Id;
+                row.Name = cs.DisplayName();
+                row.Enabled = cs.Enabled;
+                row.Status = CloudStatusText(cs, info);
+                row.Warn = CloudStatusWarns(cs, info);
+                row.CountText = info.ReadyCount.ToString(CultureInfo.InvariantCulture);
+                rows.Add(row);
+            }
+            srcList.SetCloudRows(rows);
+
+            CloudCacheStats st = cloud.Cache.Stats();
+            bool any = sources.Count > 0;
+            if (cardCache != null && cloudCacheCardVisible != any)
+            {
+                cloudCacheCardVisible = any;
+                cardCache.Visible = any;
+                if (generalPage != null) generalPage.RefreshLayout();
+            }
+            if (lblCacheUsed != null)
+                lblCacheUsed.Text = Loc.F("cloud.cache.used", FormatCloudBytes(st.UsedBytes), FormatCloudBytes(st.MaxBytes));
+            if (lblCacheReady != null)
+                lblCacheReady.Text = Loc.F("cloud.cache.ready", st.FreshCount + st.ConsumedCount);
+            if (btnClearCache != null)
+                btnClearCache.Enabled = st.UsedBytes > 0;
+            if (barCache != null)
+            {
+                long max = st.MaxBytes > 0 ? st.MaxBytes : 1;
+                long used = st.UsedBytes + st.ReservedBytes;
+                barCache.Value = (int)Math.Min(1000L, Math.Max(0L, used * 1000L / max));
+            }
+        }
+
+        private bool PersistCloudChange()
+        {
+            bool ok = Config.Save();
+            dirty = !ok;
+            RefreshDirty();
+            if (!ok) SetStatus(delegate { return Loc.T("status.savefail"); }, true);
+            return ok;
+        }
+
+        private void SetCloudSourceEnabledFromUi(string id, bool enabled)
+        {
+            if (cloud == null) return;
+            if (!cloud.SetEnabled(id, enabled))
+            {
+                RefreshCloudUi();
+                return;
+            }
+            PersistCloudChange();
+            RefreshCloudUi();
+            RestartTimer();
+            RefreshNowCard();
+        }
+
+        private void ConfirmClearCloudCache()
+        {
+            if (cloud == null) return;
+            CloudCacheStats st = cloud.Cache.Stats();
+            if (st.UsedBytes <= 0) return;
+            if (!Program.TestMode)
+            {
+                CloudConfirmForm dlg = new CloudConfirmForm(
+                    Loc.T("cloud.cache.confirm.title"),
+                    Loc.F("cloud.cache.confirm.body", FormatCloudBytes(st.UsedBytes)),
+                    Loc.T("cloud.cache.clear"));
+                dlg.Owner = this;
+                if (dlg.ShowDialog(this) != System.Windows.Forms.DialogResult.OK) return;
+            }
+            cloud.ClearCache();
+            RefreshCloudUi();
+            RestartTimer();
+            RefreshNowCard();
+            SetStatus(delegate { return Loc.T("cloud.cache.cleared"); });
+        }
+
+        private CloudSourceForm BuildCloudSourceForm(string editId)
+        {
+            if (cloud == null) InitCloudRuntime();
+            List<CloudSourceConfig> sources = cloud.Sources();
+            if (!string.IsNullOrEmpty(editId))
+            {
+                bool found = false;
+                foreach (CloudSourceConfig cs in sources)
+                {
+                    if (string.Equals(cs.Id, editId, StringComparison.OrdinalIgnoreCase)) { found = true; break; }
+                }
+                if (!found) return null;
+            }
+            return new CloudSourceForm(sources);
+        }
+
+        private CloudSourceForm testCloudForm;
+
+        private void OpenCloudSourceForm(string editId)
+        {
+            CloudSourceForm form = BuildCloudSourceForm(editId);
+            if (form == null) return;
+            if (Program.TestMode)
+            {
+                // Headless test mode: keep the real form alive without a modal
+                // message loop so semantic actions can drive its controls.
+                testCloudForm = form;
+                return;
+            }
+            form.Owner = this;
+            if (form.ShowDialog(this) != System.Windows.Forms.DialogResult.OK || !form.Submitted) return;
+            ApplyCloudFormResult(form);
+        }
+
+        // ---- test-mode seam for the subscription dialog -------------------
+        internal CloudSourceForm Test_CloudForm { get { return testCloudForm; } }
+        internal CloudSourceForm Test_OpenCloudForm(string editId)
+        {
+            CloudSourceForm form = BuildCloudSourceForm(editId);
+            if (form == null) return null;
+            testCloudForm = form;
+            return form;
+        }
+        internal bool Test_ApplyTestCloudForm()
+        {
+            if (testCloudForm == null || !testCloudForm.Submitted) return false;
+            ApplyCloudFormResult(testCloudForm);
+            testCloudForm = null;
+            return true;
+        }
+        internal void Test_ClearCloudForm()
+        {
+            testCloudForm = null;
+        }
+        internal bool Test_CloudUiToggle(string id)
+        {
+            if (srcList == null || string.IsNullOrEmpty(id)) return false;
+            return srcList.ToggleCloudForUia(id);
+        }
+        internal IList<CloudRow> Test_CloudUiRows
+        {
+            get { return srcList == null ? new List<CloudRow>() : srcList.CloudRows; }
+        }
+        internal bool Test_CloudCacheCardVisible { get { return cloudCacheCardVisible; } }
+        internal string Test_CloudCacheUsedText { get { return lblCacheUsed == null ? "" : lblCacheUsed.Text; } }
+        internal string Test_CloudCacheReadyText { get { return lblCacheReady == null ? "" : lblCacheReady.Text; } }
+        internal bool Test_CloudClearEnabled { get { return btnClearCache != null && btnClearCache.Enabled; } }
+        internal int Test_CloudCacheProgress { get { return barCache == null ? 0 : barCache.Value; } }
+        internal string Test_CloudSubscribeText { get { return btnSubscribe == null ? "" : btnSubscribe.Text; } }
+
+        // Reconciles the single-page dialog result into at most one subscription
+        // per source kind. Checked kinds are created/updated and enabled;
+        // unchecked kinds are paused (cache kept) instead of being deleted.
+        private void ApplyCloudFormResult(CloudSourceForm form)
+        {
+            if (cloud == null || form == null || !form.Submitted) return;
+            string tags = CloudTopics.Normalize(form.ResultTags);
+            bool[] want = new bool[2];
+            for (int i = 0; i < want.Length; i++) want[i] = form.ResultKind((CloudKind)i);
+            // Wallhaven's SFW feed is public and needs no API key anymore.
+            // Drop any legacy saved cipher so stale keys are never sent.
+            if (want[(int)CloudKind.Wallhaven]) Config.WallhavenKeyCipher = "";
+            List<CloudSourceConfig> existing = cloud.Sources();
+            bool changed = false;
+            for (int i = 0; i < want.Length; i++)
+            {
+                CloudKind kind = (CloudKind)i;
+                CloudSourceConfig primary = null;
+                List<CloudSourceConfig> duplicates = new List<CloudSourceConfig>();
+                foreach (CloudSourceConfig cs in existing)
+                {
+                    if (cs == null || cs.Kind != kind) continue;
+                    if (primary == null) { primary = cs; continue; }
+                    if (!primary.Enabled && cs.Enabled) { duplicates.Add(primary); primary = cs; }
+                    else duplicates.Add(cs);
+                }
+                if (want[i])
+                {
+                    CloudSourceConfig next = new CloudSourceConfig();
+                    next.Kind = kind;
+                    next.Query = CloudTopics.BuildQuery(kind, tags);
+                    next.Categories = CloudTopics.CategoriesFor(kind);
+                    next.Tags = tags;
+                    next.Enabled = true;
+                    if (primary == null)
+                    {
+                        next.Id = CloudSourceConfig.NewId();
+                        cloud.Subscribe(next);
+                        changed = true;
+                    }
+                    else
+                    {
+                        next.Id = primary.Id;
+                        bool same = primary.Enabled
+                            && string.Equals(primary.Query ?? "", next.Query, StringComparison.Ordinal)
+                            && string.Equals(primary.Categories ?? "", next.Categories, StringComparison.Ordinal)
+                            && string.Equals(primary.Tags ?? "", next.Tags, StringComparison.Ordinal);
+                        if (!same)
+                        {
+                            cloud.UpdateSource(next);
+                            cloud.NotifyEditedOrEnabled(next.Id);
+                            changed = true;
+                        }
+                    }
+                    foreach (CloudSourceConfig dup in duplicates)
+                    {
+                        if (cloud.Unsubscribe(dup.Id)) changed = true;
+                    }
+                }
+                else
+                {
+                    if (primary != null && primary.Enabled)
+                    {
+                        if (cloud.SetEnabled(primary.Id, false)) changed = true;
+                    }
+                    foreach (CloudSourceConfig dup in duplicates)
+                    {
+                        if (dup.Enabled && cloud.SetEnabled(dup.Id, false)) changed = true;
+                    }
+                }
+            }
+            if (changed) PersistCloudChange();
+            RefreshCloudUi();
+            RestartTimer();
+            RefreshNowCard();
         }
 
         private int CloudTargetWidth()
@@ -267,7 +553,7 @@ namespace WallpaperChanger
             cs.Query = (query ?? "").Trim();
             cs.Categories = CloudSourceConfig.NormalizeCategories(categories);
             cs.Enabled = old.Enabled;
-            if (old.Kind == CloudKind.Nasa && cs.Query.Length == 0) return false;
+            cs.Tags = old.Tags;
             if (!string.IsNullOrEmpty(wallhavenPlainKey))
             {
                 string cipher = CloudSecret.Protect(wallhavenPlainKey);

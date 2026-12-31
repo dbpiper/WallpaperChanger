@@ -215,11 +215,7 @@ namespace System.Windows.Forms
 
         public void Activate()
         {
-            if (IsHandleCreated)
-            {
-                Win32.SetForegroundWindow(handle);
-                Win32.SetActiveWindow(handle);
-            }
+            if (IsHandleCreated) Win32.ForceForeground(handle);
         }
 
         public void Close()
@@ -258,8 +254,18 @@ namespace System.Windows.Forms
                 if (c != null) ownerF = c.FindForm();
             }
             if (ownerF == this) ownerF = null;
+            if (ownerF != null) ownerForm = ownerF;
 
             if (ownerF != null) ownerF.Enabled = false;
+            bool prevTopMost = TopMost;
+            if (ownerF != null)
+            {
+                // Focus mode: the dialog and its owner stay together above every
+                // other application window, with the owner dimmed behind a
+                // scrim, until the modal closes.
+                if (!prevTopMost) TopMost = true;
+                ownerF.BeginModal();
+            }
 
             dialogResult = DialogResult.None;
             wasShownModal = true;
@@ -267,15 +273,149 @@ namespace System.Windows.Forms
             try
             {
                 Show();
+                if (ownerF != null) ownerF.OrderModalLayers(handle);
                 Application.RunModalLoop(this);
             }
             finally
             {
                 modalRunning = false;
                 wasShownModal = false;
-                if (ownerF != null && !ownerF.IsDisposed) ownerF.Enabled = true;
+                if (!prevTopMost) TopMost = false;
+                if (ownerF != null && !ownerF.IsDisposed)
+                {
+                    ownerF.EndModal();
+                    ownerF.Enabled = true;
+                    // Hand foreground/activation back to the window that opened
+                    // the modal. Without this the owner stays behind whatever
+                    // application happened to be next in the z-order.
+                    if (ownerF.Visible)
+                    {
+                        ownerF.BringToFront();
+                        ownerF.Activate();
+                    }
+                }
             }
             return dialogResult;
+        }
+
+        // ---- modal focus mode ---------------------------------------------
+        // While a modal child is open the owner is raised into the topmost
+        // band and covered by a semi-transparent black scrim window owned by
+        // it; the dialog sits directly above the scrim. Other applications'
+        // windows therefore cannot slip between the dialog and the owner.
+        private int modalDepth;
+        private bool modalRaised;
+        private IntPtr modalScrim;
+        private EventHandler modalBoundsHook;
+
+        private const string ModalScrimClassName = "WallpaperChangerModalScrim";
+        private const byte ModalScrimAlpha = 110;
+        private static bool modalScrimRegistered;
+        private static Win32.WndProcDelegate modalScrimProc;
+        private static IntPtr modalScrimBrush;
+
+        private static void EnsureModalScrimClass()
+        {
+            if (modalScrimRegistered) return;
+            modalScrimProc = new Win32.WndProcDelegate(Win32.DefWindowProcW);
+            modalScrimBrush = Win32.CreateSolidBrush(0);
+            Win32.WNDCLASSEXW wc = new Win32.WNDCLASSEXW();
+            wc.cbSize = (uint)Marshal.SizeOf(typeof(Win32.WNDCLASSEXW));
+            wc.style = Win32.CS_HREDRAW | Win32.CS_VREDRAW;
+            wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(modalScrimProc);
+            wc.hInstance = Win32.GetModuleHandleW(null);
+            wc.hbrBackground = modalScrimBrush;
+            wc.lpszClassName = ModalScrimClassName;
+            Win32.RegisterClassExW(ref wc);
+            modalScrimRegistered = true;
+        }
+
+        private void BeginModal()
+        {
+            modalDepth++;
+            if (modalDepth > 1) return;
+            if (!IsHandleCreated || !Visible || Win32.IsIconic(handle)) return;
+            modalRaised = true;
+            EnsureModalScrimClass();
+            Win32.SetWindowPos(handle, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+            Win32.RECT r;
+            if (Win32.GetWindowRect(handle, out r))
+            {
+                modalScrim = Win32.CreateWindowExW(
+                    Win32.WS_EX_LAYERED | Win32.WS_EX_TRANSPARENT | Win32.WS_EX_NOACTIVATE | Win32.WS_EX_TOOLWINDOW,
+                    ModalScrimClassName, "", Win32.WS_POPUP | Win32.WS_VISIBLE,
+                    r.Left, r.Top, Math.Max(1, r.Right - r.Left), Math.Max(1, r.Bottom - r.Top),
+                    handle, IntPtr.Zero, Win32.GetModuleHandleW(null), IntPtr.Zero);
+                if (modalScrim != IntPtr.Zero)
+                    Win32.SetLayeredWindowAttributes(modalScrim, 0, ModalScrimAlpha, Win32.LWA_ALPHA);
+            }
+            modalBoundsHook = delegate { UpdateModalScrim(); };
+            LocationChanged += modalBoundsHook;
+            SizeChanged += modalBoundsHook;
+            VisibleChanged += modalBoundsHook;
+        }
+
+        private void OrderModalLayers(IntPtr dialogHandle)
+        {
+            if (modalDepth <= 0 || modalScrim == IntPtr.Zero) return;
+            Win32.SetWindowPos(handle, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+            if (dialogHandle != IntPtr.Zero)
+            {
+                Win32.SetWindowPos(dialogHandle, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+                Win32.SetWindowPos(modalScrim, dialogHandle, 0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+            }
+            else
+            {
+                Win32.SetWindowPos(modalScrim, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+            }
+        }
+
+        private void UpdateModalScrim()
+        {
+            if (modalScrim == IntPtr.Zero || !IsHandleCreated) return;
+            if (!Visible || Win32.IsIconic(handle))
+            {
+                Win32.ShowWindow(modalScrim, Win32.SW_HIDE);
+                return;
+            }
+            Win32.RECT r;
+            if (!Win32.GetWindowRect(handle, out r)) return;
+            Win32.SetWindowPos(modalScrim, IntPtr.Zero, r.Left, r.Top,
+                Math.Max(1, r.Right - r.Left), Math.Max(1, r.Bottom - r.Top),
+                Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+        }
+
+        private void EndModal()
+        {
+            if (modalDepth <= 0) return;
+            modalDepth--;
+            if (modalDepth > 0) return;
+            if (modalBoundsHook != null)
+            {
+                LocationChanged -= modalBoundsHook;
+                SizeChanged -= modalBoundsHook;
+                VisibleChanged -= modalBoundsHook;
+                modalBoundsHook = null;
+            }
+            if (modalScrim != IntPtr.Zero)
+            {
+                Win32.DestroyWindow(modalScrim);
+                modalScrim = IntPtr.Zero;
+            }
+            if (modalRaised)
+            {
+                modalRaised = false;
+                if (IsHandleCreated)
+                {
+                    Win32.SetWindowPos(handle, topMost ? Win32.HWND_TOPMOST : Win32.HWND_NOTOPMOST,
+                        0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+                }
+            }
         }
 
         // ---- close sequence ---------------------------------------------------

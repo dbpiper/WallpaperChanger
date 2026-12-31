@@ -24,6 +24,9 @@ namespace WallpaperChanger
         public static long? CloudReserveBytesOverride;
         public static System.TimeSpan? CloudRetryDelayOverride;
         public static System.DateTime? CloudNowOverride;
+        // Last official-site / API-key URL the user asked to open. Test mode
+        // records it instead of launching the real browser.
+        public static volatile string LastOpenedCloudUrl;
 
         internal static void Reset()
         {
@@ -38,6 +41,7 @@ namespace WallpaperChanger
             CloudReserveBytesOverride = null;
             CloudRetryDelayOverride = null;
             CloudNowOverride = null;
+            LastOpenedCloudUrl = null;
             TestCloudCatalog.Reset();
         }
     }

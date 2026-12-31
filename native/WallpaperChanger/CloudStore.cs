@@ -281,7 +281,7 @@ namespace WallpaperChanger
     internal sealed class CloudCacheEntry
     {
         public string SourceId = "";
-        public string SourceKind = "";   // commons / nasa / wallhaven
+        public string SourceKind = "";   // commons / wallhaven
         public string WorkId = "";
         public string Title = "";
         public string Author = "";
@@ -300,6 +300,8 @@ namespace WallpaperChanger
         public CloudCacheState State = CloudCacheState.Fresh;
         public long PinnedUntilTicks;
         public bool Retired;
+        // 64-bit luminance difference hash (0 = unknown/legacy entry).
+        public ulong VisualHash;
 
         public CloudKind Kind
         {
@@ -336,7 +338,8 @@ namespace WallpaperChanger
                 LastUsedTicks.ToString(CultureInfo.InvariantCulture),
                 State == CloudCacheState.Consumed ? "consumed" : "fresh",
                 PinnedUntilTicks.ToString(CultureInfo.InvariantCulture),
-                Retired ? "1" : "0"
+                Retired ? "1" : "0",
+                VisualHash.ToString("x16", CultureInfo.InvariantCulture)
             };
             for (int i = 0; i < f.Length; i++) f[i] = Uri.EscapeDataString(f[i]);
             return string.Join("|", f);
@@ -374,6 +377,9 @@ namespace WallpaperChanger
                 x.State = f[18] == "consumed" ? CloudCacheState.Consumed : CloudCacheState.Fresh;
                 x.PinnedUntilTicks = ParseLong(f[19]);
                 x.Retired = p.Length > 20 && f[20] == "1";
+                ulong vh;
+                if (p.Length > 21 && ulong.TryParse(f[21], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out vh))
+                    x.VisualHash = vh;
                 if (x.SourceId.Length == 0 || x.RelPath.Length == 0) return false;
                 e = x;
                 return true;
@@ -780,8 +786,33 @@ namespace WallpaperChanger
             return sb.Length == 0 ? "source" : sb.ToString();
         }
 
+        // True when another cached picture (any source) has nearly the same
+        // luminance structure, i.e. a recolor / re-upload of the same artwork.
+        public bool HasSimilarVisual(ulong visualHash, int maxDistance)
+        {
+            if (visualHash == 0) return false;
+            lock (sync)
+            {
+                foreach (CloudCacheEntry e in entries)
+                {
+                    ulong other = e.VisualHash;
+                    if (other == 0) continue;
+                    int dist = PopCount(other ^ visualHash);
+                    if (dist <= maxDistance) return true;
+                }
+            }
+            return false;
+        }
+
+        private static int PopCount(ulong v)
+        {
+            int n = 0;
+            while (v != 0) { v &= (v - 1); n++; }
+            return n;
+        }
+
         public CloudCacheEntry CompleteDownload(string sourceId, CloudKind kind, CloudCandidate c,
-            CloudDownloadResult dl, string partPath)
+            CloudDownloadResult dl, string partPath, ulong visualHash = 0)
         {
             if (c == null || dl == null || string.IsNullOrEmpty(partPath) || !File.Exists(partPath))
                 throw new IOException("download did not produce a part file");
@@ -790,7 +821,7 @@ namespace WallpaperChanger
                 string sourceDir = SourceDirName(sourceId);
                 string absDir = Path.Combine(root, sourceDir);
                 Directory.CreateDirectory(absDir);
-                string prefix = kind == CloudKind.Nasa ? "NASA" : (kind == CloudKind.Wallhaven ? "Wallhaven" : "Commons");
+                string prefix = kind == CloudKind.Wallhaven ? "Wallhaven" : "Commons";
                 string baseName = CloudPaths.SafeFileName(prefix, string.IsNullOrEmpty(c.Title) ? c.WorkId : c.Title,
                     c.WorkId, dl.Extension);
                 string fileName = baseName;
@@ -810,7 +841,7 @@ namespace WallpaperChanger
                 long now = CloudClock.UtcNow.Ticks;
                 CloudCacheEntry e = new CloudCacheEntry();
                 e.SourceId = sourceId;
-                e.SourceKind = kind == CloudKind.Nasa ? "nasa" : (kind == CloudKind.Wallhaven ? "wallhaven" : "commons");
+                e.SourceKind = kind == CloudKind.Wallhaven ? "wallhaven" : "commons";
                 e.WorkId = c.WorkId ?? "";
                 e.Title = c.Title ?? "";
                 e.Author = c.Author ?? "";
@@ -827,6 +858,7 @@ namespace WallpaperChanger
                 e.DownloadedTicks = now;
                 e.LastUsedTicks = now;
                 e.State = CloudCacheState.Fresh;
+                e.VisualHash = visualHash;
                 entries.Add(e);
                 if (!SaveIndexLocked())
                 {
@@ -962,6 +994,43 @@ namespace WallpaperChanger
                 foreach (string k in skipped) if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) drop.Add(k);
                 foreach (string k in drop) skipped.Remove(k);
                 if (drop.Count > 0) SaveSkippedLocked();
+                SaveIndexLocked();
+            }
+            foreach (CloudCacheEntry e in evicted) RaiseEvicted(e);
+            return freed;
+        }
+
+        // Removes a source's cached entries after its tags/query changed while
+        // keeping the subscription itself. Current/pinned files stay as retired
+        // orphans until a later successful switch; the skipped-work memory is
+        // kept because those works failed on their own merits.
+        public long PurgeSourceEntries(string sourceId, out int removedCount)
+        {
+            removedCount = 0;
+            long freed = 0;
+            List<CloudCacheEntry> evicted = new List<CloudCacheEntry>();
+            lock (sync)
+            {
+                long now = CloudClock.UtcNow.Ticks;
+                for (int i = entries.Count - 1; i >= 0; i--)
+                {
+                    CloudCacheEntry e = entries[i];
+                    if (!string.Equals(e.SourceId, sourceId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (IsCurrentLocked(e) || e.IsPinned(now))
+                    {
+                        e.Retired = true;
+                        continue;
+                    }
+                    try
+                    {
+                        string full = e.FullPath(root);
+                        if (File.Exists(full)) { long len = new FileInfo(full).Length; File.Delete(full); freed += len; }
+                        entries.RemoveAt(i);
+                        removedCount++;
+                        evicted.Add(e);
+                    }
+                    catch { }
+                }
                 SaveIndexLocked();
             }
             foreach (CloudCacheEntry e in evicted) RaiseEvicted(e);

@@ -247,6 +247,7 @@ namespace WallpaperChanger
                     w.WriteString("kind", cs.KindKey);
                     w.WriteString("query", cs.Query);
                     w.WriteString("categories", cs.Categories);
+                    w.WriteString("tags", cs.Tags);
                     w.WriteBoolean("enabled", cs.Enabled);
                     w.WriteString("status", StatusKey(info.Status));
                     w.WriteNumber("freshCount", info.FreshCount);
@@ -314,6 +315,71 @@ namespace WallpaperChanger
                 w.WriteEndObject();
             }
             w.WriteEndArray();
+
+            w.WriteStartObject("ui");
+            w.WriteString("subscribeText", form.Test_CloudSubscribeText);
+            w.WriteString("lastOpenedUrl", TestHooks.LastOpenedCloudUrl ?? "");
+            w.WriteBoolean("cacheCardVisible", form.Test_CloudCacheCardVisible);
+            w.WriteString("cacheUsedText", form.Test_CloudCacheUsedText);
+            w.WriteString("cacheReadyText", form.Test_CloudCacheReadyText);
+            w.WriteBoolean("clearEnabled", form.Test_CloudClearEnabled);
+            w.WriteNumber("cacheProgress", form.Test_CloudCacheProgress);
+            w.WriteStartArray("rows");
+            foreach (CloudRow row in form.Test_CloudUiRows)
+            {
+                w.WriteStartObject();
+                w.WriteString("id", row.Id);
+                w.WriteString("name", row.Name);
+                w.WriteString("status", row.Status);
+                w.WriteString("count", row.CountText);
+                w.WriteBoolean("enabled", row.Enabled);
+                w.WriteBoolean("warn", row.Warn);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            CloudSourceForm cf = form.Test_CloudForm;
+            w.WriteBoolean("formOpen", cf != null);
+            if (cf != null)
+            {
+                w.WriteStartObject("form");
+                w.WriteString("submitText", cf.Test_SubmitText);
+                w.WriteString("selectedTags", cf.Test_SelectedTags());
+                w.WriteStartArray("tags");
+                CloudChip[] chips = cf.Test_TagChips;
+                if (chips != null)
+                {
+                    for (int i = 0; i < chips.Length; i++)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("token", CloudSourceForm.TagTokens[i]);
+                        w.WriteString("label", chips[i].Text);
+                        w.WriteBoolean("selected", chips[i].Selected);
+                        w.WriteEndObject();
+                    }
+                }
+                w.WriteEndArray();
+                w.WriteStartArray("sources");
+                CloudPickRow[] rows = cf.Test_SourceRows;
+                if (rows != null)
+                {
+                    for (int i = 0; i < rows.Length; i++)
+                    {
+                        CloudKind k = (CloudKind)i;
+                        w.WriteStartObject();
+                        w.WriteString("kind", k == CloudKind.Wallhaven ? "wallhaven" : "commons");
+                        w.WriteString("label", rows[i].Text);
+                        w.WriteBoolean("checked", rows[i].Checked);
+                        w.WriteEndObject();
+                    }
+                }
+                w.WriteEndArray();
+                w.WriteStartObject("errors");
+                w.WriteString("tags", cf.Test_Error("tags"));
+                w.WriteString("sources", cf.Test_Error("sources"));
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
             w.WriteEndObject();
         }
 

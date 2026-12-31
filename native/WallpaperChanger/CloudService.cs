@@ -63,17 +63,29 @@ namespace WallpaperChanger
             IEnumerable<ICloudAdapter> list = adapterOverride;
             if (list == null) list = TestHooks.CloudAdapterOverride;
             if (list == null)
-                list = new ICloudAdapter[] { new CommonsAdapter(), new NasaAdapter(), new WallhavenAdapter() };
+                list = new ICloudAdapter[] { new CommonsAdapter(), new WallhavenAdapter() };
             foreach (ICloudAdapter a in list)
             {
                 if (a != null) adapters[a.Kind.ToString()] = a;
             }
+            HashSet<string> known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             lock (configSync)
             {
                 foreach (CloudSourceConfig cs in Config.CloudSources)
                 {
-                    if (cs != null) states[cs.Id] = NewState(cs);
+                    if (cs == null) continue;
+                    states[cs.Id] = NewState(cs);
+                    known.Add(cs.Id);
                 }
+            }
+            // Drop cached files left behind by subscriptions that no longer
+            // exist (e.g. removed NASA rows from an older config).
+            foreach (CloudCacheEntry e in cache.Snapshot())
+            {
+                if (e == null || string.IsNullOrEmpty(e.SourceId)) continue;
+                if (known.Contains(e.SourceId)) continue;
+                int ignored;
+                cache.RemoveSource(e.SourceId, out ignored);
             }
         }
 
@@ -127,6 +139,7 @@ namespace WallpaperChanger
                     c.Query = cs.Query;
                     c.Categories = cs.Categories;
                     c.Enabled = cs.Enabled;
+                    c.Tags = cs.Tags;
                     copy.Add(c);
                 }
                 return copy;
@@ -166,6 +179,7 @@ namespace WallpaperChanger
         public bool UpdateSource(CloudSourceConfig updated)
         {
             if (updated == null || string.IsNullOrEmpty(updated.Id)) return false;
+            bool criteriaChanged = false;
             lock (configSync)
             {
                 bool found = false;
@@ -174,6 +188,13 @@ namespace WallpaperChanger
                     CloudSourceConfig cs = Config.CloudSources[i];
                     if (cs != null && string.Equals(cs.Id, updated.Id, StringComparison.OrdinalIgnoreCase))
                     {
+                        // A different tag/query selection means the old cache
+                        // no longer matches what the user asked for: it must
+                        // not keep winning rotation until it is consumed.
+                        criteriaChanged = cs.Kind != updated.Kind
+                            || !string.Equals(cs.Query ?? "", updated.Query ?? "", StringComparison.Ordinal)
+                            || !string.Equals(cs.Categories ?? "", updated.Categories ?? "", StringComparison.Ordinal)
+                            || !string.Equals(cs.Tags ?? "", updated.Tags ?? "", StringComparison.Ordinal);
                         Config.CloudSources[i] = updated;
                         found = true;
                         break;
@@ -183,6 +204,12 @@ namespace WallpaperChanger
                 CloudSourceState st = NewState(updated);
                 st.Status = updated.Enabled ? CloudSourceStatus.Retry : CloudSourceStatus.Disabled;
                 states[updated.Id] = st;
+            }
+            if (criteriaChanged)
+            {
+                CancelCurrentIfSource(updated.Id);
+                int ignored;
+                cache.PurgeSourceEntries(updated.Id, out ignored);
             }
             if (updated.Enabled) EnsureWorker();
             Wake();
@@ -417,6 +444,7 @@ namespace WallpaperChanger
                     CloudSourceConfig c = new CloudSourceConfig();
                     c.Id = cs.Id; c.Kind = cs.Kind; c.Query = cs.Query;
                     c.Categories = cs.Categories; c.Enabled = cs.Enabled;
+                    c.Tags = cs.Tags;
                     sources.Add(c);
                 }
             }
@@ -531,6 +559,21 @@ namespace WallpaperChanger
             return adapters.TryGetValue(kind.ToString(), out a) ? a : null;
         }
 
+        // True while the snapshot still matches the live config, so results
+        // from a search started before an edit are never cached under new tags.
+        private bool SourceStillCurrent(CloudSourceConfig cs)
+        {
+            lock (configSync)
+            {
+                CloudSourceConfig cur = Config.FindCloudSource(cs.Id);
+                if (cur == null || !cur.Enabled) return false;
+                return cur.Kind == cs.Kind
+                    && string.Equals(cur.Query ?? "", cs.Query ?? "", StringComparison.Ordinal)
+                    && string.Equals(cur.Categories ?? "", cs.Categories ?? "", StringComparison.Ordinal)
+                    && string.Equals(cur.Tags ?? "", cs.Tags ?? "", StringComparison.Ordinal);
+            }
+        }
+
         private void FetchForSource(CloudSourceConfig cs, CancellationToken ct)
         {
             ICloudAdapter adapter = AdapterFor(cs.Kind);
@@ -559,20 +602,27 @@ namespace WallpaperChanger
             }
             catch (CloudFetchException ex)
             {
+                if (!SourceStillCurrent(cs)) return;
                 HandleSourceFailure(cs, ex);
                 return;
             }
             catch (JsonException)
             {
+                if (!SourceStillCurrent(cs)) return;
                 HandleSourceFailure(cs, new CloudFetchException("bad_json", 0, null, "bad json"));
                 return;
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
+                if (!SourceStillCurrent(cs)) return;
                 HandleSourceFailure(cs, new CloudFetchException(ex.GetType().Name, 0, null, "search error"));
                 return;
             }
+
+            // The user may have edited the tags/query while the search was in
+            // flight; those candidates belong to the old criteria, so drop them.
+            if (!SourceStillCurrent(cs)) return;
 
             int fresh = FreshCountFor(cs.Id);
             bool downloadedAny = false;
@@ -582,9 +632,10 @@ namespace WallpaperChanger
                 {
                     if (fresh >= CloudRules.FreshTarget) break;
                     ct.ThrowIfCancellationRequested();
+                    if (!SourceStillCurrent(cs)) return;
                     if (c == null || string.IsNullOrEmpty(c.WorkId)) continue;
                     if (!CloudRules.IsLandscapeQualified(c.Width, c.Height)) continue;
-                    string kindKey = cs.Kind == CloudKind.Nasa ? "nasa" : (cs.Kind == CloudKind.Wallhaven ? "wallhaven" : "commons");
+                    string kindKey = cs.Kind == CloudKind.Wallhaven ? "wallhaven" : "commons";
                     if (hidden.IsHidden("", null, kindKey, c.WorkId)) continue;
                     if (cache.HasWorkOrSkipped(cs.Id, c.WorkId)) continue;
                     if (c.FileSizeBytes.HasValue)
@@ -625,7 +676,16 @@ namespace WallpaperChanger
                             try { File.Delete(part); } catch { }
                             continue;
                         }
-                        CloudCacheEntry entry = cache.CompleteDownload(cs.Id, c.Kind, c, dl, part);
+                        ulong visualHash = ThumbCache.PerceptualHash(part);
+                        if (visualHash != 0
+                            && cache.HasSimilarVisual(visualHash, CloudRules.SimilarVisualDistance))
+                        {
+                            try { File.Delete(part); } catch { }
+                            part = null;
+                            cache.MarkSkipped(cs.Id, c.WorkId, "similar");
+                            continue;
+                        }
+                        CloudCacheEntry entry = cache.CompleteDownload(cs.Id, c.Kind, c, dl, part, visualHash);
                         part = null;
                         fresh++;
                         downloadedAny = true;

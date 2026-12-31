@@ -58,34 +58,122 @@ namespace WallpaperChanger
 
         public List<CloudCandidate> Search(CloudSourceConfig source, string apiKey, int targetWidth)
         {
+            int needW = Math.Max(CloudRules.MinWidth, targetWidth);
+            string tags = source == null ? "" : CloudTopics.Normalize(source.Tags);
+            if (tags.Length > 0)
+            {
+                List<string> exprs = CloudTopics.CommonsQueries(tags);
+                if (exprs.Count == 0)
+                    return SearchOne(null, null, false, targetWidth, needW);
+                if (exprs.Count == 1)
+                    return SearchOne(exprs[0], null, true, targetWidth, needW);
+                return Interleave(exprs, targetWidth, needW);
+            }
+
+            // Legacy subscriptions stored a free-form query only.
             string q = (source == null ? "" : source.Query ?? "").Trim();
-            StringBuilder url = new StringBuilder("https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2");
             string category = "";
             if (q.StartsWith("Category:", StringComparison.OrdinalIgnoreCase))
                 category = q.Substring("Category:".Length).Trim();
             else if (q.StartsWith("分类:", StringComparison.Ordinal) || q.StartsWith("分类：", StringComparison.Ordinal))
                 category = q.Substring(3).Trim();
+            if (category.Length > 0)
+                return SearchOne(null, category, false, targetWidth, needW);
             if (q.Length == 0)
+                return SearchOne(null, null, false, targetWidth, needW);
+            return SearchOne(q, null, false, targetWidth, needW);
+        }
+
+        // One search per chosen tag, pages interleaved so every tag gets pool
+        // slots (CirrusSearch cannot OR two deepcat filters).
+        private List<CloudCandidate> Interleave(List<string> exprs, int targetWidth, int needW)
+        {
+            List<List<CloudCandidate>> pages = new List<List<CloudCandidate>>();
+            foreach (string expr in exprs)
+            {
+                try { pages.Add(SearchOne(expr, null, true, targetWidth, needW)); }
+                catch (CloudFetchException)
+                {
+                    if (pages.Count == 0) throw;
+                    pages.Add(new List<CloudCandidate>());
+                }
+            }
+            List<CloudCandidate> merged = new List<CloudCandidate>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int max = 0;
+            foreach (List<CloudCandidate> p in pages) if (p.Count > max) max = p.Count;
+            for (int i = 0; i < max; i++)
+            {
+                foreach (List<CloudCandidate> p in pages)
+                {
+                    if (i >= p.Count) continue;
+                    CloudCandidate c = p[i];
+                    if (c == null || string.IsNullOrEmpty(c.WorkId)) continue;
+                    if (seen.Add(c.WorkId)) merged.Add(c);
+                }
+            }
+            return merged;
+        }
+
+        // CirrusSearch answers 200 with a cirrussearch-too-busy-error body when
+        // overloaded; retry briefly before surfacing a rate-limited failure.
+        private static string GetSearchJson(string url)
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                string body = CloudHttp.GetJson(CloudKind.Commons, url, "", CancellationToken.None);
+                bool busy = false;
+                using (JsonDocument doc = JsonDocument.Parse(body))
+                {
+                    JsonElement err;
+                    if (doc.RootElement.TryGetProperty("error", out err))
+                    {
+                        string code = CloudJson.Str(err, "code");
+                        if (code.IndexOf("too-busy", StringComparison.OrdinalIgnoreCase) >= 0
+                            || code.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0
+                            || code.IndexOf("backend-fail", StringComparison.OrdinalIgnoreCase) >= 0)
+                            busy = true;
+                    }
+                }
+                if (!busy) return body;
+                if (attempt < 4) Thread.Sleep(450 * (attempt + 1));
+            }
+            throw new CloudFetchException("search_busy", 429, TimeSpan.FromSeconds(30), "search busy");
+        }
+
+        private List<CloudCandidate> SearchOne(string searchExpr, string category, bool curated,
+            int targetWidth, int needW)
+        {
+            StringBuilder url = new StringBuilder("https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2");
+            if (searchExpr == null && category == null)
             {
                 url.Append("&generator=categorymembers&gcmtitle=")
                    .Append(Uri.EscapeDataString("Category:Featured pictures on Wikimedia Commons"))
                    .Append("&gcmtype=file&gcmlimit=24");
             }
-            else if (category.Length > 0)
+            else if (category != null)
             {
                 url.Append("&generator=categorymembers&gcmtitle=").Append(Uri.EscapeDataString(category))
                    .Append("&gcmtype=file&gcmlimit=24");
             }
             else
             {
+                string search = "filetype:bitmap " + searchExpr;
+                if (curated)
+                {
+                    // Ask the search backend for wide images only; the local
+                    // filter below stays as the authoritative check.
+                    search += " filew:>" + (needW - 1).ToString(CultureInfo.InvariantCulture);
+                }
                 url.Append("&generator=search&gsrsearch=")
-                   .Append(Uri.EscapeDataString("filetype:bitmap " + q))
-                   .Append("&gsrnamespace=6&gsrlimit=24&gsrsort=relevance");
+                   .Append(Uri.EscapeDataString(search))
+                   .Append("&gsrnamespace=6&gsrlimit=").Append(curated ? "50" : "24")
+                   .Append("&gsrsort=relevance");
             }
             url.Append("&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=")
                .Append(Math.Max(1920, targetWidth).ToString(CultureInfo.InvariantCulture));
 
-            string body = CloudHttp.GetJson(Kind, url.ToString(), "", CancellationToken.None);
+            string body = GetSearchJson(url.ToString());
             List<CloudCandidate> result = new List<CloudCandidate>();
             using (JsonDocument doc = JsonDocument.Parse(body))
             {
@@ -105,6 +193,7 @@ namespace WallpaperChanger
                     int w = CloudJson.Int(ii, "width", 0);
                     int h = CloudJson.Int(ii, "height", 0);
                     if (!CloudRules.IsLandscapeQualified(w, h)) continue;
+                    if (w < needW) continue;
 
                     JsonElement ext;
                     if (!ii.TryGetProperty("extmetadata", out ext)) ext = default(JsonElement);
@@ -177,121 +266,6 @@ namespace WallpaperChanger
         }
     }
 
-    // ---- NASA Image Library ------------------------------------------------
-
-    internal sealed class NasaAdapter : ICloudAdapter
-    {
-        public CloudKind Kind { get { return CloudKind.Nasa; } }
-
-        public List<CloudCandidate> Search(CloudSourceConfig source, string apiKey, int targetWidth)
-        {
-            string q = (source == null ? "" : source.Query ?? "").Trim();
-            if (q.Length == 0) return new List<CloudCandidate>();
-            string url = "https://images-api.nasa.gov/search?q=" + Uri.EscapeDataString(q)
-                + "&media_type=image&page_size=30";
-            string body = CloudHttp.GetJson(Kind, url, "", CancellationToken.None);
-            List<CloudCandidate> result = new List<CloudCandidate>();
-            using (JsonDocument doc = JsonDocument.Parse(body))
-            {
-                JsonElement collection, items;
-                if (!doc.RootElement.TryGetProperty("collection", out collection)
-                    || !collection.TryGetProperty("items", out items)
-                    || items.ValueKind != JsonValueKind.Array) return result;
-                foreach (JsonElement item in items.EnumerateArray())
-                {
-                    JsonElement data;
-                    if (!item.TryGetProperty("data", out data) || data.ValueKind != JsonValueKind.Array
-                        || data.GetArrayLength() == 0) continue;
-                    JsonElement d = data[0];
-                    string mediaType = CloudJson.Str(d, "media_type");
-                    if (!string.Equals(mediaType, "image", StringComparison.OrdinalIgnoreCase)) continue;
-                    string id = CloudJson.Str(d, "nasa_id").Trim();
-                    if (id.Length == 0) continue;
-                    string center = CloudJson.Str(d, "center").Trim();
-                    string secondary = CloudJson.Str(d, "secondary_creator").Trim();
-                    string photographer = CloudJson.Str(d, "photographer").Trim();
-                    if (center.Length == 0) continue;
-                    if (secondary.Length > 0 && !CreditLooksNasa(secondary)) continue;
-                    if (photographer.Length > 0 && !CreditLooksNasa(photographer)) continue;
-
-                    JsonElement links;
-                    if (!item.TryGetProperty("links", out links) || links.ValueKind != JsonValueKind.Array) continue;
-                    CloudCandidate chosen = null;
-                    CloudCandidate fallback = null;
-                    foreach (JsonElement link in links.EnumerateArray())
-                    {
-                        string href = CloudJson.Str(link, "href").Trim();
-                        if (href.StartsWith("http://images-assets.nasa.gov/", StringComparison.OrdinalIgnoreCase))
-                            href = "https://" + href.Substring("http://".Length);
-                        Uri u;
-                        if (!Uri.TryCreate(href, UriKind.Absolute, out u)
-                            || !string.Equals(u.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-                            || !string.Equals(u.Host, "images-assets.nasa.gov", StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        string ext = System.IO.Path.GetExtension(u.AbsolutePath).ToLowerInvariant();
-                        if (ext != ".jpg" && ext != ".jpeg" && ext != ".png") continue;
-                        int w = CloudJson.Int(link, "width", 0);
-                        int h = CloudJson.Int(link, "height", 0);
-                        if (!CloudRules.IsLandscapeQualified(w, h)) continue;
-                        long size = CloudJson.Long(link, "size", 0);
-                        if (size > CloudRules.ExtendedMaxBytes) continue;
-                        bool minimal = true;
-                        if (CloudRules.RejectReason(size <= 0 ? 1 : size, minimal) != null) continue;
-
-                        CloudCandidate c = new CloudCandidate();
-                        c.Kind = CloudKind.Nasa;
-                        c.WorkId = id;
-                        c.Title = CloudJson.Str(d, "title").Trim();
-                        if (c.Title.Length == 0) c.Title = id;
-                        c.Author = secondary.Length > 0 ? secondary : (photographer.Length > 0 ? photographer : "NASA · " + center);
-                        c.LicenseName = "NASA Image Library";
-                        c.LicenseUrl = "https://www.nasa.gov/nasa-brand-center/images-and-media/";
-                        c.PageUrl = "https://images.nasa.gov/details/" + Uri.EscapeDataString(id);
-                        c.ImageUrl = href;
-                        c.Width = w;
-                        c.Height = h;
-                        c.DownloadWidth = Math.Min(w, Math.Max(1, targetWidth));
-                        c.DownloadHeight = Math.Max(1, (int)Math.Round((double)h * c.DownloadWidth / w));
-                        c.FileSizeBytes = size > 0 ? size : (long?)null;
-                        c.MinimalQualified = minimal;
-                        c.PublishedUtc = CloudRules.ParseDateOrUtc(CloudJson.Str(d, "date_created"));
-
-                        bool meets = w >= targetWidth;
-                        if (chosen == null) { chosen = c; fallback = c; continue; }
-                        int chosenMeets = chosen.Width >= targetWidth ? 0 : 1;
-                        int newMeets = meets ? 0 : 1;
-                        bool better = false;
-                        if (newMeets < chosenMeets) better = true;
-                        else if (newMeets == chosenMeets)
-                        {
-                            if (meets)
-                            {
-                                // Closest width at or above the target; smaller
-                                // file breaks ties.
-                                if (w < chosen.Width) better = true;
-                                else if (w == chosen.Width && size > 0 && (chosen.FileSizeBytes ?? long.MaxValue) > size) better = true;
-                            }
-                            else
-                            {
-                                if (w > chosen.Width) better = true;
-                                else if (w == chosen.Width && size > 0 && (chosen.FileSizeBytes ?? long.MaxValue) > size) better = true;
-                            }
-                        }
-                        if (better) chosen = c;
-                    }
-                    if (chosen != null) result.Add(chosen);
-                }
-            }
-            return result;
-        }
-
-        private static bool CreditLooksNasa(string credit)
-        {
-            string s = CloudRules.StripHtml(credit).TrimStart();
-            return s.StartsWith("NASA", StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
     // ---- Wallhaven ---------------------------------------------------------
 
     internal sealed class WallhavenAdapter : ICloudAdapter
@@ -302,9 +276,16 @@ namespace WallpaperChanger
         {
             string cats = CloudSourceConfig.NormalizeCategories(source == null ? "100" : source.Categories);
             string tags = source == null ? "" : (source.Query ?? "").Trim();
+            bool popular = source != null && CloudTopics.Has(source.Tags, CloudTopics.Popular);
+            int needW = Math.Max(CloudRules.MinWidth, targetWidth);
             StringBuilder url = new StringBuilder("https://wallhaven.cc/api/v1/search?");
             url.Append("purity=100&categories=").Append(cats)
-               .Append("&atleast=1920x1080&ratios=landscape&sorting=date_added&page=1");
+               .Append("&atleast=").Append(needW).Append("x").Append(CloudRules.MinHeight)
+               .Append("&ratios=landscape&page=1");
+            if (popular) url.Append("&sorting=toplist&topRange=1M&order=desc");
+            // Random order gives every refill a fresh slice of the tag pool
+            // instead of the same first page (and its recolor series) again.
+            else url.Append("&sorting=random");
             if (tags.Length > 0) url.Append("&q=").Append(Uri.EscapeDataString(tags));
             string body = CloudHttp.GetJson(Kind, url.ToString(), apiKey ?? "", CancellationToken.None);
             List<CloudCandidate> result = new List<CloudCandidate>();
@@ -320,6 +301,7 @@ namespace WallpaperChanger
                     int w = CloudJson.Int(d, "dimension_x", 0);
                     int h = CloudJson.Int(d, "dimension_y", 0);
                     if (!CloudRules.IsLandscapeQualified(w, h)) continue;
+                    if (w < needW) continue;
                     long size = CloudJson.Long(d, "file_size", 0);
                     if (size > CloudRules.ExtendedMaxBytes) continue;
                     string path = CloudJson.Str(d, "path");

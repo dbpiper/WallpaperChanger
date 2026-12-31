@@ -9,7 +9,6 @@ namespace WallpaperChanger
     internal enum CloudKind
     {
         Commons,
-        Nasa,
         Wallhaven
     }
 
@@ -31,6 +30,147 @@ namespace WallpaperChanger
         CacheFull
     }
 
+    // Curated tag set shared by the one-page subscription dialog. Tokens are
+    // locale-independent; each source maps them to its own search syntax.
+    // Adding a tag only needs a token here, its Loc labels and its per-source
+    // keywords below.
+    internal static class CloudTopics
+    {
+        public const string Popular = "popular";
+        public const string Nature = "nature";
+        public const string Animals = "animals";
+        public const string Astronomy = "astronomy";
+        public const string Architecture = "architecture";
+        public const string City = "city";
+        public const string Ocean = "ocean";
+        public const string Flowers = "flowers";
+
+        public static readonly string[] Tokens = {
+            Popular, Nature, Animals, Astronomy, Architecture, City, Ocean, Flowers
+        };
+
+        public static bool IsToken(string token)
+        {
+            foreach (string t in Tokens)
+                if (t == token) return true;
+            return false;
+        }
+
+        // Keep only known tokens, de-duplicated, in canonical display order.
+        public static string Normalize(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            List<string> picked = new List<string>();
+            foreach (string t in Tokens)
+            {
+                if (Contains(raw, t)) picked.Add(t);
+            }
+            return string.Join(" ", picked.ToArray());
+        }
+
+        public static bool Has(string normalized, string token)
+        {
+            if (string.IsNullOrEmpty(normalized) || string.IsNullOrEmpty(token)) return false;
+            return Contains(normalized, token);
+        }
+
+        private static bool Contains(string raw, string token)
+        {
+            string[] words = raw.Split(new char[] { ' ', '\t', '\r', '\n', ',', ';', '|' },
+                StringSplitOptions.RemoveEmptyEntries);
+            foreach (string w in words)
+                if (string.Equals(w, token, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        public static string Label(string token)
+        {
+            return Loc.T("cloud.tag." + token);
+        }
+
+        // Maps the chosen tags to the actual search string each adapter sends.
+        public static string BuildQuery(CloudKind kind, string normalizedTags)
+        {
+            string tags = Normalize(normalizedTags);
+            if (tags.Length == 0) return "";
+            List<string> parts = new List<string>();
+            if (kind == CloudKind.Commons)
+            {
+                // Each tag is its own Commons search (CirrusSearch cannot OR
+                // two deepcat filters); the adapter interleaves the pages.
+                // "popular" means featured pictures (empty query) and only
+                // applies when it is the sole tag.
+                return string.Join(" | ", CommonsQueries(tags).ToArray());
+            }
+            if (Has(tags, Nature)) AddUnique(parts, "nature | landscape");
+            if (Has(tags, Animals)) AddUnique(parts, "animals");
+            if (Has(tags, Astronomy)) AddUnique(parts, "astronomy | nebula | galaxy | astrophotography");
+            if (Has(tags, Architecture)) AddUnique(parts, "architecture");
+            if (Has(tags, City)) AddUnique(parts, "city | cityscape");
+            if (Has(tags, Ocean)) AddUnique(parts, "ocean | sea");
+            if (Has(tags, Flowers)) AddUnique(parts, "flowers | flower");
+            return string.Join(" | ", parts.ToArray());
+        }
+
+        // Commons tag -> CirrusSearch expression. deepcat:"Quality images of
+        // <subject>" keeps results inside the curated quality pool for that
+        // subject (plain keyword search matched malls named "Galaxy" etc.);
+        // architecture and flowers use the Quality_images keyword filter.
+        // Returns an empty list for "popular" (Featured pictures, no query).
+        public static List<string> CommonsQueries(string normalizedTags)
+        {
+            List<string> parts = new List<string>();
+            string tags = Normalize(normalizedTags);
+            if (Has(tags, Nature)) AddUnique(parts, "deepcat:\"Quality images of landscapes\"");
+            if (Has(tags, Animals)) AddUnique(parts, "deepcat:\"Quality images of animals\"");
+            if (Has(tags, Astronomy)) AddUnique(parts, "deepcat:\"Quality images of astronomy\"");
+            if (Has(tags, Architecture)) AddUnique(parts, "incategory:\"Quality_images\" architecture");
+            if (Has(tags, City)) AddUnique(parts, "deepcat:\"Quality images of cityscapes\"");
+            if (Has(tags, Ocean)) AddUnique(parts, "deepcat:\"Quality images of oceans\"");
+            if (Has(tags, Flowers)) AddUnique(parts, "deepcat:\"Quality images of flowers\"");
+            return parts;
+        }
+
+        public static string CategoriesFor(CloudKind kind)
+        {
+            // Wallhaven subscriptions use the general SFW category: broad
+            // photography and digital art without the anime/people feeds that
+            // produced off-theme results for tags like astronomy.
+            return "100";
+        }
+
+        // Old P2 subscriptions only stored a free-form query. Map recognizable
+        // words back onto the curated tags so the unified dialog can backfill.
+        public static string InferLegacy(CloudKind kind, string query)
+        {
+            string q = (query ?? "").Trim().ToLowerInvariant();
+            if (kind == CloudKind.Commons && q.Length == 0) return Popular;
+            List<string> picked = new List<string>();
+            if (q.Contains("animal") || q.Contains("动物") || q.Contains("動物")) picked.Add(Animals);
+            if (q.Contains("astronom") || q.Contains("space") || q.Contains("nebula") || q.Contains("galaxy")
+                || q.Contains("宇宙") || q.Contains("太空") || q.Contains("星"))
+                picked.Add(Astronomy);
+            if (q.Contains("nature") || q.Contains("landscape") || q.Contains("mountain") || q.Contains("自然")
+                || q.Contains("山") || q.Contains("森林"))
+                picked.Add(Nature);
+            if (q.Contains("architect") || q.Contains("building") || q.Contains("建筑") || q.Contains("建築"))
+                picked.Add(Architecture);
+            if (q.Contains("city") || q.Contains("城市") || q.Contains("都市"))
+                picked.Add(City);
+            if (q.Contains("ocean") || q.Contains("sea") || q.Contains("海洋") || q.Contains("海"))
+                picked.Add(Ocean);
+            if (q.Contains("flower") || q.Contains("花卉") || q.Contains("花"))
+                picked.Add(Flowers);
+            if (picked.Count == 0) picked.Add(Popular);
+            return Normalize(string.Join(" ", picked.ToArray()));
+        }
+
+        private static void AddUnique(List<string> list, string value)
+        {
+            if (!list.Contains(value)) list.Add(value);
+        }
+    }
+
     // One subscription. Only user-visible choices live here; the Wallhaven key
     // is stored separately as DPAPI ciphertext and never enters this object's
     // serialized form.
@@ -38,9 +178,10 @@ namespace WallpaperChanger
     {
         public string Id = "";
         public CloudKind Kind = CloudKind.Commons;
-        public string Query = "";       // Commons topic, NASA topic, Wallhaven tags
+        public string Query = "";       // derived search query (Commons tag list / Wallhaven tags)
         public string Categories = "100"; // Wallhaven bits: general/anime/people
         public bool Enabled = true;
+        public string Tags = "";        // curated tag tokens chosen in the dialog
 
         public string KindKey
         {
@@ -48,7 +189,6 @@ namespace WallpaperChanger
             {
                 switch (Kind)
                 {
-                    case CloudKind.Nasa: return "nasa";
                     case CloudKind.Wallhaven: return "wallhaven";
                     default: return "commons";
                 }
@@ -65,9 +205,6 @@ namespace WallpaperChanger
                 case "wikimedia":
                     kind = CloudKind.Commons;
                     return true;
-                case "nasa":
-                    kind = CloudKind.Nasa;
-                    return true;
                 case "wallhaven":
                     kind = CloudKind.Wallhaven;
                     return true;
@@ -75,42 +212,31 @@ namespace WallpaperChanger
             return false;
         }
 
+        // Row label shown in the source list. Tags stay in the subscription
+        // dialog only, so the list reads as plain source names.
         public string DisplayName()
         {
-            switch (Kind)
-            {
-                case CloudKind.Commons:
-                    return Query.Trim().Length == 0
-                        ? "Wikimedia Commons · 精选图片"
-                        : "Wikimedia Commons · " + Query.Trim();
-                case CloudKind.Nasa:
-                    return Query.Trim().Length == 0
-                        ? "NASA 图库"
-                        : "NASA 图库 · " + Query.Trim();
-                default:
-                    return Query.Trim().Length == 0
-                        ? "Wallhaven"
-                        : "Wallhaven · " + Query.Trim();
-            }
+            return SourceLabel();
         }
 
         public string SourceLabel()
         {
             switch (Kind)
             {
-                case CloudKind.Nasa: return "NASA 图库";
-                case CloudKind.Wallhaven: return "Wallhaven";
-                default: return "Wikimedia Commons";
+                case CloudKind.Wallhaven: return Loc.T("cloud.source.wallhaven");
+                default: return Loc.T("cloud.source.commons");
             }
         }
 
         // Percent-encoded fields separated by '|', so a title containing any
         // separator, newline or non-ASCII text round-trips through the ini.
+        // The trailing Tags field is appended (never reorders older fields).
         public string Encode()
         {
             string[] f = new string[]
             {
-                "1", Id ?? "", KindKey, Query ?? "", Categories ?? "100", Enabled ? "1" : "0"
+                "1", Id ?? "", KindKey, Query ?? "", Categories ?? "100", Enabled ? "1" : "0",
+                CloudTopics.Normalize(Tags)
             };
             for (int i = 0; i < f.Length; i++) f[i] = Uri.EscapeDataString(f[i]);
             return string.Join("|", f);
@@ -135,15 +261,13 @@ namespace WallpaperChanger
                 s.Query = (f[3] ?? "").Trim();
                 s.Categories = NormalizeCategories(f[4]);
                 s.Enabled = f[5] == "1" || f[5].Equals("true", StringComparison.OrdinalIgnoreCase);
+                s.Tags = f.Length >= 7 ? CloudTopics.Normalize(f[6]) : "";
                 if (s.Id.Length == 0 || s.Id.Length > 64) return false;
                 for (int i = 0; i < s.Id.Length; i++)
                 {
                     char c = s.Id[i];
                     if (!(char.IsLetterOrDigit(c) || c == '-' || c == '_')) return false;
                 }
-                // NASA needs a topic; Commons featured and Wallhaven public
-                // search are meaningful with an empty query.
-                if (s.Kind == CloudKind.Nasa && s.Query.Length == 0) return false;
                 source = s;
                 return true;
             }
@@ -234,6 +358,9 @@ namespace WallpaperChanger
         public const long ExtendedMaxBytes = 15L * 1024 * 1024;
         public const long CacheLimitBytes = 1024L * 1024 * 1024;
         public const int PinMinutes = 10;
+        // Two downloads whose 64-bit dHash differ by at most this many bits
+        // are treated as the same picture (recolors/re-uploads on Wallhaven).
+        public const int SimilarVisualDistance = 10;
 
         public static bool IsLandscapeQualified(int w, int h)
         {
@@ -270,7 +397,6 @@ namespace WallpaperChanger
         {
             switch (kind)
             {
-                case CloudKind.Nasa: return "NASA 图库";
                 case CloudKind.Wallhaven: return "Wallhaven";
                 default: return "Wikimedia Commons";
             }
@@ -310,10 +436,6 @@ namespace WallpaperChanger
         {
             string who = (author ?? "").Trim();
             string lic = (licenseName ?? "").Trim();
-            if (kind == "nasa")
-            {
-                return who.Length == 0 ? "NASA" : (who.StartsWith("NASA", StringComparison.OrdinalIgnoreCase) ? who : "NASA · " + who);
-            }
             if (kind == "wallhaven")
             {
                 string a = who.Length == 0 ? "Wallhaven" : "Wallhaven · " + who;

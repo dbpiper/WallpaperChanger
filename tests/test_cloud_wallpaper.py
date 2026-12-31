@@ -6,6 +6,39 @@ import unittest
 from pathlib import Path
 
 from tests import wc_test_harness as h
+import random as _random
+import struct as _struct
+import zlib as _zlib
+
+
+def _pattern_png(path, seed, width=1920, height=1080):
+    """Gradient-block PNG whose luminance layout is driven by a fixed seed."""
+    rnd = _random.Random(seed)
+    cells = [[rnd.randint(30, 230) for _ in range(9)] for _ in range(8)]
+    row_cache = {}
+    raw = bytearray()
+    for y in range(height):
+        gy = min(7, y * 8 // height)
+        row = row_cache.get(gy)
+        if row is None:
+            row = bytearray([0])
+            for x in range(width):
+                lum = cells[gy][min(8, x * 9 // width)]
+                row += bytes((lum, lum, lum))
+            row = bytes(row)
+            row_cache[gy] = row
+        raw += row
+
+    def chunk(kind, data):
+        return (_struct.pack(">I", len(data)) + kind + data
+                + _struct.pack(">I", _zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", _struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", _zlib.compress(bytes(raw), 6))
+           + chunk(b"IEND", b""))
+    Path(path).write_bytes(png)
+    return Path(path)
 
 
 class CloudCoreTests(unittest.TestCase):
@@ -131,7 +164,8 @@ class CloudCoreTests(unittest.TestCase):
                                                   "items": [], "retryDelayMs": 40}))
             sid = self._subscribe(tp)
             st = self._wait(tp, lambda j: j["cloud"]["sources"]
-                            and j["cloud"]["sources"][0]["failureCount"] >= 1)
+                            and j["cloud"]["sources"][0]["failureCount"] >= 1
+                            and j["cloud"]["sources"][0]["status"] == "retry")
             src = st["cloud"]["sources"][0]
             self.assertEqual(src["status"], "retry")
             self.assertEqual(src["freshCount"], 0)
@@ -146,7 +180,8 @@ class CloudCoreTests(unittest.TestCase):
             # moves to retry with an incremented failure count.
             self._ok(tp.action("simulate.cloud", {"kind": "commons", "failure": "server",
                                                   "items": [], "retryDelayMs": 40}))
-            st = self._wait(tp, lambda j: j["cloud"]["sources"][0]["failureCount"] >= 3)
+            st = self._wait(tp, lambda j: j["cloud"]["sources"][0]["failureCount"] >= 3
+                            and j["cloud"]["sources"][0]["status"] == "retry")
             self.assertEqual(st["cloud"]["sources"][0]["status"], "retry")
             self.assertEqual(st["cloud"]["sources"][0]["lastError"], "http_503")
 
@@ -157,9 +192,10 @@ class CloudCoreTests(unittest.TestCase):
                             and j["cloud"]["sources"][0]["freshCount"] == 4)
             self.assertEqual(st["cloud"]["sources"][0]["failureCount"], 0)
 
-            # Updating while four are ready does not fetch at all.
+            # Updating with unchanged criteria while four are ready does not
+            # fetch at all (only a query/tag change invalidates the cache).
             self._ok(tp.action("simulate.cloud", {"kind": "commons", "failure": "empty", "items": []}))
-            self._ok(tp.action("cloud.update", {"id": sid, "query": "mountain"}))
+            self._ok(tp.action("cloud.update", {"id": sid, "query": ""}))
             time.sleep(0.3)
             st = self._ok(tp.state())
             self.assertEqual(st["cloud"]["sources"][0]["status"], "ready")
@@ -254,7 +290,9 @@ class CloudCoreTests(unittest.TestCase):
             ]}))
             self._ok(tp.action("cloud.update", {"id": sid, "query": "retry"}))
             st = self._wait(tp, lambda j: j["cloud"]["sources"][0]["status"] == "empty")
-            self.assertEqual([e["workId"] for e in st["cloud"]["entries"]], ["s11ok"])
+            # A query change drops the old cache entries, while the skipped
+            # memory (same subscription) still keeps s15 out.
+            self.assertEqual([e["workId"] for e in st["cloud"]["entries"]], [])
             self._ok(tp.action("cloud.unsubscribe", {"id": sid}))
             self._ok(tp.action("simulate.cloud", {"kind": "commons", "items": [
                 {"id": "s15", "path": str(small), "published": "2026-02-08T00:00:00Z"},
@@ -295,7 +333,8 @@ class CloudCoreTests(unittest.TestCase):
             r2 = self._click_next(tp)
             p2 = r2["action"]["result"]["path"]
             st = self._wait(tp, lambda j: j["cloud"]["sources"][0]["status"] == "ready"
-                            and j["cloud"]["sources"][0]["freshCount"] >= 3)
+                            and j["cloud"]["sources"][0]["freshCount"] >= 3
+                            and j["cloud"]["cache"]["consumedCount"] == 1)
             self.assertLessEqual(st["cloud"]["cache"]["usedBytes"], max_bytes)
             entries = st["cloud"]["entries"]
             self.assertTrue(any(e["path"] == p2 for e in entries), "current display was evicted")
@@ -362,14 +401,14 @@ class CloudCoreTests(unittest.TestCase):
             st = self._ok(tp.state())
             self.assertEqual(st["cloud"]["cache"]["freshCount"], 3)
 
-            # Same bytes from a different source (NASA) hit the SHA-256 record:
-            # no cache entry is created for it.
+            # Same bytes from a different source (Wallhaven) hit the SHA-256
+            # record: no cache entry is created for it.
             self._ok(tp.action("cloud.unsubscribe", {"id": sid}))
-            self._ok(tp.action("simulate.cloud", {"kind": "nasa", "items": [
+            self._ok(tp.action("simulate.cloud", {"kind": "wallhaven", "items": [
                 {"id": "completely-different-id", "title": "Same bytes",
                  "path": str(self.imgs[0]), "published": "2026-03-01T00:00:00Z"},
             ]}))
-            sid2 = self._subscribe(tp, "nasa", "nebula")
+            sid2 = self._subscribe(tp, "wallhaven", "")
             st = self._wait(tp, lambda j: j["cloud"]["sources"]
                             and j["cloud"]["sources"][0]["status"] == "empty")
             self.assertEqual(st["cloud"]["cache"]["entryCount"], 0)
@@ -560,6 +599,352 @@ class CloudCoreTests(unittest.TestCase):
             self._ok(tp.action("cloud.setEnabled", {"id": "seeded123", "enabled": True}))
             st = self._wait(tp, lambda st: st["cloud"]["sources"][0]["freshCount"] == 4)
 
+    def test_ui_subscribe_flow_validation_and_rows(self):
+        with h.TestProcess(fixtures_dir=self.fixture_root,
+                           seed_text=h.baseline_seed(["rotation_paused=1"])) as tp:
+            for kind in ("commons", "wallhaven"):
+                self._ok(tp.action("simulate.cloud", {"kind": kind, "items": self._items(6)}))
+            self._ok(tp.action("page.show", {"page": 1}))
+            st = self._ok(tp.state())
+            ui = st["cloud"]["ui"]
+            self.assertEqual(ui["subscribeText"], "订阅壁纸源")
+            self.assertFalse(ui["cacheCardVisible"])
+            self.assertEqual(ui["rows"], [])
+
+            # One subscribe button opens the single-page dialog with every tag
+            # and both sources pre-checked on first run.
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            st = self._ok(tp.state())
+            ui = st["cloud"]["ui"]
+            self.assertTrue(ui["formOpen"])
+            f = ui["form"]
+            self.assertEqual(f["submitText"], "保存订阅配置")
+            tokens = ["popular", "nature", "animals", "astronomy",
+                      "architecture", "city", "ocean", "flowers"]
+            self.assertEqual([t["token"] for t in f["tags"]], tokens)
+            self.assertEqual([t["label"] for t in f["tags"]],
+                             ["热门", "自然风景", "动物", "天文",
+                              "建筑", "城市", "海洋", "花卉"])
+            self.assertTrue(all(t["selected"] for t in f["tags"]))
+            self.assertEqual(f["selectedTags"], " ".join(tokens))
+            self.assertEqual([(s["kind"], s["checked"]) for s in f["sources"]],
+                             [("commons", True), ("wallhaven", True)])
+            self.assertEqual(f["errors"], {"tags": "", "sources": ""})
+
+            # Source names stay official-site hyperlinks.
+            for target, url in (("commons.title", "https://commons.wikimedia.org/"),
+                                ("wallhaven.title", "https://wallhaven.cc/")):
+                j = self._ok(tp.action("cloud.uiOpenLink", {"target": target}))
+                self.assertEqual(j["action"]["result"]["url"], url)
+
+            # No tag selected is rejected and nothing is written.
+            for token in tokens:
+                j = self._ok(tp.action("cloud.uiToggleTag", {"token": token}))
+                self.assertFalse(j["action"]["result"]["selected"])
+            self.assertEqual(j["action"]["result"]["selectedTags"], "")
+            j = self._ok(tp.action("cloud.uiSubmit"))
+            self.assertFalse(j["action"]["result"]["submitted"])
+            self.assertEqual(j["action"]["result"]["error"], "请至少选择一个标签")
+            st = self._ok(tp.state())
+            self.assertTrue(st["cloud"]["ui"]["formOpen"])
+            self.assertEqual(st["cloud"]["sources"], [])
+
+            # Pick 自然风景 + 天文; the single save creates one subscription per
+            # checked source with tags mapped to each source's search syntax.
+            j = self._ok(tp.action("cloud.uiToggleTag", {"token": "nature"}))
+            self.assertEqual(j["action"]["result"]["selectedTags"], "nature")
+            j = self._ok(tp.action("cloud.uiToggleTag", {"token": "astronomy"}))
+            self.assertEqual(j["action"]["result"]["selectedTags"], "nature astronomy")
+            j = self._ok(tp.action("cloud.uiSubmit"))
+            res = j["action"]["result"]
+            self.assertTrue(res["submitted"])
+            self.assertTrue(res["applied"])
+            self.assertEqual(res["tags"], "nature astronomy")
+            self.assertEqual(res["kinds"], ["commons", "wallhaven"])
+            st = self._wait(tp, lambda j: len(j["cloud"]["ui"]["rows"]) == 2
+                            and all(r["status"] == "已就绪" and r["count"] == "4"
+                                    for r in j["cloud"]["ui"]["rows"]))
+            srcs = {s["kind"]: s for s in st["cloud"]["sources"]}
+            self.assertEqual(srcs["commons"]["tags"], "nature astronomy")
+            self.assertEqual(srcs["commons"]["query"],
+                             'deepcat:"Quality images of landscapes" | deepcat:"Quality images of astronomy"')
+            self.assertEqual(srcs["commons"]["categories"], "100")
+            self.assertEqual(srcs["wallhaven"]["tags"], "nature astronomy")
+            self.assertEqual(srcs["wallhaven"]["query"],
+                             "nature | landscape | astronomy | nebula | galaxy | astrophotography")
+            self.assertEqual(srcs["wallhaven"]["categories"], "100")
+            self.assertTrue(all(s["enabled"] for s in srcs.values()))
+            ini = tp.read_ini()
+            self.assertIn("cloud_source=", ini)
+            self.assertNotIn("cloud_wallhaven_key=", ini)
+            ui = st["cloud"]["ui"]
+            # Rows show only the source name (tags live in the dialog).
+            self.assertEqual([r["name"] for r in ui["rows"]],
+                             ["Wikimedia Commons", "Wallhaven"])
+            self.assertEqual(ui["cacheReadyText"], "已就绪 8 张")
+            self.assertTrue(ui["cacheUsedText"].startswith("已用 "))
+            self.assertIn("/ 1 GB", ui["cacheUsedText"])
+            self.assertTrue(ui["clearEnabled"])
+            self.assertGreater(st["cloud"]["cache"]["usedBytes"], 0)
+            self.assertGreaterEqual(ui["cacheProgress"], 0)
+            self.assertLessEqual(ui["cacheProgress"], 1000)
+            self.assertFalse(ui["formOpen"])
+
+            # Reopening backfills current tags and enabled sources.
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            st = self._ok(tp.state())
+            f = st["cloud"]["ui"]["form"]
+            self.assertEqual(f["selectedTags"], "nature astronomy")
+            self.assertEqual([s["checked"] for s in f["sources"]], [True, True])
+
+            # Uncheck Wallhaven + drop 天文: saving pauses Wallhaven (cache
+            # kept) and rewrites Commons to 自然风景.
+            j = self._ok(tp.action("cloud.uiToggleSource", {"kind": "wallhaven"}))
+            self.assertFalse(j["action"]["result"]["checked"])
+            j = self._ok(tp.action("cloud.uiToggleTag", {"token": "astronomy"}))
+            self.assertEqual(j["action"]["result"]["selectedTags"], "nature")
+            j = self._ok(tp.action("cloud.uiSubmit"))
+            self.assertTrue(j["action"]["result"]["submitted"])
+            st = self._ok(tp.state())
+            srcs = {s["kind"]: s for s in st["cloud"]["sources"]}
+            self.assertTrue(srcs["commons"]["enabled"])
+            self.assertEqual(srcs["commons"]["query"], 'deepcat:"Quality images of landscapes"')
+            self.assertEqual(srcs["commons"]["tags"], "nature")
+            self.assertFalse(srcs["wallhaven"]["enabled"])
+            self.assertEqual(srcs["wallhaven"]["query"],
+                             "nature | landscape | astronomy | nebula | galaxy | astrophotography")
+            self.assertEqual(srcs["wallhaven"]["tags"], "nature astronomy")
+
+            # Cancel discards edits; at least one source is required.
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            st = self._ok(tp.state())
+            f = st["cloud"]["ui"]["form"]
+            self.assertEqual(f["selectedTags"], "nature")
+            self.assertEqual([s["checked"] for s in f["sources"]], [True, False])
+            j = self._ok(tp.action("cloud.uiToggleTag", {"token": "animals"}))
+            self.assertEqual(j["action"]["result"]["selectedTags"], "nature animals")
+            self._ok(tp.action("cloud.uiCancel"))
+            st = self._ok(tp.state())
+            self.assertFalse(st["cloud"]["ui"]["formOpen"])
+            srcs = {s["kind"]: s for s in st["cloud"]["sources"]}
+            self.assertEqual(srcs["commons"]["tags"], "nature")
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            self._ok(tp.action("cloud.uiToggleSource", {"kind": "commons"}))
+            j = self._ok(tp.action("cloud.uiSubmit"))
+            self.assertFalse(j["action"]["result"]["submitted"])
+            self.assertEqual(j["action"]["result"]["error"], "请至少选择一个壁纸源")
+    def test_ui_rows_toggle_edit_and_clear_cache(self):
+        with h.TestProcess(fixtures_dir=self.fixture_root,
+                           seed_text=h.baseline_seed(["rotation_paused=1"])) as tp:
+            for kind in ("commons", "wallhaven"):
+                self._ok(tp.action("simulate.cloud", {"kind": kind, "items": self._items(6)}))
+            self._ok(tp.action("page.show", {"page": 1}))
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            j = self._ok(tp.action("cloud.uiSubmit"))
+            self.assertTrue(j["action"]["result"]["submitted"])
+            self.assertEqual(j["action"]["result"]["tags"],
+                             "popular nature animals astronomy architecture city ocean flowers")
+            st = self._wait(tp, lambda j: len(j["cloud"]["sources"]) == 2
+                            and all(s["status"] == "ready" and s["freshCount"] == 4
+                                    for s in j["cloud"]["sources"]))
+            ids = {s["kind"]: s["id"] for s in st["cloud"]["sources"]}
+            cid, wid = ids["commons"], ids["wallhaven"]
+            ui = st["cloud"]["ui"]
+            self.assertEqual(len(ui["rows"]), 2)
+            self.assertTrue(ui["cacheCardVisible"])
+            self.assertEqual(ui["cacheReadyText"], "已就绪 8 张")
+            self.assertTrue(ui["clearEnabled"])
+            self.assertEqual([r["name"] for r in ui["rows"]],
+                             ["Wikimedia Commons", "Wallhaven"])
+
+            # Row switch pauses the source, keeps cache, and persists.
+            j = self._ok(tp.action("cloud.uiToggleRow", {"id": cid}))
+            self.assertFalse(j["action"]["result"]["enabled"])
+            st = self._ok(tp.state())
+            row = [r for r in st["cloud"]["ui"]["rows"] if r["id"] == cid][0]
+            self.assertFalse(row["enabled"])
+            self.assertEqual(row["status"], "已暂停")
+            self.assertFalse([s for s in st["cloud"]["sources"] if s["id"] == cid][0]["enabled"])
+            self.assertEqual(len(st["cloud"]["entries"]), 8)
+            j = self._ok(tp.action("cloud.uiToggleRow", {"id": cid}))
+            self.assertTrue(j["action"]["result"]["enabled"])
+            self._wait(tp, lambda j: [s for s in j["cloud"]["sources"] if s["id"] == cid][0]["status"] == "ready")
+
+            # Editing happens in the unified dialog (rows no longer carry
+            # pencil/trash buttons); cancel discards changes.
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            st = self._ok(tp.state())
+            f = st["cloud"]["ui"]["form"]
+            self.assertEqual(f["submitText"], "保存订阅配置")
+            self.assertEqual(f["selectedTags"],
+                             "popular nature animals astronomy architecture city ocean flowers")
+            self.assertEqual([s["checked"] for s in f["sources"]], [True, True])
+            self._ok(tp.action("cloud.uiToggleTag", {"token": "animals"}))
+            self._ok(tp.action("cloud.uiCancel"))
+            st = self._ok(tp.state())
+            self.assertFalse(st["cloud"]["ui"]["formOpen"])
+            self.assertEqual([s for s in st["cloud"]["sources"] if s["id"] == cid][0]["tags"],
+                             "popular nature animals astronomy architecture city ocean flowers")
+
+            # Save for real: both enabled sources drop the 动物 tag.
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            self._ok(tp.action("cloud.uiToggleTag", {"token": "animals"}))
+            j = self._ok(tp.action("cloud.uiSubmit"))
+            self.assertTrue(j["action"]["result"]["applied"])
+            st = self._ok(tp.state())
+            srcs = {s["id"]: s for s in st["cloud"]["sources"]}
+            expected_tags = "popular nature astronomy architecture city ocean flowers"
+            self.assertEqual(srcs[cid]["tags"], expected_tags)
+            self.assertEqual(srcs[wid]["tags"], expected_tags)
+            self.assertIn('deepcat:"Quality images of landscapes"', srcs[cid]["query"])
+            self.assertNotIn("animals", srcs[cid]["query"])
+            self.assertNotIn("animals", srcs[wid]["query"])
+            names = {r["id"]: r["name"] for r in st["cloud"]["ui"]["rows"]}
+            self.assertEqual(names[cid], "Wikimedia Commons")
+            self.assertEqual(names[wid], "Wallhaven")
+            st = self._wait(tp, lambda j: all(
+                s["status"] == "ready" and s["freshCount"] == 4 for s in j["cloud"]["sources"]))
+
+            # Pause both rows, then clear cache through the real button.
+            self._ok(tp.action("cloud.uiToggleRow", {"id": cid}))
+            self._ok(tp.action("cloud.uiToggleRow", {"id": wid}))
+            self._ok(tp.action("ui.click", {"target": "sources.clearCache"}))
+            st = self._ok(tp.state())
+            self.assertEqual(st["cloud"]["cache"]["usedBytes"], 0)
+            self.assertEqual(st["cloud"]["entries"], [])
+            self.assertFalse(st["cloud"]["ui"]["clearEnabled"])
+            self.assertTrue(st["cloud"]["ui"]["cacheCardVisible"])
+            self.assertEqual(len(st["cloud"]["sources"]), 2)
+            # Backend unsubscribe still works; the list just has no row button.
+            self._ok(tp.action("cloud.unsubscribe", {"id": wid}))
+            st = self._ok(tp.state())
+            self.assertEqual([s["id"] for s in st["cloud"]["sources"]], [cid])
+            self.assertEqual(len(st["cloud"]["ui"]["rows"]), 1)
+            self.assertTrue(st["cloud"]["ui"]["cacheCardVisible"])
+            self._ok(tp.action("cloud.unsubscribe", {"id": cid}))
+            st = self._ok(tp.state())
+            self.assertEqual(st["cloud"]["sources"], [])
+            self.assertEqual(st["cloud"]["ui"]["rows"], [])
+            self.assertFalse(st["cloud"]["ui"]["cacheCardVisible"])
+            self.assertNotIn("cloud_source=", tp.read_ini())
+    def test_ui_new_tags_map_to_quality_queries(self):
+        with h.TestProcess(fixtures_dir=self.fixture_root,
+                           seed_text=h.baseline_seed(["rotation_paused=1"])) as tp:
+            for kind in ("commons", "wallhaven"):
+                self._ok(tp.action("simulate.cloud", {"kind": kind, "items": self._items(6)}))
+            self._ok(tp.action("page.show", {"page": 1}))
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            for token in ("popular", "nature", "animals", "astronomy"):
+                j = self._ok(tp.action("cloud.uiToggleTag", {"token": token}))
+                self.assertFalse(j["action"]["result"]["selected"])
+            self.assertEqual(j["action"]["result"]["selectedTags"],
+                             "architecture city ocean flowers")
+            j = self._ok(tp.action("cloud.uiSubmit"))
+            res = j["action"]["result"]
+            self.assertTrue(res["submitted"])
+            self.assertEqual(res["tags"], "architecture city ocean flowers")
+            self.assertEqual(res["kinds"], ["commons", "wallhaven"])
+            st = self._ok(tp.state())
+            srcs = {s["kind"]: s for s in st["cloud"]["sources"]}
+            self.assertEqual(srcs["commons"]["query"],
+                             'incategory:"Quality_images" architecture | deepcat:"Quality images of cityscapes" | deepcat:"Quality images of oceans" | deepcat:"Quality images of flowers"')
+            self.assertEqual(srcs["wallhaven"]["query"],
+                             "architecture | city | cityscape | ocean | sea | flowers | flower")
+            self.assertEqual(srcs["wallhaven"]["categories"], "100")
+            names = [r["name"] for r in st["cloud"]["ui"]["rows"]]
+            self.assertEqual(names, ["Wikimedia Commons", "Wallhaven"])
+    def test_ui_tag_change_purges_old_cache_and_refetches(self):
+        with h.TestProcess(fixtures_dir=self.fixture_root,
+                           seed_text=h.baseline_seed(["rotation_paused=1"])) as tp:
+            self._ok(tp.action("simulate.cloud", {"kind": "commons",
+                                                  "items": self._items(6, prefix="old")}))
+            self._ok(tp.action("page.show", {"page": 1}))
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            self._ok(tp.action("cloud.uiToggleSource", {"kind": "wallhaven"}))
+            self._ok(tp.action("cloud.uiSubmit"))
+            st = self._wait(tp, lambda j: j["cloud"]["sources"]
+                            and j["cloud"]["sources"][0]["freshCount"] == 4)
+            old_ids = sorted(e["workId"] for e in st["cloud"]["entries"])
+            self.assertEqual(old_ids, ["old1", "old2", "old3", "old4"])
+            old_paths = [Path(e["path"]) for e in st["cloud"]["entries"]]
+            for p in old_paths:
+                self.assertTrue(p.is_file())
+
+            # Change the tag: the cached old-tag pictures must not linger.
+            self._ok(tp.action("simulate.cloud", {"kind": "commons",
+                                                  "items": self._items(6, prefix="new")}))
+            self._ok(tp.action("ui.click", {"target": "sources.subscribe"}))
+            for token in ("popular", "nature", "animals", "architecture",
+                          "city", "ocean", "flowers"):
+                self._ok(tp.action("cloud.uiToggleTag", {"token": token}))
+            j = self._ok(tp.action("cloud.uiSubmit"))
+            self.assertTrue(j["action"]["result"]["submitted"])
+            st = self._wait(tp, lambda j: j["cloud"]["sources"]
+                            and j["cloud"]["sources"][0]["status"] == "ready"
+                            and j["cloud"]["sources"][0]["freshCount"] == 4
+                            and all(e["workId"].startswith("new")
+                                    for e in j["cloud"]["entries"]))
+            self.assertEqual(st["cloud"]["sources"][0]["tags"], "astronomy")
+            self.assertEqual(st["cloud"]["sources"][0]["query"],
+                             'deepcat:"Quality images of astronomy"')
+            new_ids = sorted(e["workId"] for e in st["cloud"]["entries"])
+            self.assertEqual(new_ids, ["new1", "new2", "new3", "new4"])
+            for p in old_paths:
+                self.assertFalse(p.exists(), f"stale cached file kept: {p}")
+
+        # Same check through the dialog edit path: retagging a source and
+        # saving replaces its cached items instead of waiting for them to be
+        # consumed.
+        with h.TestProcess(fixtures_dir=self.fixture_root,
+                           seed_text=h.baseline_seed(["rotation_paused=1"])) as tp:
+            self._ok(tp.action("simulate.cloud", {"kind": "commons",
+                                                  "items": self._items(6, prefix="old")}))
+            self._ok(tp.action("cloud.subscribe", {"kind": "commons"}))
+            st = self._wait(tp, lambda j: j["cloud"]["sources"]
+                            and j["cloud"]["sources"][0]["freshCount"] == 4)
+            sid = st["cloud"]["sources"][0]["id"]
+            self._ok(tp.action("simulate.cloud", {"kind": "commons",
+                                                  "items": self._items(6, prefix="new")}))
+            j = self._ok(tp.action("cloud.uiOpen", {"id": sid}))
+            self.assertTrue(j["action"]["result"]["open"])
+            self.assertEqual(j["action"]["result"]["selectedTags"], "popular")
+            self._ok(tp.action("cloud.uiToggleTag", {"token": "popular"}))
+            self._ok(tp.action("cloud.uiToggleTag", {"token": "ocean"}))
+            self._ok(tp.action("cloud.uiSubmit"))
+            st = self._wait(tp, lambda j: j["cloud"]["sources"]
+                            and j["cloud"]["sources"][0]["freshCount"] == 4
+                            and all(e["workId"].startswith("new")
+                                    for e in j["cloud"]["entries"]))
+            self.assertEqual(st["cloud"]["sources"][0]["tags"], "ocean")
+            self.assertEqual(st["cloud"]["sources"][0]["query"],
+                             'deepcat:"Quality images of oceans"')
+
+    def test_visual_duplicates_are_skipped(self):
+        root = Path(tempfile.mkdtemp(prefix="wc-cloud-dup-"))
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+        a = _pattern_png(root / "a.png", 0)
+        b = _pattern_png(root / "b.png", 1)
+        c = _pattern_png(root / "c.png", 2)
+        d = _pattern_png(root / "d.png", 3)
+        with h.TestProcess(fixtures_dir=root,
+                           seed_text=h.baseline_seed(["rotation_paused=1"])) as tp:
+            items = [
+                {"id": "v1", "path": str(a), "published": "2026-04-01T00:00:00Z"},
+                # Different id/bytes hash, same luminance layout as v1: recolor.
+                {"id": "v2", "path": str(a), "published": "2026-04-02T00:00:00Z"},
+                {"id": "u1", "path": str(b), "published": "2026-04-03T00:00:00Z"},
+                {"id": "u2", "path": str(c), "published": "2026-04-04T00:00:00Z"},
+                {"id": "u3", "path": str(d), "published": "2026-04-05T00:00:00Z"},
+            ]
+            self._ok(tp.action("simulate.cloud", {"kind": "wallhaven", "items": items}))
+            sid = self._subscribe(tp, "wallhaven", "")
+            st = self._wait(tp, lambda j: j["cloud"]["sources"]
+                            and j["cloud"]["sources"][0]["freshCount"] == 4)
+            ids = sorted(e["workId"] for e in st["cloud"]["entries"])
+            self.assertEqual(ids, ["u1", "u2", "u3", "v1"])
+            self.assertNotIn("v2", ids)
+            self.assertFalse(any(e["workId"] == "v2" for e in st["cloud"]["entries"]))
+            self._ok(tp.action("cloud.unsubscribe", {"id": sid}))
     def test_static_cloud_paths_have_no_notification_calls(self):
         root = h.REPO_ROOT / "native" / "WallpaperChanger"
         banned = ("NotifyBalloon", "ShowBalloonTip", "MessageBox.Show", "notifyIcon")

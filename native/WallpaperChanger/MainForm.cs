@@ -48,10 +48,17 @@ namespace WallpaperChanger
         private readonly KitLabel[] factLab = new KitLabel[3];
 
         // ---- sources page --------------------------------------------------
+        private PageStack sourcesPage;
+        private PageStack generalPage;
         private CardPanel cardSrc;
         private SourceList srcList;
-        private KitLabel lblSrcListNote;
         private FlatButton btnAddFolder;
+        private FlatButton btnSubscribe;
+        private CardPanel cardCache;
+        private KitLabel lblCacheUsed;
+        private KitLabel lblCacheReady;
+        private FlatButton btnClearCache;
+        private ProgressBar barCache;
         private FlatButton btnManualPick;
         // "On · 368 wallpapers" / "Off" next to the button: manual mode has no
         // switch of its own, so this is the only place that states it.
@@ -712,8 +719,16 @@ namespace WallpaperChanger
         private void BuildSourcesPage()
         {
             PageStack page = NewPage("nav.sources", "src.page.note");
+            sourcesPage = page;
 
-            btnAddFolder = page.Head.AddAction(new FlatButton(), 150);
+            // First added sits rightmost: the subscribe button is the page's
+            // single filled primary action, add-folder is its outlined partner.
+            btnSubscribe = page.Head.AddAction(new FlatButton(), 166);
+            btnSubscribe.Kind = BtnKind.Primary;
+            btnSubscribe.Icon = IconKind.Cloud;
+            btnSubscribe.Click += delegate { OpenCloudSourceForm(null); };
+
+            btnAddFolder = page.Head.AddAction(new FlatButton(), 146);
             btnAddFolder.Kind = BtnKind.Secondary;
             btnAddFolder.Icon = IconKind.Plus;
             btnAddFolder.Click += delegate { AddSourceFolder(); };
@@ -726,6 +741,7 @@ namespace WallpaperChanger
 
             srcList = cardSrc.AddChild(new SourceList(), 0, 0, 684, 120);
             srcList.Changed += delegate { OnSourcesEdited(); };
+            srcList.CloudToggled += delegate(string id, bool on) { SetCloudSourceEnabledFromUi(id, on); };
 
             // Bulk actions act on the list, so they live in the list card's
             // header - right-aligned next to the title - instead of on the note
@@ -750,23 +766,17 @@ namespace WallpaperChanger
             // 120 + 120 + 128 + two 12px gaps + 12px of air before the title.
             cardSrc.HeaderReservedWidth = 404;
 
-            // What the counts mean, plus the way into the manual picker. The
-            // bulk buttons that used to share this row moved into the card
-            // above.
-            CardPanel acts = page.AddCard(120);
-            lblSrcListNote = acts.AddChild(Txt(LabelStyle.CardNote, true), 0, 0, 684, 36);
-            lblSrcListNote.Wrap = true;
-            lblSrcListNote.Text = Loc.T("src.footnote");
-            acts.AddChild(new Rule(), 0, 46, 684, 1);
-
-            btnManualPick = acts.AddChild(new FlatButton(), 0, 62, 210, Theme.BtnH);
+            // Manual picker entry sits in its own card below the cache card. The
+            // bulk buttons that used to share this row live in the source card.
+            CardPanel acts = page.AddCard(74);
+            btnManualPick = acts.AddChild(new FlatButton(), 0, 0, 210, Theme.BtnH);
             btnManualPick.Kind = BtnKind.Secondary;
             btnManualPick.Icon = IconKind.Grid;
             btnManualPick.Click += delegate { OpenManualPicker(); };
 
             // Manual mode is on exactly when at least one wallpaper is checked,
             // so the state has to be readable without opening the picker.
-            lblManualBadge = acts.AddChild(Txt(LabelStyle.Body, false), 222, 62, 440, Theme.BtnH);
+            lblManualBadge = acts.AddChild(Txt(LabelStyle.Body, false), 222, 0, 440, Theme.BtnH);
             RefreshManualBadge();
         }
 
@@ -775,6 +785,7 @@ namespace WallpaperChanger
         private void BuildGeneralPage()
         {
             PageStack page = NewPage("nav.general", "gen.page.note");
+            generalPage = page;
 
             // Each concern gets its own card: startup, appearance, language,
             // hotkeys, config & logs, updates. Appearance used to live inside
@@ -875,6 +886,19 @@ namespace WallpaperChanger
             lblCfgPath = cardCfg.AddChild(Txt(LabelStyle.MonoSm, true), 0, 4, 684, 18);
             cardCfg.AddChild(new Rule(), 0, 44, 684, 1);
             lblAbout = cardCfg.AddChild(Txt(LabelStyle.CardNote, true), 0, 58, 684, 18);
+
+            // Cloud cache card: only visible while at least one cloud source is
+            // subscribed. Lives on the General page between config/logs and
+            // updates, not on the sources page where it read like a limit.
+            cardCache = CardText(page.AddCard(126), "cloud.cache.title", null);
+            lblCacheUsed = cardCache.AddChild(Txt(LabelStyle.BodyBold), 0, 2, 200, 20);
+            lblCacheReady = cardCache.AddChild(Txt(LabelStyle.Cap, true), 208, 4, 280, 18);
+            btnClearCache = cardCache.AddRightChild(new FlatButton(), 0, 112, Theme.BtnSmallH);
+            btnClearCache.Kind = BtnKind.Secondary;
+            btnClearCache.Compact = true;
+            btnClearCache.Click += delegate { ConfirmClearCloudCache(); };
+            barCache = cardCache.AddChild(new ProgressBar(), 0, 34, 684, 6);
+            cardCache.Visible = false;
 
             BuildUpdateCard(page);
         }
@@ -1426,16 +1450,18 @@ namespace WallpaperChanger
 
             // ---- sources
             btnAddFolder.Text = Loc.T("src.add.folder");
+            btnSubscribe.Text = Loc.T("src.subscribe");
             btnManualPick.Text = Loc.T("src.manual");
+            btnClearCache.Text = Loc.T("cloud.cache.clear");
             RefreshManualBadge();
             btnAllOn.Text = Loc.T("src.allon");
             btnAllOff.Text = Loc.T("src.alloff");
             btnRecount.Text = Loc.T("src.refresh");
-            lblSrcListNote.Text = Loc.T("src.footnote");
             srcList.EmptyText = Loc.T("src.empty");
             srcList.PendingText = Loc.T("src.count.pending");
             srcList.UnavailableText = Loc.T("src.count.unavailable");
             RefreshSourceSummary();
+            RefreshCloudUi();
 
             // ---- overview settings row (language may have just changed)
             ReloadComboItems(cmbStyle, Loc.StyleNames());
@@ -2262,6 +2288,7 @@ namespace WallpaperChanger
             }
             srcList.SetSources(new List<string>(Config.Folders), off);
             RefreshSourceSummary();
+            RefreshCloudUi();
             SyncLanguageCombo();
             RefreshStrip();
             swAutoStart.Checked = Config.AutoStart;

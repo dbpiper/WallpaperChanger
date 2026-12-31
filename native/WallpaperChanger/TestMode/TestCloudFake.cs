@@ -29,7 +29,6 @@ namespace WallpaperChanger
                 return new ICloudAdapter[]
                 {
                     new FakeCloudAdapter(CloudKind.Commons),
-                    new FakeCloudAdapter(CloudKind.Nasa),
                     new FakeCloudAdapter(CloudKind.Wallhaven)
                 };
             }
@@ -40,7 +39,7 @@ namespace WallpaperChanger
             lock (sync)
             {
                 feeds.Clear();
-                foreach (CloudKind k in new CloudKind[] { CloudKind.Commons, CloudKind.Nasa, CloudKind.Wallhaven })
+                foreach (CloudKind k in new CloudKind[] { CloudKind.Commons, CloudKind.Wallhaven })
                     feeds[k] = new FakeCloudFeed();
             }
         }

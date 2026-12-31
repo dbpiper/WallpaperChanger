@@ -306,7 +306,7 @@ namespace WallpaperChanger
     {
         Grid, Folder, Rotate, Gear, Help, Plus, ArrowLeft, ArrowRight,
         Check, Close, Minimize, Maximize, Restore, Search, FolderOpen, Trash, Pause, Play,
-        ChevronDown, Monitor
+        ChevronDown, Monitor, Cloud, Edit, External
     }
 
     // All icons are drawn as vector strokes so they stay crisp at any DPI
@@ -472,6 +472,45 @@ namespace WallpaperChanger
                                 new PointF(ox + 19 * u, oy + 12 * u),
                                 new PointF(ox + 8 * u, oy + 19 * u) });
                         }
+                        break;
+                    case IconKind.Cloud:
+                        using (GraphicsPath cloud = new GraphicsPath())
+                        {
+                            cloud.AddArc(ox + 2.5f * u, oy + 11 * u, 7 * u, 7 * u, 90f, 180f);
+                            cloud.AddArc(ox + 4.5f * u, oy + 5.5f * u, 9.5f * u, 9.5f * u, 180f, 170f);
+                            cloud.AddArc(ox + 13.5f * u, oy + 10.5f * u, 7.5f * u, 7.5f * u, 255f, 190f);
+                            cloud.AddLine(ox + 17f * u, oy + 17.6f * u, ox + 6f * u, oy + 18f * u);
+                            using (Pen cp = new Pen(c, stroke))
+                            {
+                                cp.StartCap = LineCap.Round;
+                                cp.EndCap = LineCap.Round;
+                                cp.LineJoin = LineJoin.Round;
+                                g.DrawPath(cp, cloud);
+                            }
+                        }
+                        break;
+                    case IconKind.Edit:
+                        g.DrawLines(p, new PointF[] {
+                            new PointF(ox + 5 * u, oy + 19 * u),
+                            new PointF(ox + 6 * u, oy + 14.5f * u),
+                            new PointF(ox + 15.5f * u, oy + 5 * u),
+                            new PointF(ox + 19 * u, oy + 8.5f * u),
+                            new PointF(ox + 9.5f * u, oy + 18 * u),
+                            new PointF(ox + 5 * u, oy + 19 * u) });
+                        g.DrawLine(p, ox + 13.5f * u, oy + 7 * u, ox + 17 * u, oy + 10.5f * u);
+                        break;
+                    case IconKind.External:
+                        g.DrawLines(p, new PointF[] {
+                            new PointF(ox + 11 * u, oy + 5 * u),
+                            new PointF(ox + 5 * u, oy + 5 * u),
+                            new PointF(ox + 5 * u, oy + 19 * u),
+                            new PointF(ox + 19 * u, oy + 19 * u),
+                            new PointF(ox + 19 * u, oy + 13 * u) });
+                        g.DrawLine(p, ox + 10.5f * u, oy + 13.5f * u, ox + 19 * u, oy + 5 * u);
+                        g.DrawLines(p, new PointF[] {
+                            new PointF(ox + 13.5f * u, oy + 5 * u),
+                            new PointF(ox + 19 * u, oy + 5 * u),
+                            new PointF(ox + 19 * u, oy + 10.5f * u) });
                         break;
                 }
             }
@@ -3807,6 +3846,7 @@ namespace WallpaperChanger
 
             for (int i = 0; i < cards.Count; i++)
             {
+                if (!cards[i].Visible) continue;
                 int h = Gfx.S(this, heights[i]);
                 // Size at the design height first: that resize is what applies
                 // the card's placements, and the wrapped height of anything
@@ -3924,8 +3964,8 @@ namespace WallpaperChanger
     {
         private string title = "";
         private string note = "";
-        private Control action;
-        private int actionW;
+        private readonly List<Control> actions = new List<Control>();
+        private readonly List<int> actionWs = new List<int>();
 
         public PageHead()
         {
@@ -3956,13 +3996,44 @@ namespace WallpaperChanger
             }
         }
 
-        // A right-aligned control on the header line (e.g. "add folder").
+        // Right-aligned controls on the header line. The first one added ends
+        // up rightmost (the primary action), later ones stack to its left.
         public T AddAction<T>(T c, int w) where T : Control
         {
-            action = c;
-            actionW = w;
+            actions.Add(c);
+            actionWs.Add(w);
             Controls.Add(c);
+            LayoutActions();
             return c;
+        }
+
+        private int ActionWidthPx()
+        {
+            int total = 0;
+            int gap = Gfx.S(this, 10);
+            for (int i = 0; i < actions.Count; i++)
+            {
+                total += Gfx.S(this, actionWs[i]);
+                if (i > 0) total += gap;
+            }
+            return total;
+        }
+
+        private void LayoutActions()
+        {
+            int right = Width;
+            int gap = Gfx.S(this, 10);
+            int h = Gfx.S(this, Theme.BtnH);
+            int y = Gfx.S(this, 2);
+            for (int i = 0; i < actions.Count; i++)
+            {
+                Control c = actions[i];
+                if (c == null) continue;
+                int w = Gfx.S(this, actionWs[i]);
+                right -= w;
+                c.SetBounds(Math.Max(0, right), y, w, h);
+                right -= gap;
+            }
         }
 
         public void ApplyTheme()
@@ -3975,12 +4046,8 @@ namespace WallpaperChanger
         protected override void OnSizeChanged(EventArgs e)
         {
             base.OnSizeChanged(e);
-            if (action != null)
-            {
-                int w = Gfx.S(this, actionW);
-                int h = Gfx.S(this, Theme.BtnH);
-                action.SetBounds(Math.Max(0, Width - w), Gfx.S(this, 2), w, h);
-            }
+            LayoutActions();
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -3990,7 +4057,7 @@ namespace WallpaperChanger
             g.Clear(Parent != null ? Parent.BackColor : Theme.FormBack);
 
             int y = Gfx.S(this, 2);
-            int actionReserve = action != null ? Gfx.S(this, actionW) + Gfx.S(this, 18) : 0;
+            int actionReserve = actions.Count > 0 ? ActionWidthPx() + Gfx.S(this, 18) : 0;
             int textW = Math.Max(0, Width - actionReserve);
             Font ft = Theme.UiFont(Theme.FsPageTitle, Theme.WeightSemiBold, DeviceDpi);
             Size ts = TextRenderer.MeasureText(title, ft);
@@ -5686,9 +5753,21 @@ namespace WallpaperChanger
     // whether that means "write the config now" or "mark the window dirty" is
     // the window's decision. Counts arrive later, one source at a time, from
     // whatever background scan the caller runs.
+    internal sealed class CloudRow
+    {
+        public string Id = "";
+        public string Name = "";
+        public string Status = "";
+        public string CountText = "";
+        public bool Enabled = true;
+        public bool Warn;
+    }
+
     internal class SourceList : Control, IThemed, IMotionHost
     {
         private readonly List<string> folders = new List<string>();
+        private readonly List<CloudRow> cloudRows = new List<CloudRow>();
+        private const string CloudKeyPrefix = "\u0001cloud:";
         private readonly HashSet<string> off = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> counts =
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -5705,8 +5784,11 @@ namespace WallpaperChanger
             new Dictionary<string, UiaRowToggle>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, UiaRowRemove> uiaRemoves =
             new Dictionary<string, UiaRowRemove>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, UiaCloudToggle> uiaCloudToggles =
+            new Dictionary<string, UiaCloudToggle>(StringComparer.OrdinalIgnoreCase);
 
         public event EventHandler Changed;
+        public event Action<string, bool> CloudToggled;
 
         public int RowH = 48;
 
@@ -5785,10 +5867,66 @@ namespace WallpaperChanger
             internal override bool UiaHasFocus() { return false; }
         }
 
+        private sealed class UiaCloudToggle : UiaVirtualElement
+        {
+            private readonly SourceList list;
+            private readonly string id;
+            internal UiaCloudToggle(SourceList list, string id) : base(list) { this.list = list; this.id = id; }
+            internal override UiaInfo UiaDescribe()
+            {
+                int idx = list.FindCloud(id);
+                if (idx < 0) return null;
+                CloudRow row = list.cloudRows[idx];
+                UiaInfo i = new UiaInfo(UiaControlType.CheckBox);
+                i.Name = row.Name;
+                i.HelpText = row.Status + (string.IsNullOrEmpty(row.CountText) ? "" : " · " + row.CountText);
+                i.Patterns = UiaPatterns.Toggle;
+                i.Enabled = list.Enabled;
+                i.ToggleState = row.Enabled ? 1 : 0;
+                i.KeyboardFocusable = list.Enabled && list.Visible;
+                return i;
+            }
+            internal override Rectangle UiaBounds()
+            {
+                int idx = list.FindCloud(id);
+                if (idx < 0) return Rectangle.Empty;
+                int rowH = Gfx.S(list, list.RowH);
+                return list.RectangleToScreen(new Rectangle(0, (list.folders.Count + idx) * rowH, list.Width, rowH));
+            }
+            internal override bool UiaToggle() { return list.ToggleCloudForUia(id); }
+            internal override void UiaFocus() { if (list.CanFocus) list.Focus(); }
+            internal override bool UiaHasFocus() { return false; }
+        }
+
         private void RaiseChanged()
         {
             EventHandler h = Changed;
             if (h != null) h(this, EventArgs.Empty);
+        }
+
+        private int FindCloud(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return -1;
+            for (int i = 0; i < cloudRows.Count; i++)
+            {
+                if (string.Equals(cloudRows[i].Id, id, StringComparison.OrdinalIgnoreCase)) return i;
+            }
+            return -1;
+        }
+
+        internal bool ToggleCloudForUia(string id)
+        {
+            if (!Enabled) return false;
+            int idx = FindCloud(id);
+            if (idx < 0) return false;
+            CloudRow row = cloudRows[idx];
+            bool next = !row.Enabled;
+            row.Enabled = next;
+            SetRowOn(CloudKeyPrefix + row.Id, next);
+            Invalidate();
+            Action<string, bool> h = CloudToggled;
+            if (h != null) h(row.Id, next);
+            return true;
         }
 
         internal bool ToggleRowForUia(string folder)
@@ -5817,14 +5955,14 @@ namespace WallpaperChanger
         {
             UiaInfo i = new UiaInfo(UiaControlType.List);
             i.Name = UiaName(EmptyText);
-            i.HelpText = folders.Count == 0 ? EmptyText : (AccessibleDescription ?? "");
+            i.HelpText = folders.Count == 0 && cloudRows.Count == 0 ? EmptyText : (AccessibleDescription ?? "");
             i.Enabled = Enabled;
             return i;
         }
 
         internal override IList<IUiaElement> UiaVirtualChildren()
         {
-            List<IUiaElement> list = new List<IUiaElement>(folders.Count * 2);
+            List<IUiaElement> list = new List<IUiaElement>((folders.Count + cloudRows.Count) * 2);
             for (int k = 0; k < folders.Count; k++)
             {
                 string f = folders[k];
@@ -5834,6 +5972,13 @@ namespace WallpaperChanger
                 if (!uiaRemoves.TryGetValue(f, out r)) { r = new UiaRowRemove(this, f); uiaRemoves[f] = r; }
                 list.Add(t);
                 list.Add(r);
+            }
+            for (int k = 0; k < cloudRows.Count; k++)
+            {
+                string id = cloudRows[k].Id;
+                UiaCloudToggle t;
+                if (!uiaCloudToggles.TryGetValue(id, out t)) { t = new UiaCloudToggle(this, id); uiaCloudToggles[id] = t; }
+                list.Add(t);
             }
             return list;
         }
@@ -5879,9 +6024,60 @@ namespace WallpaperChanger
 
         public int SourceCount { get { return folders.Count; } }
 
+        public int CloudCount { get { return cloudRows.Count; } }
+
+        public IList<CloudRow> CloudRows { get { return cloudRows; } }
+
         public int PreferredHeight
         {
-            get { return folders.Count == 0 ? 56 : folders.Count * RowH; }
+            get
+            {
+                int total = folders.Count + cloudRows.Count;
+                return total == 0 ? 56 : total * RowH;
+            }
+        }
+
+        public void SetCloudRows(List<CloudRow> rows)
+        {
+            cloudRows.Clear();
+            if (rows != null)
+            {
+                foreach (CloudRow r in rows)
+                {
+                    if (r != null && !string.IsNullOrEmpty(r.Id)) cloudRows.Add(r);
+                }
+            }
+            hotRow = -1;
+            hotKill = -1;
+            rowHotT.Snap(0f);
+            killHotT.Snap(0f);
+            HashSet<string> live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (CloudRow r in cloudRows)
+            {
+                string key = CloudKeyPrefix + r.Id;
+                live.Add(key);
+                float target = r.Enabled ? 1f : 0f;
+                MotionValue v;
+                if (!onAnims.TryGetValue(key, out v))
+                {
+                    onAnims[key] = new MotionValue(target);
+                }
+                else if (Math.Abs(v.Value - target) > 0.001f)
+                {
+                    if (Motion.CanAnimate(this))
+                    {
+                        if (v.To(target, 190f, MotionEase.OutCubic)) Motion.Pump(this);
+                    }
+                    else v.Snap(target);
+                }
+            }
+            List<string> prune = new List<string>();
+            foreach (string k in onAnims.Keys)
+            {
+                if (k.StartsWith(CloudKeyPrefix, StringComparison.Ordinal) && !live.Contains(k)) prune.Add(k);
+            }
+            foreach (string k in prune) onAnims.Remove(k);
+            SyncHeight();
         }
 
         public void SetSources(List<string> list, HashSet<string> disabled)
@@ -5903,6 +6099,11 @@ namespace WallpaperChanger
             killHotT.Snap(0f);
             onAnims.Clear();
             foreach (string f in folders) onAnims[f] = new MotionValue(off.Contains(f) ? 0f : 1f);
+            foreach (CloudRow r in cloudRows)
+            {
+                string key = CloudKeyPrefix + r.Id;
+                onAnims[key] = new MotionValue(r.Enabled ? 1f : 0f);
+            }
             SyncHeight();
         }
 
@@ -6081,7 +6282,7 @@ namespace WallpaperChanger
 
         private int Rows
         {
-            get { return folders.Count; }
+            get { return folders.Count + cloudRows.Count; }
         }
 
         private int RowAt(int y)
@@ -6094,23 +6295,18 @@ namespace WallpaperChanger
 
         private int KillW { get { return Gfx.S(this, 28); } }
 
+        private int KillBoxX { get { return Width - KillW - Gfx.S(this, 2); } }
+
         private bool KillHit(Rectangle row, int x)
         {
             return x >= row.Right - KillW - Gfx.S(this, 2) && x <= row.Right;
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        private void SetHot(Rectangle row, int eX, int r)
         {
-            base.OnMouseMove(e);
-            int r = RowAt(e.Y);
-            int k = -1;
-            if (r >= 0)
-            {
-                int top = r * Gfx.S(this, RowH);
-                Rectangle row = new Rectangle(0, top, Width, Gfx.S(this, RowH));
-                if (KillHit(row, e.X)) k = r;
-            }
-            Cursor = k >= 0 ? Cursors.Hand : Cursors.Default;
+            // Cloud rows have no edit/remove buttons: the whole row toggles.
+            int k = (r < folders.Count && KillHit(row, eX)) ? r : -1;
+            Cursor = (k >= 0 || r >= 0) && Enabled ? Cursors.Hand : Cursors.Default;
             if (r != hotRow || k != hotKill)
             {
                 bool rowChanged = r != hotRow;
@@ -6139,6 +6335,26 @@ namespace WallpaperChanger
             }
         }
 
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int r = RowAt(e.Y);
+            if (r < 0)
+            {
+                if (hotRow < 0 && hotKill < 0) return;
+                hotRow = -1;
+                hotKill = -1;
+                Cursor = Cursors.Default;
+                rowHotT.Snap(0f);
+                killHotT.Snap(0f);
+                Invalidate();
+                return;
+            }
+            int top = r * Gfx.S(this, RowH);
+            Rectangle row = new Rectangle(0, top, Width, Gfx.S(this, RowH));
+            SetHot(row, e.X, r);
+        }
+
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
@@ -6160,9 +6376,15 @@ namespace WallpaperChanger
             int top = r * Gfx.S(this, RowH);
             Rectangle row = new Rectangle(0, top, Width, Gfx.S(this, RowH));
 
-            string picked = folders[r];
-            if (KillHit(row, e.X)) RemoveRowForUia(picked);
-            else ToggleRowForUia(picked);
+            if (r < folders.Count)
+            {
+                string picked = folders[r];
+                if (KillHit(row, e.X)) RemoveRowForUia(picked);
+                else ToggleRowForUia(picked);
+                return;
+            }
+            CloudRow cr = cloudRows[r - folders.Count];
+            ToggleCloudForUia(cr.Id);
         }
 
         // ---- painting -------------------------------------------------------
@@ -6177,7 +6399,7 @@ namespace WallpaperChanger
             Font fPath = Theme.MonoFont(this, Theme.FsMonoSm);
             Font fCap = Theme.UiFont(this, Theme.FsCap);
 
-            if (folders.Count == 0)
+            if (Rows == 0)
             {
                 Gfx.Text(g, EmptyText, fCap, Theme.MutedStrong,
                     new Rectangle(0, 0, Width, Height), Gfx.LeftMid);
@@ -6190,15 +6412,19 @@ namespace WallpaperChanger
             int killW = KillW;
             int textX = swW + Gfx.S(this, 14);
             int countW = Gfx.S(this, 92);
-            int countX = Width - killW - Gfx.S(this, 4) - countW;
+            int folderCountX = KillBoxX - Gfx.S(this, 4) - countW;
+            int cloudCountX = Width - Gfx.S(this, 14) - countW;
 
-            for (int i = 0; i < folders.Count; i++)
+            for (int i = 0; i < Rows; i++)
             {
+                bool isCloud = i >= folders.Count;
+                CloudRow cr = isCloud ? cloudRows[i - folders.Count] : null;
                 int top = i * rowH;
                 Rectangle row = new Rectangle(0, top, Width, rowH);
-                bool on = IsOn(folders[i]);
+                bool on = isCloud ? cr.Enabled : IsOn(folders[i]);
+                string animKey = isCloud ? CloudKeyPrefix + cr.Id : folders[i];
                 MotionValue onV;
-                float onT = onAnims.TryGetValue(folders[i], out onV) ? Gfx.Clamp01(onV.Value) : (on ? 1f : 0f);
+                float onT = onAnims.TryGetValue(animKey, out onV) ? Gfx.Clamp01(onV.Value) : (on ? 1f : 0f);
                 float rowT = i == hotRow ? Gfx.Clamp01(rowHotT.Value) : 0f;
 
                 if (rowT > 0.001f)
@@ -6213,38 +6439,61 @@ namespace WallpaperChanger
                         swW - 1f, swH - 1f),
                     onT, rowT, true, false);
 
+                int countX = isCloud ? cloudCountX : folderCountX;
                 int nameW = Math.Max(0, countX - Gfx.S(this, 10) - textX);
-                Gfx.Text(g, SourceNames.Display(folders[i]), fName,
+                string title = isCloud ? cr.Name : SourceNames.Display(folders[i]);
+                Gfx.Text(g, title, fName,
                     Gfx.Mix(Theme.MutedStrong, Theme.Fore, onT),
                     new Rectangle(textX, top + Gfx.S(this, 6), nameW, Gfx.S(this, 19)),
                     Gfx.Ellipsis(Gfx.LeftMid));
-                Gfx.Text(g, folders[i], fPath, Theme.MutedStrong,
-                    new Rectangle(textX, top + Gfx.S(this, 26), nameW, Gfx.S(this, 16)),
-                    Gfx.Ellipsis(Gfx.LeftMid));
-
-                int n = CountOf(folders[i]);
-                string ct = IsPending(folders[i])
-                    ? PendingText
-                    : (n < 0 ? UnavailableText : n.ToString());
-                Color cc = on ? (n < 0 && !IsPending(folders[i]) ? Theme.Warn : Theme.MutedStrong)
-                              : Theme.MutedStrong;
-                Gfx.Text(g, ct, fCap, cc,
-                    new Rectangle(countX, top, countW, rowH), Gfx.RightMid);
-
-                float killT = i == hotKill ? Gfx.Clamp01(killHotT.Value) : 0f;
-                Color kc = Gfx.Mix(Theme.MutedStrong, Theme.Warn, killT);
-                Rectangle kbox = new Rectangle(row.Right - killW - Gfx.S(this, 2),
-                    top + (rowH - killW) / 2, killW, killW);
-                if (killT > 0.001f)
+                if (!isCloud)
                 {
-                    Gfx.FillRound(g, kbox, Gfx.S(this, Theme.RadBtnSm), Gfx.Fade(Theme.Subtle, killT));
-                }
-                IconPainter.Draw(g, IconKind.Trash,
-                    new RectangleF(kbox.X + Gfx.S(this, 7), kbox.Y + Gfx.S(this, 7),
-                        kbox.Width - Gfx.S(this, 14), kbox.Height - Gfx.S(this, 14)),
-                    kc, 1.6f);
+                    Gfx.Text(g, folders[i], fPath, Theme.MutedStrong,
+                        new Rectangle(textX, top + Gfx.S(this, 26), nameW, Gfx.S(this, 16)),
+                        Gfx.Ellipsis(Gfx.LeftMid));
 
-                if (i < folders.Count - 1)
+                    int n = CountOf(folders[i]);
+                    string ct = IsPending(folders[i])
+                        ? PendingText
+                        : (n < 0 ? UnavailableText : n.ToString());
+                    Color cc = on ? (n < 0 && !IsPending(folders[i]) ? Theme.Warn : Theme.MutedStrong)
+                                  : Theme.MutedStrong;
+                    Gfx.Text(g, ct, fCap, cc,
+                        new Rectangle(countX, top, countW, rowH), Gfx.RightMid);
+                }
+                else
+                {
+                    Gfx.Text(g, cr.Status, fCap,
+                        cr.Warn ? Theme.Warn : Theme.MutedStrong,
+                        new Rectangle(textX, top + Gfx.S(this, 26), nameW, Gfx.S(this, 16)),
+                        Gfx.Ellipsis(Gfx.LeftMid));
+
+                    int ci = Gfx.S(this, 16);
+                    RectangleF cbox = new RectangleF(countX, top + (rowH - ci) / 2f, ci, ci);
+                    IconPainter.Draw(g, IconKind.Cloud, cbox,
+                        on ? Theme.MutedStrong : Theme.DisabledText, 1.5f);
+                    int ctX = countX + Gfx.S(this, 20);
+                    Gfx.Text(g, cr.CountText, fCap, Theme.MutedStrong,
+                        new Rectangle(ctX, top, Math.Max(0, countX + countW - ctX), rowH), Gfx.RightMid);
+                }
+
+                if (!isCloud)
+                {
+                    float killT = i == hotKill ? Gfx.Clamp01(killHotT.Value) : 0f;
+                    Color kc = Gfx.Mix(Theme.MutedStrong, Theme.Warn, killT);
+                    Rectangle kbox = new Rectangle(row.Right - killW - Gfx.S(this, 2),
+                        top + (rowH - killW) / 2, killW, killW);
+                    if (killT > 0.001f)
+                    {
+                        Gfx.FillRound(g, kbox, Gfx.S(this, Theme.RadBtnSm), Gfx.Fade(Theme.Subtle, killT));
+                    }
+                    IconPainter.Draw(g, IconKind.Trash,
+                        new RectangleF(kbox.X + Gfx.S(this, 7), kbox.Y + Gfx.S(this, 7),
+                            kbox.Width - Gfx.S(this, 14), kbox.Height - Gfx.S(this, 14)),
+                        kc, 1.6f);
+                }
+
+                if (i < Rows - 1)
                 {
                     Gfx.Line(g, textX, top + rowH - 0.5f, Width, top + rowH - 0.5f,
                         Theme.Border, 1f);
