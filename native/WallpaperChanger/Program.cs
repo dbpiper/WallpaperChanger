@@ -350,6 +350,20 @@ namespace WallpaperChanger
                 return;
             }
 
+            // Diagnostic:  WallpaperChanger.exe /cloudformwindow <pngPath> [lang] [dpi] [dark]
+            // Photographs the single-page subscription dialog so its wrapped tag
+            // chips and dynamic height can be checked in every language/DPI.
+            if (args.Length > 0 && args[0].Equals("/cloudformwindow", StringComparison.OrdinalIgnoreCase))
+            {
+                string png = args.Length > 1 ? args[1] : "cloudformwindow.png";
+                string lang = args.Length > 2 ? args[2] : Loc.Zh;
+                int dpi = 0;
+                if (args.Length > 3) int.TryParse(args[3], out dpi);
+                bool dark = args.Length > 4 && args[4].Equals("dark", StringComparison.OrdinalIgnoreCase);
+                Environment.Exit(RunCloudFormWindow(png, lang, dpi, dark));
+                return;
+            }
+
             // Diagnostic:  WallpaperChanger.exe /pickertest
             // Exercises the manual picker's sort orders against a folder whose
             // names, sizes and dates are built here, then asserts the exact
@@ -404,6 +418,21 @@ namespace WallpaperChanger
             if (args.Length > 0 && args[0].Equals("/pausetest", StringComparison.OrdinalIgnoreCase))
             {
                 Environment.Exit(RunPauseTest());
+                return;
+            }
+
+            // Diagnostic:  WallpaperChanger.exe /cloudprobe [commons|wallhaven] [tag,tag...] [targetWidth]
+            // P0 probe for the real cloud adapters: feeds the same curated tag
+            // mapping the dialog uses into the real search endpoints.
+            // Sandboxed by Main; prints only counts, titles and hosts, never an API key.
+            if (args.Length > 0 && args[0].Equals("/cloudprobe", StringComparison.OrdinalIgnoreCase))
+            {
+                string which = args.Length > 1 ? args[1] : "all";
+                string tags = args.Length > 2 ? args[2] : "";
+                int width = 1920;
+                if (args.Length > 3) int.TryParse(args[3], out width);
+                if (width < 1920) width = 1920;
+                Environment.Exit(RunCloudProbe(which, tags, width));
                 return;
             }
 
@@ -1184,6 +1213,49 @@ namespace WallpaperChanger
             catch (Exception ex)
             {
                 Log.Write("pickerwindow error: " + ex);
+                return 1;
+            }
+        }
+
+        private static int RunCloudFormWindow(string pngPath, string lang, int dpi, bool dark)
+        {
+            try
+            {
+                if (lang != Loc.Zh && lang != Loc.En && lang != Loc.Ja) lang = Loc.Zh;
+                Config.Language = lang;
+                Config.ThemeMode = dark ? AppTheme.Dark : AppTheme.Light;
+                Loc.SetLanguage(Config.Language);
+                Theme.Set(dark ? AppTheme.Dark : AppTheme.Light);
+
+                CloudSourceForm form = new CloudSourceForm(null);
+                form.TopMost = false;
+                form.StartPosition = FormStartPosition.Manual;
+                System.Windows.Forms.Screen monitor = dpi > 0 ? FindMonitorAtDpi(dpi) : null;
+                form.Location = monitor != null
+                    ? new System.Drawing.Point(monitor.Bounds.X + 80, monitor.Bounds.Y + 60)
+                    : new System.Drawing.Point(80, 60);
+                form.Show();
+                Pump(500);
+                Log.Write("cloudformwindow: lang=" + lang + " dpi=" + form.DeviceDpi
+                    + " size=" + form.Width + "x" + form.Height);
+                using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(form.Width, form.Height))
+                {
+                    bool ok = false;
+                    using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        IntPtr hdc = g.GetHdc();
+                        try { ok = PrintWindow(form.Handle, hdc, 2); }
+                        finally { g.ReleaseHdc(hdc); }
+                    }
+                    bmp.Save(pngPath, System.Drawing.Imaging.ImageFormat.Png);
+                    Log.Write("cloudformwindow: saved " + pngPath + " (" + bmp.Width + "x" + bmp.Height + ", ok=" + ok + ")");
+                }
+                form.Dispose();
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("cloudformwindow error: " + ex);
                 return 1;
             }
         }
@@ -2361,6 +2433,98 @@ namespace WallpaperChanger
         // Headless: no window is shown and no wallpaper is applied (the
         // sources are throwaway stub files and DiagnosticRun skips the
         // constructor's start-up swap). The real ini is never touched.
+        private static int RunCloudProbe(string which, string rawTags, int targetWidth)
+        {
+            int pass = 0, fail = 0;
+            string want = (which ?? "all").Trim().ToLowerInvariant();
+            string tags = CloudTopics.Normalize(rawTags ?? "");
+            if (!string.IsNullOrWhiteSpace(rawTags) && tags.Length == 0)
+            {
+                Console.WriteLine("cloudprobe FAIL unknown tags=" + rawTags
+                    + " known=" + string.Join(",", CloudTopics.Tokens));
+                return 1;
+            }
+            try
+            {
+                if (want == "all" || want == "commons")
+                {
+                    ProbeOne(CloudKind.Commons, tags, targetWidth, ref pass, ref fail);
+                }
+                if (want == "all" || want == "wallhaven")
+                {
+                    ProbeOne(CloudKind.Wallhaven, tags, targetWidth, ref pass, ref fail);
+                }
+            }
+            catch (Exception ex)
+            {
+                fail++;
+                Console.WriteLine("cloudprobe FAIL " + ex.GetType().Name);
+            }
+            Console.WriteLine("RESULT cloudprobe pass=" + pass + " fail=" + fail);
+            return fail == 0 && pass > 0 ? 0 : 1;
+        }
+
+        private static void ProbeOne(CloudKind kind, string tags, int targetWidth, ref int pass, ref int fail)
+        {
+            string name = kind.ToString().ToLowerInvariant();
+            CloudSourceConfig cs = new CloudSourceConfig();
+            cs.Id = "probe";
+            cs.Kind = kind;
+            cs.Enabled = true;
+            cs.Tags = tags;
+            cs.Categories = CloudTopics.CategoriesFor(kind);
+            if (tags.Length > 0)
+            {
+                cs.Query = CloudTopics.BuildQuery(kind, tags);
+            }
+            ICloudAdapter adapter = kind == CloudKind.Commons
+                ? (ICloudAdapter)new CommonsAdapter()
+                : new WallhavenAdapter();
+            try
+            {
+                List<CloudCandidate> list = adapter.Search(cs, "", targetWidth);
+                pass++;
+                PrintCloudProbe(name, list, tags, cs.Query, Math.Max(CloudRules.MinWidth, targetWidth));
+            }
+            catch (Exception ex)
+            {
+                fail++;
+                Console.WriteLine("cloudprobe " + name + " tags=" + tags + " FAIL "
+                    + ex.GetType().Name + " " + (ex.Message ?? ""));
+            }
+        }
+
+        private static void PrintCloudProbe(string kind, List<CloudCandidate> list,
+            string tags, string query, int needW)
+        {
+            string head = "cloudprobe " + kind + " tags=" + (tags.Length == 0 ? "-" : tags)
+                + " query=" + (query ?? "").Replace('\n', ' ').Replace('\r', ' ')
+                + " needW=" + needW;
+            if (list == null || list.Count == 0)
+            {
+                Console.WriteLine(head + " count=0");
+                return;
+            }
+            CloudCandidate c = list[0];
+            int minW = int.MaxValue;
+            foreach (CloudCandidate item in list) if (item.Width > 0 && item.Width < minW) minW = item.Width;
+            if (minW == int.MaxValue) minW = 0;
+            Console.WriteLine(head + " count=" + list.Count
+                + " minWidth=" + minW
+                + " firstId=" + c.WorkId
+                + " title=" + (c.Title ?? "").Replace('\n', ' ').Replace('\r', ' ')
+                + " author=" + (c.Author ?? "").Replace('\n', ' ').Replace('\r', ' ')
+                + " license=" + (c.LicenseName ?? "")
+                + " dims=" + c.Width + "x" + c.Height
+                + " bytes=" + (c.FileSizeBytes.HasValue ? c.FileSizeBytes.Value.ToString() : "?")
+                + " host=" + HostOf(c.ImageUrl));
+        }
+
+        private static string HostOf(string url)
+        {
+            try { return new Uri(url).Host; } catch { return "?"; }
+        }
+
         private static int RunPauseTest()
         {
             int pass = 0, fail = 0;

@@ -110,6 +110,8 @@ namespace WallpaperChanger
                 case "sources.recount": page = 1; return btnRecount;
                 case "sources.allOn": page = 1; return btnAllOn;
                 case "sources.allOff": page = 1; return btnAllOff;
+                case "sources.subscribe": page = 1; return btnSubscribe;
+                case "sources.clearCache": page = 1; return btnClearCache;
             }
             return null;
         }

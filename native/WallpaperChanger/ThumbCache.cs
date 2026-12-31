@@ -376,7 +376,7 @@ namespace WallpaperChanger
         // DelayCreation + None WIC parses the metadata only. Returns false when
         // no decoder knows the format - the caller must then not hand the file
         // to GDI+, because its size is unknown and GDI+ decodes at native size.
-        private static bool TryGetSourceSize(string path, out int w, out int h)
+        internal static bool TryGetSourceSize(string path, out int w, out int h)
         {
             w = 0;
             h = 0;
@@ -420,6 +420,66 @@ namespace WallpaperChanger
                 }
             }
             catch { return null; }
+        }
+
+        // 64-bit difference hash (9x8 luminance grid, horizontal neighbours).
+        // Used to skip recolors / re-uploads of the same cloud artwork; 0 means
+        // the image could not be decoded or has no luminance gradient.
+        internal static ulong PerceptualHash(string path)
+        {
+            try
+            {
+                using (Bitmap small = DecodeWicScaled(path, 72, 64))
+                {
+                    if (small == null) return 0;
+                    int w = small.Width, h = small.Height;
+                    if (w < 9 || h < 8) return 0;
+                    long[] lum = new long[72];
+                    int[] cnt = new int[72];
+                    BitmapData bd = small.LockBits(new Rectangle(0, 0, w, h),
+                        ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        int stride = Math.Abs(bd.Stride);
+                        byte[] row = new byte[stride];
+                        for (int y = 0; y < h; y++)
+                        {
+                            System.Runtime.InteropServices.Marshal.Copy(
+                                new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), row, 0, stride);
+                            int gy = Math.Min(7, y * 8 / h);
+                            for (int x = 0; x < w; x++)
+                            {
+                                int gx = Math.Min(8, x * 9 / w);
+                                int i = (x * 4);
+                                if (i + 2 >= stride) break;
+                                long b = row[i], g = row[i + 1], r = row[i + 2];
+                                int cell = gy * 9 + gx;
+                                lum[cell] += (299 * r + 587 * g + 114 * b) / 1000;
+                                cnt[cell]++;
+                            }
+                        }
+                    }
+                    finally { small.UnlockBits(bd); }
+                    ulong hash = 0;
+                    int bit = 0;
+                    for (int gy = 0; gy < 8; gy++)
+                    {
+                        for (int gx = 0; gx < 8; gx++)
+                        {
+                            // Compare cell averages exactly (cross-multiply) so a
+                            // flat colour never trips tiny rounding differences.
+                            int a = gy * 9 + gx;
+                            int bcell = a + 1;
+                            if (cnt[a] > 0 && cnt[bcell] > 0
+                                && lum[a] * cnt[bcell] > lum[bcell] * cnt[a])
+                                hash |= 1UL << bit;
+                            bit++;
+                        }
+                    }
+                    return hash;
+                }
+            }
+            catch { return 0; }
         }
 
         // ---- the WIC route, decoded at a reduced size ----------------------

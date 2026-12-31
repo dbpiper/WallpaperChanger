@@ -167,6 +167,8 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 - `config.displayMode` / `displayUpdate` 为 0 共用/独立、0 同时/依次；`config.displayNext` 是依次更新的下一台显示器 id；`config.monitorLastApplied` 是 `monitorId -> path` 的续走游标。
 - `displays` 为活动显示器快照：`count/available/navEnabled/cards/historyTracks` 和 `items`（`id/primary/width/height/current/lastApplied/history/forward`）。测试宿主默认注入 1 台假显示器，`simulate.monitors` 可切换 1..4 台；`historyTracks` 在共用模式为 1，独立模式等于显示器数。
 - `apply.calls` 依次记录每次 dry-run 写入（`monitor`、`path`、`ok`）；`last.monitor` 在逐显示器写入时出现。
+- `cloud` 为云壁纸核心快照：`sources[]`（`id/kind/query/categories/tags/enabled/status/freshCount/readyCount/failureCount/lastError/nextRetryAt`，`status` 为 `disabled/fetching/ready/retry/rate_limited/invalid_key/empty/cache_full`）、`cache`（`usedBytes/reservedBytes/maxBytes/freshCount/consumedCount/entryCount`）、`entries[]`（来源/作品/标题/作者/许可/页面/尺寸/字节/SHA-256/相对与绝对路径/`state=fresh|consumed`/`retired`/`pinned`/时间戳）与 `hidden[]`（`hash/kind/workId/displayName/sourceName/localPath`）。无云订阅时为空列表、字节为 0，不创建云缓存目录。
+- `cloud.ui` 为订阅界面快照：`subscribeText`、`lastOpenedUrl`（最近一次请求打开官网的 URL；测试模式只记录不外跳）、`cacheCardVisible`（有订阅时为 `true`，独立于隐藏测试窗口的 `Visible`）、`cacheUsedText`、`cacheReadyText`、`clearEnabled`、`cacheProgress`（0..1000）、`rows[]`（`id/name/status/count/enabled/warn`，与真实 `SourceList` 云行同源；`name` 只有源名称）、`formOpen`；单页订阅表单打开时 `form` 含 `submitText/selectedTags/tags[]/sources[]/errors`（`tags[]` 为 `token/label/selected`，顺序 `popular/nature/animals/astronomy/architecture/city/ocean/flowers`；`sources[]` 为 `kind/label/checked`；`errors` 含 `tags/sources`）。Wallhaven 使用公开 SFW 接口，界面与状态均无 API Key 字段。
 
 ## 语义控件 ID
 
@@ -183,6 +185,8 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `sources.list` | `srcList` | 行级操作只用 `sources.*` 领域动作 |
 | `sources.add` | `btnAddFolder` | **不可 `ui.click`**（原生文件夹对话框）；用动作 `sources.add` |
 | `sources.recount` / `sources.allOn` / `sources.allOff` | `btnRecount` / `btnAllOn` / `btnAllOff` | `ui.click`（同步；recount 触发后台计数，轮询 state） |
+| `sources.subscribe` | `btnSubscribe` | `ui.click`（真实按钮；测试模式打开非模态的同一 `CloudSourceForm` 供 `cloud.ui*` 驱动，不阻塞消息循环） |
+| `sources.clearCache` | `btnClearCache`（常规页缓存卡片上的「清理缓存」） | `ui.click`（同步；缓存为 0 时 `409 control_disabled`；测试模式跳过确认弹窗直接执行真实清理按钮路径） |
 | `sources.manualPick` | `btnManualPick` | **不可 `ui.click`**（模态选择器）；用动作 `manual.set` |
 | `sources.manualBadge` | `lblManualBadge` | state-only（`ui.labels.manualBadge`） |
 | `general.autoStart` | `swAutoStart` | `ui.toggle`（真实 `CheckedChanged`；只写沙箱 ini，不写 `.lnk`） |
@@ -207,7 +211,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | 动作 | args | 行为 / 结果 |
 |---|---|---|
 | `page.show` | `{"page":0\|1\|2\|3}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument`；page 3 在单显示器时留在 page 0 |
-| `ui.click` | `{"target":"overview.prev\|overview.next\|sources.recount\|sources.allOn\|sources.allOff"}` | 仅接受这 5 个目标；`overview.next/prev` 是异步 job，其余同步 |
+| `ui.click` | `{"target":"overview.prev\|overview.next\|sources.recount\|sources.allOn\|sources.allOff\|sources.subscribe\|sources.clearCache"}` | 仅接受这 7 个目标；`overview.next/prev` 是异步 job，其余同步 |
 | `ui.select` | `{"target":"overview.style\|overview.interval\|overview.order\|general.theme\|general.language\|display.mode\|display.update","index":N}` | 校验页、启用状态与索引后设置真实控件 `SelectedIndex`，真实处理器写沙箱 ini；越界 422，禁用 409 `control_disabled` |
 | `ui.toggle` | `{"target":"general.autoStart\|general.startMinimized\|general.updateCheck"}` | 翻转真实 `Checked` 并触发处理器；禁用 409 `control_disabled` |
 | `rotation.togglePause` | `{}` | 调用 `TogglePause()`，写沙箱 `rotation_paused=`，更新计时器与文案 |
@@ -220,6 +224,23 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `simulate.apply` | `{"mode":"success\|fail","delayMs":0..5000,"target":"<可选 monitorId>"}` | 设置 dry-run 行为（默认 `success`/0）；给 `target` 时只有该显示器的逐台写入失败，共用/全局写入仍全部失败；`delayMs` 模拟耗时；不影响生产引擎；非法参数 422 |
 | `simulate.monitors` | `{"count":1..4}` | 替换测试进程的活动显示器为 N 台模拟屏并刷新拓扑；不读写真实桌面；越界 422 |
 | `simulate.thumbnail` | `{"delayMs":0..5000}` | 仅测试：本进程每次缩略图生成在写盘前等待 `delayMs`（默认 0）；验证慢缩略图不阻塞 UI 线程；不改变预览内容；非法参数 422 |
+| `simulate.cloud` | `{"kind":"commons\|wallhaven","failure":"offline\|unauthorized\|rate_limited\|server\|empty\|bad_json\|","items":[{"id","path","title?","author?","width?","height?","published?","licenseName?","fileSize?","declaredSize?","skipDeclaredCheck?","minimalQualified?","downloadError?"}],"retryDelayMs?","maxCacheBytes?","reserveBytes?}` | 仅测试：替换该图源的假目录/失败模式；每个 `path` 必须是允许根内的真实图片夹具；可选测试预算和退避覆盖；不访问真实图源 |
+| `cloud.subscribe` | `{"kind":"commons\|wallhaven","query?","categories?","key?}` | 订阅云源并写沙箱 ini；Wallhaven `categories` 为三位 0/1；`key` 用 DPAPI 加密保存，响应只返回 `keyUnreadable`，不返回 key |
+| `cloud.update` | `{"id","query?","categories?","key?}` | 编辑已有订阅并立即重试；`kind/query/categories/tags` 变化时清掉该源旧缓存（保留当前/pin 与 skipped 记忆）并按新条件补货；找不到 422 `source_not_found` |
+| `cloud.unsubscribe` | `{"id"}` | 取消订阅；非当前/非临时保留缓存删除，当前显示文件降级为 retired 孤立文件，下次成功切换后回收 |
+| `cloud.setEnabled` | `{"id","enabled":true\|false"}` | 启停云源；停用保留缓存、不参与轮换，重新启用可复用就绪缓存 |
+| `cloud.clearCache` | `{}` | 清理可删云缓存，保留当前显示和 10 分钟内临时保留文件；订阅保留并重新补货；返回 `freedBytes` |
+| `cloud.pin` | `{"path":"<云缓存文件>"}` | 仅测试：模拟“在文件夹中显示”后的 10 分钟临时保留 |
+| `cloud.hide` | `{"path":"<本地或云缓存文件>"}` | 加入全局隐藏记录（SHA-256/来源作品 ID/规范化本地路径）；云文件非当前/非保留时立即删除；当前图不撤下，重做栈同步移除 |
+| `cloud.restoreHidden` | `{"index":N}` | 按当前隐藏列表索引恢复一条；越界 422 |
+| `cloud.restoreAllHidden` | `{}` | 恢复全部隐藏记录 |
+| `cloud.uiOpen` | `{"id?":N}` | 仅测试：用真实构造函数打开单页订阅表单（无 `id` 时按当前订阅回填，首次为默认值；`id` 不存在 422）；不进入模态循环 |
+| `cloud.uiToggleTag` | `{"token":"popular\|nature\|animals\|astronomy\|architecture\|city\|ocean\|flowers"}` 或 `{"index":0..7}` | 点选/取消标签 chip；返回 `selected` 与 `selectedTags` |
+| `cloud.uiToggleSource` | `{"kind":"commons\|wallhaven"}` | 勾选/取消壁纸源复选框行；返回 `kind` 与 `checked` |
+| `cloud.uiOpenLink` | `{"target":"commons.title\|wallhaven.title"}` | 触发与真实点击相同的官网链接路径；测试模式只把 URL 写入 `lastOpenedUrl`，不启动浏览器；未知目标 422 |
+| `cloud.uiSubmit` | `{}` | 点击「保存订阅配置」校验；失败返回 `submitted:false` 与字段错误且表单保留；成功按源对齐订阅（每个勾选源创建/更新一个启用订阅，取消勾选的源暂停保留缓存，同源重复行合并）、写 ini 并关闭测试表单；返回 `tags/kinds[]` |
+| `cloud.uiCancel` | `{}` | 取消并丢弃表单，不写配置 |
+| `cloud.uiToggleRow` | `{"id"}` | 通过真实 `SourceList` 云行开关路径启停并保存/刷新 |
 
 ### 路径规则
 

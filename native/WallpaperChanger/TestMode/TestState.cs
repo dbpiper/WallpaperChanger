@@ -219,10 +219,191 @@ namespace WallpaperChanger
                     w.WriteEndArray();
                     w.WriteEndObject();
 
+                    WriteCloud(w, form);
+
                     w.WriteEndObject();
                 }
                 return Encoding.UTF8.GetString(ms.ToArray());
             }
+        }
+
+        private static void WriteCloud(Utf8JsonWriter w, MainForm form)
+        {
+            CloudService cloud = form.Test_Cloud;
+            w.WriteStartObject("cloud");
+            if (cloud == null)
+            {
+                w.WriteEndObject();
+                return;
+            }
+            w.WriteStartArray("sources");
+            if (cloud.HasAnyCloudSources)
+            {
+                foreach (CloudSourceConfig cs in cloud.Sources())
+                {
+                    CloudRuntimeInfo info = cloud.InfoFor(cs.Id);
+                    w.WriteStartObject();
+                    w.WriteString("id", cs.Id);
+                    w.WriteString("kind", cs.KindKey);
+                    w.WriteString("query", cs.Query);
+                    w.WriteString("categories", cs.Categories);
+                    w.WriteString("tags", cs.Tags);
+                    w.WriteBoolean("enabled", cs.Enabled);
+                    w.WriteString("status", StatusKey(info.Status));
+                    w.WriteNumber("freshCount", info.FreshCount);
+                    w.WriteNumber("readyCount", info.ReadyCount);
+                    w.WriteNumber("failureCount", info.FailureCount);
+                    w.WriteString("lastError", info.LastError ?? "");
+                    if (info.NextRetryUtc.HasValue)
+                        w.WriteString("nextRetryAt", info.NextRetryUtc.Value.ToString("o",
+                            System.Globalization.CultureInfo.InvariantCulture));
+                    else
+                        w.WriteNull("nextRetryAt");
+                    w.WriteEndObject();
+                }
+            }
+            w.WriteEndArray();
+
+            CloudCacheStats st = cloud.Cache.Stats();
+            w.WriteStartObject("cache");
+            w.WriteNumber("usedBytes", st.UsedBytes);
+            w.WriteNumber("reservedBytes", st.ReservedBytes);
+            w.WriteNumber("maxBytes", st.MaxBytes);
+            w.WriteNumber("freshCount", st.FreshCount);
+            w.WriteNumber("consumedCount", st.ConsumedCount);
+            w.WriteNumber("entryCount", st.EntryCount);
+            w.WriteEndObject();
+
+            w.WriteStartArray("entries");
+            foreach (CloudCacheEntry e in cloud.Cache.Snapshot())
+            {
+                w.WriteStartObject();
+                w.WriteString("sourceId", e.SourceId);
+                w.WriteString("kind", e.SourceKind);
+                w.WriteString("workId", e.WorkId);
+                w.WriteString("title", e.Title);
+                w.WriteString("author", e.Author);
+                w.WriteString("licenseName", e.LicenseName);
+                w.WriteString("licenseUrl", e.LicenseUrl);
+                w.WriteString("pageUrl", e.PageUrl);
+                w.WriteNumber("width", e.Width);
+                w.WriteNumber("height", e.Height);
+                w.WriteNumber("bytes", e.Bytes);
+                w.WriteString("sha256", e.Sha256);
+                w.WriteString("relPath", e.RelPath);
+                w.WriteString("path", e.FullPath(cloud.Cache.Root));
+                w.WriteString("state", e.State == CloudCacheState.Consumed ? "consumed" : "fresh");
+                w.WriteBoolean("retired", e.Retired);
+                w.WriteBoolean("pinned", e.IsPinned(CloudClock.UtcNow.Ticks));
+                JsonNumber(w, "publishedTicks", e.PublishedTicks);
+                JsonNumber(w, "downloadedTicks", e.DownloadedTicks);
+                JsonNumber(w, "lastUsedTicks", e.LastUsedTicks);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+
+            w.WriteStartArray("hidden");
+            foreach (HiddenRecord r in cloud.Hidden.Snapshot())
+            {
+                w.WriteStartObject();
+                w.WriteString("hash", r.Hash);
+                w.WriteString("kind", r.Kind);
+                w.WriteString("workId", r.WorkId);
+                w.WriteString("displayName", r.DisplayName);
+                w.WriteString("sourceName", r.SourceName);
+                w.WriteString("localPath", r.LocalPath);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+
+            w.WriteStartObject("ui");
+            w.WriteString("subscribeText", form.Test_CloudSubscribeText);
+            w.WriteString("lastOpenedUrl", TestHooks.LastOpenedCloudUrl ?? "");
+            w.WriteBoolean("cacheCardVisible", form.Test_CloudCacheCardVisible);
+            w.WriteString("cacheUsedText", form.Test_CloudCacheUsedText);
+            w.WriteString("cacheReadyText", form.Test_CloudCacheReadyText);
+            w.WriteBoolean("clearEnabled", form.Test_CloudClearEnabled);
+            w.WriteNumber("cacheProgress", form.Test_CloudCacheProgress);
+            w.WriteStartArray("rows");
+            foreach (CloudRow row in form.Test_CloudUiRows)
+            {
+                w.WriteStartObject();
+                w.WriteString("id", row.Id);
+                w.WriteString("name", row.Name);
+                w.WriteString("status", row.Status);
+                w.WriteString("count", row.CountText);
+                w.WriteBoolean("enabled", row.Enabled);
+                w.WriteBoolean("warn", row.Warn);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            CloudSourceForm cf = form.Test_CloudForm;
+            w.WriteBoolean("formOpen", cf != null);
+            if (cf != null)
+            {
+                w.WriteStartObject("form");
+                w.WriteString("submitText", cf.Test_SubmitText);
+                w.WriteString("selectedTags", cf.Test_SelectedTags());
+                w.WriteStartArray("tags");
+                CloudChip[] chips = cf.Test_TagChips;
+                if (chips != null)
+                {
+                    for (int i = 0; i < chips.Length; i++)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("token", CloudSourceForm.TagTokens[i]);
+                        w.WriteString("label", chips[i].Text);
+                        w.WriteBoolean("selected", chips[i].Selected);
+                        w.WriteEndObject();
+                    }
+                }
+                w.WriteEndArray();
+                w.WriteStartArray("sources");
+                CloudPickRow[] rows = cf.Test_SourceRows;
+                if (rows != null)
+                {
+                    for (int i = 0; i < rows.Length; i++)
+                    {
+                        CloudKind k = (CloudKind)i;
+                        w.WriteStartObject();
+                        w.WriteString("kind", k == CloudKind.Wallhaven ? "wallhaven" : "commons");
+                        w.WriteString("label", rows[i].Text);
+                        w.WriteBoolean("checked", rows[i].Checked);
+                        w.WriteEndObject();
+                    }
+                }
+                w.WriteEndArray();
+                w.WriteStartObject("errors");
+                w.WriteString("tags", cf.Test_Error("tags"));
+                w.WriteString("sources", cf.Test_Error("sources"));
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
+            w.WriteEndObject();
+        }
+
+        private static void JsonNumber(Utf8JsonWriter w, string name, long value)
+        {
+            // Keep 64-bit timestamps as exact decimal strings when they exceed
+            // JavaScript's safe integer range; existing fields use numbers.
+            w.WriteNumber(name, value);
+        }
+
+        private static string StatusKey(CloudSourceStatus s)
+        {
+            switch (s)
+            {
+                case CloudSourceStatus.Disabled: return "disabled";
+                case CloudSourceStatus.Fetching: return "fetching";
+                case CloudSourceStatus.Ready: return "ready";
+                case CloudSourceStatus.Retry: return "retry";
+                case CloudSourceStatus.RateLimited: return "rate_limited";
+                case CloudSourceStatus.InvalidKey: return "invalid_key";
+                case CloudSourceStatus.Empty: return "empty";
+                case CloudSourceStatus.CacheFull: return "cache_full";
+            }
+            return "retry";
         }
 
         private static void WriteStringArray(Utf8JsonWriter w, string name, IEnumerable<string> items)

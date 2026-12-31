@@ -1928,7 +1928,8 @@ namespace System.Windows.Forms
             // here recursed until the stack overflowed whenever an unhandled
             // Enter/Escape reached a leaf control.
             if (this is Form) return false;
-            if (keyData == Keys.Enter || keyData == Keys.Escape)
+            Keys code = keyData & Keys.KeyCode;
+            if (code == Keys.Enter || code == Keys.Escape || code == Keys.Tab)
             {
                 Form f = FindForm();
                 if (f != null && !object.ReferenceEquals(f, this)) return f.ProcessDialogKey(keyData);

@@ -17,6 +17,16 @@ namespace WallpaperChanger
         // Test mode only: makes the tile owner take this long before writing
         // it, so a test can tell a non-blocking UI from one that waits on it.
         public static volatile int ThumbGenerateDelayMs;
+        // Cloud seams used only by --test-mode. Production leaves both null,
+        // so adapters talk to the three official HTTPS endpoints.
+        public static volatile System.Collections.Generic.IEnumerable<ICloudAdapter> CloudAdapterOverride;
+        public static long? CloudMaxCacheBytesOverride;
+        public static long? CloudReserveBytesOverride;
+        public static System.TimeSpan? CloudRetryDelayOverride;
+        public static System.DateTime? CloudNowOverride;
+        // Last official-site / API-key URL the user asked to open. Test mode
+        // records it instead of launching the real browser.
+        public static volatile string LastOpenedCloudUrl;
 
         internal static void Reset()
         {
@@ -26,6 +36,13 @@ namespace WallpaperChanger
             ThumbCacheDir = null;
             ThumbGenerateGate = null;
             ThumbGenerateDelayMs = 0;
+            CloudAdapterOverride = null;
+            CloudMaxCacheBytesOverride = null;
+            CloudReserveBytesOverride = null;
+            CloudRetryDelayOverride = null;
+            CloudNowOverride = null;
+            LastOpenedCloudUrl = null;
+            TestCloudCatalog.Reset();
         }
     }
 }

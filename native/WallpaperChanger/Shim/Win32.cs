@@ -188,6 +188,9 @@ namespace System.Windows.Forms
         public const int HTCAPTION = 2;
         public const int HTTRANSPARENT = -1;
 
+        public const uint LWA_COLORKEY = 0x00000001;
+        public const uint LWA_ALPHA = 0x00000002;
+
         // ---- PrintWindow / WM_PRINT flags ------------------------------------
         public const int PRF_CHECKVISIBLE = 0x00000001;
         public const int PRF_NONCLIENT = 0x00000002;
@@ -457,6 +460,43 @@ namespace System.Windows.Forms
         public static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        // Make hWnd the foreground window even when the calling process has
+        // just lost foreground (e.g. after its own modal window was hidden).
+        // Windows only lets the foreground process call SetForegroundWindow,
+        // so briefly attach our input queue to the current foreground thread.
+        public static void ForceForeground(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return;
+            if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+            IntPtr fg = GetForegroundWindow();
+            uint pid;
+            uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out pid);
+            uint me = GetCurrentThreadId();
+            bool attached = false;
+            if (fgThread != 0 && fgThread != me)
+                attached = AttachThreadInput(me, fgThread, true);
+            try
+            {
+                BringWindowToTop(hWnd);
+                SetForegroundWindow(hWnd);
+                SetActiveWindow(hWnd);
+                SetFocus(hWnd);
+            }
+            finally
+            {
+                if (attached) AttachThreadInput(me, fgThread, false);
+            }
+        }
+
+        [DllImport("user32.dll")]
         public static extern IntPtr SetCapture(IntPtr hWnd);
 
         [DllImport("user32.dll")]
@@ -573,6 +613,9 @@ namespace System.Windows.Forms
         public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
         // ---- gdi32 --------------------------------------------------------------
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateSolidBrush(uint crColor);
+
         [DllImport("gdi32.dll", SetLastError = true)]
         public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 

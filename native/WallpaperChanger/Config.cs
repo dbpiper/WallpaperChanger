@@ -273,6 +273,25 @@ namespace WallpaperChanger
         // the A -> B -> C cycle instead of starting over on the primary.
         public static string DisplayNext = "";
 
+        // Optional cloud wallpaper subscriptions. Each entry is one
+        // cloud_source= line (percent-encoded fields); old builds ignore the
+        // unknown key and keep their local folders untouched.
+        internal static List<CloudSourceConfig> CloudSources = new List<CloudSourceConfig>();
+
+        // Wallhaven API key encrypted with Windows DPAPI for the current user.
+        // Empty means no key; plaintext is never written to this config.
+        internal static string WallhavenKeyCipher = "";
+
+        internal static CloudSourceConfig FindCloudSource(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            foreach (CloudSourceConfig s in CloudSources)
+            {
+                if (s != null && string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)) return s;
+            }
+            return null;
+        }
+
         public static string GetMonitorLastApplied(string monitorId)
         {
             string v;
@@ -356,6 +375,8 @@ namespace WallpaperChanger
             DisplayUpdate = DisplayPolicy.Together;
             MonitorLastApplied.Clear();
             DisplayNext = "";
+            CloudSources = new List<CloudSourceConfig>();
+            WallhavenKeyCipher = "";
             try
             {
                 if (!File.Exists(ConfigPath)) return;
@@ -364,6 +385,7 @@ namespace WallpaperChanger
                 List<string> pickedList = new List<string>();
                 List<string> disabledList = new List<string>();
                 List<string> displayLastList = new List<string>();
+                List<string> cloudSourceList = new List<string>();
                 foreach (string rawLine in File.ReadAllLines(ConfigPath, Encoding.UTF8))
                 {
                     // TrimEnd('\r') only: the whole-line Trim() below used to eat
@@ -404,6 +426,10 @@ namespace WallpaperChanger
                     {
                         if (val.Length > 0) displayLastList.Add(val);
                     }
+                    else if (string.Equals(key, "cloud_source", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (val.Length > 0) cloudSourceList.Add(val);
+                    }
                     else
                     {
                         single[key] = val;
@@ -413,6 +439,19 @@ namespace WallpaperChanger
                 if (folderList.Count > 0) Folders = folderList;
                 ManualPicked = pickedList;
                 DisabledFolders = disabledList;
+                HashSet<string> cloudIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string encoded in cloudSourceList)
+                {
+                    CloudSourceConfig cs;
+                    if (CloudSourceConfig.TryDecode(encoded, out cs) && cloudIds.Add(cs.Id))
+                        CloudSources.Add(cs);
+                }
+                string cloudV;
+                if (single.TryGetValue("cloud_wallhaven_key", out cloudV) && cloudV.Length > 0)
+                {
+                    try { WallhavenKeyCipher = Convert.FromBase64String(cloudV).Length > 0 ? cloudV : ""; }
+                    catch { WallhavenKeyCipher = ""; }
+                }
                 PruneDisabled();
                 string v;
                 if (single.TryGetValue("interval_minutes", out v))
@@ -612,6 +651,15 @@ namespace WallpaperChanger
                 foreach (string picked in ManualPicked)
                 {
                     sb.AppendLine("picked=" + picked);
+                }
+                foreach (CloudSourceConfig cs in CloudSources)
+                {
+                    if (cs == null) continue;
+                    sb.AppendLine("cloud_source=" + cs.Encode());
+                }
+                if (!string.IsNullOrEmpty(WallhavenKeyCipher))
+                {
+                    sb.AppendLine("cloud_wallhaven_key=" + WallhavenKeyCipher);
                 }
                 sb.AppendLine("language=" + (Language.Length > 0 ? Language : "zh"));
                 sb.AppendLine("theme=" + Theme.ToConfig(ThemeMode));
