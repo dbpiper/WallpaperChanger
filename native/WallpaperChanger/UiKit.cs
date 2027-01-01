@@ -2793,6 +2793,13 @@ namespace WallpaperChanger
                 Math.Max(0, Width - side * 2), cardH);
         }
 
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            LayoutChildren();
+            Invalidate();
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
@@ -3900,6 +3907,13 @@ namespace WallpaperChanger
             saveBtn.SetBounds(Width - padRight - bw, (Height - bh) / 2, bw, bh);
         }
 
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            LayoutChildren();
+            Invalidate();
+        }
+
         private int ChipWidth()
         {
             if (!dirty || dirtyText.Length == 0) return 0;
@@ -4272,6 +4286,13 @@ namespace WallpaperChanger
                 helpBtn.SetBounds(Math.Max(0, Width - rightEdge - Gfx.S(this, 10) - tw),
                     (Height - Gfx.S(this, Theme.BtnSmallH)) / 2, tw, Gfx.S(this, Theme.BtnSmallH));
             }
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            LayoutChildren();
+            Invalidate();
         }
 
         // Dragging is handed to the system's caption loop, which is what buys

@@ -2771,8 +2771,33 @@ namespace WallpaperChanger
             allowVisible = true;
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            LayoutChrome();
+            ReflowCurrentPage();
             Activate();
             BringToFront();
+        }
+
+        // A /tray launch creates the handle while the form is still invisible.
+        // Control.Visible reports false for every card under an invisible form,
+        // so the page's Relayout skips them all, and the deferred pass queued
+        // by SyncToCurrentDpi runs while hidden and skips them too. The first
+        // show from the tray then finds content at the bounds LayoutChrome
+        // already gave it, so the Dock layout has nothing to change and the
+        // page never re-runs: the overview came up as one thumbnail-sized card
+        // in the corner. Re-flow chrome and the visible page whenever the
+        // window surfaces.
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (!Visible) return;
+            LayoutChrome();
+            ReflowCurrentPage();
+        }
+
+        private void ReflowCurrentPage()
+        {
+            if (currentPage < 0 || currentPage >= pages.Count) return;
+            pages[currentPage].RefreshLayout();
         }
 
         // A second launch of the exe asks the running copy to surface through

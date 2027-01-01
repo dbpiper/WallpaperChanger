@@ -2,7 +2,7 @@
 
 给 AI 代理的须知（非 README）：只写改码前必须知道的事；代码为准，文档失真随改。
 
-- 本地工作笔记，纳入 git。**最后核实**：2026-12-31（native AOT 3.0.6）；维护见 §8。
+- 本地工作笔记，纳入 git。**最后核实**：2027-01-01（native AOT 3.0.6）；维护见 §8。
 - 唯一工程 `native\WallpaperChanger`（旧根 2.x 已删，查旧实现用 tag `v2.1.2`）。规范：`DESIGN.md`、`PRODUCT.md`、`native\ARCHITECTURE.md`；内存报告 `docs\aot-OOP-REPORT.md`、`docs\measure-REPORT.md`。
 
 ## 1. 项目是什么
@@ -32,7 +32,7 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 ## 3. 铁律
 
 1. **禁止新增原生 WinForms 控件**；UI 一律 `UiKit` 自绘（不扩大 `Shim` 原生类型）。原生仅保留托盘 `ContextMenuStrip`（配 `Theme.ApplyMenuStrip`）与文件选择对话框。
-2. **DPI 单一口径**：设计像素经 `Gfx.S(control,v)`，字体走 `Theme.UiFont(...)`；自绘不许 `new Font`（600 权重用 `Segoe UI Variable Text Semibold`，缺则回退）。跨屏 `SyncToCurrentDpi()`；末尾 `BeginInvoke(PageStack.RefreshLayout)` 别改同步；只重排可见页（隐藏页会被 `CardPanel` 压回设计高度），切页 `ShowPage` 再排。
+2. **DPI 单一口径**：设计像素经 `Gfx.S(control,v)`，字体走 `Theme.UiFont(...)`；自绘不许 `new Font`（600 权重用 `Segoe UI Variable Text Semibold`，缺则回退）。跨屏 `SyncToCurrentDpi()`，`WM_DPICHANGED` 先 `SetDescendantDpi` 再 `OnDpiChanged`；末尾 `BeginInvoke(PageStack.RefreshLayout)` 别改同步；只重排可见页（隐藏页会被 `CardPanel` 压回设计高度），切页 `ShowPage` 再排；`/tray` 首显由 `OnVisibleChanged`/`ShowWindow` 补 `LayoutChrome()` + 当前页 `RefreshLayout()`。
 3. **自绘控件**：`SetStyle(UserPaint|AllPaintingInWmPaint|OptimizedDoubleBuffer|ResizeRedraw,true)`；`class X:Control,IThemed`；`ApplyTheme()` 只 `Invalidate()`；`OnPaint` 先 `g.Clear(Parent?.BackColor??Theme.X)`+`Gfx.*`，空 `OnPaintBackground`；文字用 `Gfx.Text`/TextRenderer；状态齐全 hover/press/disabled（`DisabledText/Border`）/焦点（仅 `InputMode.Keyboard` 画 `Gfx.FocusRing`）/键盘（Space、Enter、方向键）；可点控件 `Cursor=Hand`、`TabStop=true`。
 4. **主题**：颜色只从 `Theme` 取。自绘控件实现 `IThemed.ApplyTheme()`，系统控件设 `Tag=Theme.RoleXxx`；新增颜色同步改声明区、`Set()` Dark 分支、Light 分支（`ApplyTo(root)` 递归刷）。
 5. **文案**：进 `Loc`，新文案挂 `MainForm.ApplyTexts()`；页头/卡片标题只在 `NewPage()`/`CardText()` 登记（`pageTextKeys`/`cardTextRefs`），别手写 `card.Title=Loc.T(...)`。`T()` 回退 当前→En→原键；`StyleNames()`/`IntervalNames()` 索引绑定枚举/分钟顺序不可改；`LanguageDisplayNames` 唯一不译。改完跑 `/langtest` 与 `tools\check_repo.py`。

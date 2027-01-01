@@ -1778,6 +1778,14 @@ namespace System.Windows.Forms
                 int newDpi = Win32.LoWord(m.WParam);
                 int oldDpi = deviceDpi;
                 if (newDpi > 0) deviceDpi = newDpi;
+                // The new DPI has to reach the descendants before OnDpiChanged
+                // runs: SyncToCurrentDpi -> LayoutChrome lays the chrome out
+                // synchronously, and a control that caches scaled rects in
+                // OnSizeChanged (NavRail rows, TitleBar window buttons) would
+                // freeze them at the old scale while painting already uses the
+                // new fonts. PropagateDpiToChildren still fires the
+                // after-parent callbacks once the form has handled the change.
+                if (newDpi > 0) SetDescendantDpi(newDpi);
                 if (this is Form)
                 {
                     Win32.RECT suggested;
@@ -1854,6 +1862,17 @@ namespace System.Windows.Forms
             }
 
             DefWndProc(ref m);
+        }
+
+        private void SetDescendantDpi(int dpi)
+        {
+            if (controls == null) return;
+            for (int i = 0; i < controls.items.Count; i++)
+            {
+                Control c = controls.items[i];
+                c.deviceDpi = dpi;
+                c.SetDescendantDpi(dpi);
+            }
         }
 
         private void PropagateDpiToChildren(int dpi)

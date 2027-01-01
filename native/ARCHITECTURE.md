@@ -15,6 +15,7 @@
 - 顺序：视觉样式 + `SetHighDpiMode(PerMonitorV2)` → 子进程入口 → `--test-mode` → `DiagnosticRun = IsDiagnosticRun(args)`，为真则在 `Config.Load()` **之前**统一 `BeginDiagnosticSandbox()` → `Config.Load()` + `Loc.Init()` → CLI → 单实例互斥体 `Local\WallpaperChanger_SingleInstance`（`WaitOne(0)`，`AbandonedMutexException` 当成功）→ `MainForm` + `Application.Run`。
 - 子进程入口必须在 `Config.Load()` **之前**分派：`/thumb <w> <h> <path>`、`/lnkcheck`、`/lnkset`、`/pickfolder`。
 - `/tray` `/minimized` 启动即隐藏；`/apply [file|folder]` 不是诊断，必须用真实配置/桌面（退出码 0 成功 / 1 失败 / 2 参数错 / 3 无图）；`/current` 只读；其余 slash 开关都是诊断。**诊断隔离只在 Main 分派口做一次**：临时 `DataDirOverride`、清空源/勾选、禁自启/更新，退出清理；别在开关里依赖自己记得调用 `BeginDiagnosticSandbox`，也别让诊断写真实 ini/启动项/缓存。`/flowtest` 按设计会真的换壁纸。
+- 隐藏期布局：`/tray` 时 `Control.Visible` 因父窗体不可见对每张卡片返回 false，`PageStack.Relayout` 会跳过全部卡片，`SyncToCurrentDpi` 的延迟重排也在隐藏期被跳过；首次从托盘显示时 content 尺寸没变，Dock 布局不触发 `PageStack.OnSizeChanged`。所以 `MainForm.OnVisibleChanged`（可见时）和 `ShowWindow()` 必须 `LayoutChrome()` + 当前页 `RefreshLayout()`，不能只靠 `OnResize`/延迟重排。
 - 第二实例经命名事件 `Local\WallpaperChanger_ShowWindow`（后台 `WaitOne` → `BeginInvoke(ShowFromTray)`），事件不存在回退 `Process` + `ShowWindow`；`Local\` 每登录会话。
 - 全局异常兜底在 `Program.Main` 开头、任何窗口前注册：`SetUnhandledExceptionMode(CatchException)` + `ThreadException` + `AppDomain.UnhandledException`，只 `Log.Write("unhandled …")` 后继续。
 - 已知：`ListenForShowRequests` 读 `form.Handle` 提前建句柄；`Config.Load()` 实际执行两次。
@@ -81,6 +82,7 @@
 - **重型工作隔离子进程**：`Helpers.SelfHost.Create` 启自身（JIT 自动带 dll 参数）；`/lnkcheck`、`/lnkset`、`/thumb <w> <h> <path>` 走短命子进程，把 WIC/JPEG 重缓冲和 WebP codec 栈留在子进程，主进程只读缓存 PNG。详见 `docs\aot-OOP-REPORT.md`。
 - **安装器退出**：`Shim\Control.cs` `WndProc` 处理 `WM_QUERYENDSESSION`（返回 1）、`WM_ENDSESSION`（wParam≠0 → `Application.Exit()`）；`.iss` `CloseApplications=force` / `RestartApplications=no` 只管升级；卸载 `[Code]` 强杀 `{app}` 进程等 signaled，失败中止。
 - **DllImport 坑**：`SetViewportOrgEx`、`IntersectClipRect` 在 **gdi32.dll**（不是 user32）；`Control.Dock=Fill` 依赖 `OnLayout` 重摆；`Form.OnHandleCreated` 必须调基类（否则 `MainForm.ApplyHotkey()` 拿不到句柄）。
+- **跨屏 DPI**：`WM_DPICHANGED` 先把新 DPI 写到整棵子树（`SetDescendantDpi`）再 `OnDpiChanged → SyncToCurrentDpi → LayoutChrome`，否则同步布局用旧 `DeviceDpi` 算出的缓存矩形（`NavRail` 行/暂停卡、`TitleBar` 窗口按钮、`StatusBar` 保存按钮）会和换过字体的绘制错位；`NavRail`/`TitleBar`/`StatusBar` 另在 `OnDpiChangedAfterParent` 重跑 `LayoutChildren()` + `Invalidate()`。只在 `OnSizeChanged` 重算缩放的控件在纯 DPI 变化（窗口尺寸恰好不变时）会保持旧比例。
 
 ## 悬浮提示 / 默认值与重置
 
