@@ -263,7 +263,8 @@ namespace WallpaperChanger
 
         // Unified entry point for tray clicks, auto triggers and test actions.
         // Applies the snapshot to Config, syncs the UI, saves the ini, then
-        // persists active in scenes.json. Never applies a wallpaper.
+        // persists active in scenes.json. A genuine scene change then switches
+        // the wallpaper once so the switch has visible feedback.
         internal bool ApplyScene(string id, string source)
         {
             if (sceneDoc == null) return false;
@@ -318,7 +319,43 @@ namespace WallpaperChanger
             SyncTrayScenes();
             SetStatus(delegate { return Loc.F("scene.status.applied", SceneDisplayName(target)); });
             Log.Write("scene apply: " + target.Id + " (" + (source ?? "") + ")");
+            if (!string.Equals(prevActiveId, target.Id, StringComparison.OrdinalIgnoreCase)
+                && (!Program.DiagnosticRun || Program.TestMode))
+            {
+                SwitchWallpaperForSceneChange();
+            }
             return true;
+        }
+
+        // Every real scene switch lands one fresh wallpaper, regardless of
+        // rotation pause and without replaying an old scene's redo stack. Runs
+        // through the same worker pipeline as Next/Auto so the write never
+        // blocks the UI thread; failures surface through the usual status.
+        private void SwitchWallpaperForSceneChange()
+        {
+            if (busy) return;
+            if (!HasValidFolders())
+            {
+                Log.Write("scene switch: no valid folder");
+                SetStatus(delegate { return Loc.T("status.novalidfolder"); }, true);
+                return;
+            }
+            forward.Clear();
+            if (UseIndependentMode)
+            {
+                foreach (DisplayTrack tr in displayTracks.Values)
+                    if (tr != null) tr.Forward.Clear();
+                List<MonitorInfo> snapshot = new List<MonitorInfo>(monitors);
+                if (Config.DisplayUpdate == DisplayPolicy.Sequential && snapshot.Count >= 2)
+                {
+                    StartSequentialStep(true, false, snapshot);
+                    return;
+                }
+                StartIndependentRound(true, false);
+                return;
+            }
+            busy = true;
+            StartFreshPickTask(false);
         }
 
         private void SyncSettingsFromScene()
@@ -740,6 +777,11 @@ namespace WallpaperChanger
         internal bool BindingFallbackWarning(SceneSnapshot snap)
         {
             if (snap == null || snap.DisplaySources == null) return false;
+            // Per-monitor bindings only take effect in independent mode; in
+            // shared mode (or Span) stale bindings are kept in the snapshot
+            // for a later mode switch but are not used and must not warn.
+            if (snap.DisplayMode != DisplayPolicy.Independent || snap.Style == WallpaperStyle.Span)
+                return false;
             foreach (SceneMonitorBinding b in snap.DisplaySources)
             {
                 if (b == null || string.IsNullOrEmpty(b.MonitorId) || b.Sources == null || b.Sources.Count == 0)
@@ -904,38 +946,42 @@ namespace WallpaperChanger
             // displays: mode, update, and binding summary
             string modeText = Loc.T(snap.DisplayMode == DisplayPolicy.Independent ? "disp.mode.independent" : "disp.mode.shared");
             string updText = Loc.T(snap.DisplayUpdate == DisplayPolicy.Sequential ? "disp.update.sequential" : "disp.update.together");
+            bool independent = snap.DisplayMode == DisplayPolicy.Independent && snap.Style != WallpaperStyle.Span;
             List<string> bindParts = new List<string>();
             HashSet<string> connectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (MonitorInfo m in monitors)
+            if (independent)
             {
-                if (m == null || string.IsNullOrEmpty(m.Id)) continue;
-                connectedIds.Add(m.Id);
-                List<string> bound = null;
+                foreach (MonitorInfo m in monitors)
+                {
+                    if (m == null || string.IsNullOrEmpty(m.Id)) continue;
+                    connectedIds.Add(m.Id);
+                    List<string> bound = null;
+                    if (snap.DisplaySources != null)
+                    {
+                        foreach (SceneMonitorBinding b in snap.DisplaySources)
+                        {
+                            if (b != null && string.Equals(b.MonitorId, m.Id, StringComparison.OrdinalIgnoreCase))
+                            { bound = b.Sources; break; }
+                        }
+                    }
+                    if (bound != null && bound.Count > 0)
+                        bindParts.Add(Loc.F("scene.detail.bind.count", m.Number, bound.Count));
+                    else
+                        bindParts.Add(Loc.F("scene.detail.bind.follow", m.Number));
+                }
+                int disconnected = 0;
                 if (snap.DisplaySources != null)
                 {
                     foreach (SceneMonitorBinding b in snap.DisplaySources)
                     {
-                        if (b != null && string.Equals(b.MonitorId, m.Id, StringComparison.OrdinalIgnoreCase))
-                        { bound = b.Sources; break; }
+                        if (b == null || string.IsNullOrEmpty(b.MonitorId)) continue;
+                        if (connectedIds.Contains(b.MonitorId)) continue;
+                        if (b.Sources != null && b.Sources.Count > 0) disconnected++;
                     }
                 }
-                if (bound != null && bound.Count > 0)
-                    bindParts.Add(Loc.F("scene.detail.bind.count", m.Number, bound.Count));
-                else
-                    bindParts.Add(Loc.F("scene.detail.bind.follow", m.Number));
+                if (disconnected > 0)
+                    bindParts.Add(Loc.F("scene.detail.bind.disconnected", disconnected));
             }
-            int disconnected = 0;
-            if (snap.DisplaySources != null)
-            {
-                foreach (SceneMonitorBinding b in snap.DisplaySources)
-                {
-                    if (b == null || string.IsNullOrEmpty(b.MonitorId)) continue;
-                    if (connectedIds.Contains(b.MonitorId)) continue;
-                    if (b.Sources != null && b.Sources.Count > 0) disconnected++;
-                }
-            }
-            if (disconnected > 0)
-                bindParts.Add(Loc.F("scene.detail.bind.disconnected", disconnected));
             string bindSep = Loc.Language == Loc.En ? "; " : "；";
             string dispText = modeText + " · " + updText
                 + (bindParts.Count > 0 ? bindSep + string.Join(bindSep, bindParts.ToArray()) : "");

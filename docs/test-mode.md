@@ -106,7 +106,7 @@ WallpaperChanger.exe --test-mode --test-ready-file <绝对路径>
 |---|---|
 | `GET /v1/health` | `200 {"ok":true,"protocol":1,"pid":...,"version":"...","uiAttached":true}` |
 | `GET /v1/state?sinceRevision=N&waitMs=M` | 返回状态快照。`waitMs` 默认 0、范围 0..30000；给出 `sinceRevision` 且 `waitMs>0` 时，长轮询到 `revision > sinceRevision` 或超时后返回 `200` 当前快照（不返回 304） |
-| `POST /v1/actions?waitMs=M` | body 为 `{"name":"...","args":{...}}`；`waitMs` 默认 5000、范围 0..30000。同步动作在 UI 线程执行完返回 `200`；job 动作在期限内完成返回 `200`（`completed`/`failed`），超时返回 `202`（`running`） |
+| `POST /v1/actions?waitMs=M` | body 为 `{"name":"...","args":{...}}`；`waitMs` 默认 5000、范围 0..30000。同步动作在 UI 线程执行完返回 `200`（若该动作真正切换了场景并启动了壁纸切换，会等这次切换结束后再返回最终状态）；job 动作在期限内完成返回 `200`（`completed`/`failed`），超时返回 `202`（`running`） |
 | `GET /v1/actions/{id}` | 返回动作记录（`id` 形如 `act-000001`）；状态 `running` / `completed` / `failed`；只保留最近 64 条 |
 | `POST /v1/shutdown` | 先回 `200 {"ok":true,"shuttingDown":true}`，再在 UI 线程停止消息循环并清理；幂等；进入关闭后拒绝新请求（直接关闭连接） |
 
@@ -268,10 +268,10 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `scene.update` | `{"id":"...","name?":..,"snapshot?":..,"triggers?":..}` | 编辑用户场景（省略字段保留原值；`snapshot` 内缺省字段沿用原快照）；当前场景编辑后立即重新应用；默认场景（`"default"`）只允许改快照，改名/加触发器 422 `default_protected`；未知 id 404 `not_found`；校验失败 422 `validation_failed` |
 | `scene.delete` | `{"id":"..."}` | 删除用户场景；当前场景先切回默认并应用默认快照；默认场景 409 `default_protected`；未知 id 404 `not_found` |
 | `scene.duplicate` | `{"id":"..."}` | 复制场景（走真实 `TryDuplicateScene`，含快照与触发器，不激活）：名称按本地化的「新场景」及「新场景（1）」等递增；允许与源场景触发条件相同；未知 id 404 `not_found`；失败 422 `validation_failed`；返回 `id/name` |
-| `scene.activate` | `{"id":"..."}` | 手动切换（等同托盘「场景」点击，必要时设置 `manualHold`）；未知 id 404 `not_found`；返回 `activeSceneId/lastSatisfied/manualHold` |
+| `scene.activate` | `{"id":"..."}` | 手动切换（等同托盘「场景」点击，必要时设置 `manualHold`；active 改变成功后触发一次新的壁纸切换并等到完成）；未知 id 404 `not_found`；返回 `activeSceneId/lastSatisfied/manualHold` |
 | `scene.validate` | `{"id?":..,"name?":..,"snapshot?":..,"triggers?":..}` | 只校验不写入；返回 `valid/nameError/sourceError/triggerError/firstErrorCondition/errors[]/conflicts[{sceneId,sceneName,message}]`；带 `id` 时排除该场景自身 |
 | `scene.simulate` | `{"now?":ISO 或 {"date":"YYYY-MM-DD","hour":0..23,"minute":0..59,"second?":0..59} 或 null,"exe?":字符串或 null,"power?":"ac\|battery\|null"}` | 注入触发评估的时间/前台程序/电源来源（独立于色彩作息 `ColorClock`）；`null` 清空恢复真实来源；返回生效值 |
-| `scene.tick` | `{}` | 跑一次自动触发评估器（`MainForm` 忙碌、场景弹窗打开、诊断模式下本轮延后）；返回 `activeSceneId/lastSatisfied/manualHold/autoBase` |
+| `scene.tick` | `{}` | 跑一次自动触发评估器（`MainForm` 忙碌、场景弹窗打开、诊断模式下本轮延后）；触发切换场景时换一次壁纸并等到完成；返回 `activeSceneId/lastSatisfied/manualHold/autoBase` |
 | `scene.formOpen` | `{"id?":"..."}` | 打开真实 `SceneForm`（省略 `id`=新建；测试模式为非模态同一构造，不阻塞消息循环）；已打开 409 `form_open`；未知 id 404 `not_found` |
 | `scene.formClose` | `{}` | 关闭测试场景弹窗；未打开 409 `no_form` |
 | `scene.formName` | `{"name":"..."}` | 把名称写入真实名称文本框（触发实时校验）；未打开 409 `no_form` |

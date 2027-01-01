@@ -257,6 +257,7 @@ namespace WallpaperChanger
             public TestActionRecord SyncRecord;
             public int BeforeAttempts;
             public List<string> BeforeHistory;
+            public bool BeforeBusy;
         }
 
         private sealed class JobProbe
@@ -328,6 +329,7 @@ namespace WallpaperChanger
                 ActionDispatch dispatch = new ActionDispatch();
                 InvokeUi(delegate
                 {
+                    dispatch.BeforeBusy = form.Test_Busy;
                     TestActionOutcome outcome = TestActions.Execute(form, dryRun, name, args, dataDir, fixturesDir);
                     dispatch.Outcome = outcome;
                     if (!outcome.Ok)
@@ -396,6 +398,10 @@ namespace WallpaperChanger
                 }
 
                 TestActionRecord sync = dispatch.SyncRecord;
+                // A scene change starts a real wallpaper switch on a worker
+                // thread. Sync actions return only after it settles so the
+                // response state and any follow-up action see the result.
+                if (!dispatch.BeforeBusy) WaitForWallpaperSwitch();
                 status = 200;
                 json = BuildActionResponse(sync, GetStateJson(null, 0));
             }
@@ -407,6 +413,19 @@ namespace WallpaperChanger
                 {
                     HttpStatus = 500, Code = "internal_error", Message = "internal error"
                 });
+            }
+        }
+
+        private void WaitForWallpaperSwitch()
+        {
+            long deadline = Environment.TickCount64 + 30000;
+            while (Environment.TickCount64 < deadline && !IsShuttingDown)
+            {
+                bool busy;
+                try { busy = InvokeUi(delegate { return form.Test_Busy; }, 5000); }
+                catch { return; }
+                if (!busy) return;
+                Thread.Sleep(10);
             }
         }
 

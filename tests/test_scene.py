@@ -462,6 +462,37 @@ class SceneTests(unittest.TestCase):
             cur = j["state"]["displays"]["items"][0]["current"]
             self.assertTrue(cur and Path(cur).name.startswith("b"), cur)
 
+    def test_shared_mode_ignores_stale_display_bindings_and_unbound_disabled_sources(self):
+        with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
+            self._wait_sources(tp)
+            self._ok(tp.action("simulate.monitors", {"count": 2}))
+            # Shared scene carrying an old binding to a source disabled in this
+            # scene: bindings are unused in shared mode, so no warning at all.
+            j = self._ok(tp.action("scene.create", {"name": "共享旧绑定", "snapshot": {
+                "displayMode": "shared",
+                "sources": [{"key": str(self.a), "on": True}, {"key": str(self.b), "on": False}],
+                "displaySources": [{"monitorId": "mock-display-1", "sources": [str(self.b)]}],
+            }}))
+            sid = j["action"]["result"]["id"]
+            item = self._item(j["state"]["scenes"], sid)
+            self.assertIs(item["warn"], False)
+            self.assertFalse(any(d["warn"] for d in item["details"]))
+            disp = [d for d in item["details"] if d["label"] == "显示器"][0]
+            self.assertIn("所有显示器共用一张", disp["text"])
+            self.assertNotIn("个源", disp["text"])
+            self.assertFalse(any("跟随全局" in d["text"] for d in item["details"]))
+
+            # Independent scene bound to an enabled source: unbound disabled
+            # sources alone never trigger the warning.
+            j = self._ok(tp.action("scene.create", {"name": "独立正常", "snapshot": {
+                "displayMode": "independent",
+                "sources": [{"key": str(self.a), "on": True}, {"key": str(self.b), "on": False}],
+                "displaySources": [{"monitorId": "mock-display-1", "sources": [str(self.a)]}],
+            }}))
+            item = self._item(j["state"]["scenes"], j["action"]["result"]["id"])
+            self.assertIs(item["warn"], False)
+            self.assertFalse(any(d["warn"] for d in item["details"]))
+
     def test_scene_form_new_edit_validation_and_fill_current(self):
         with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
             self._wait_sources(tp)
@@ -815,6 +846,93 @@ class SceneTests(unittest.TestCase):
             j = self._ok(tp.action("scene.tick", {}))
             self.assertEqual(j["state"]["scenes"]["activeSceneId"], "default")
             self.assertEqual(j["state"]["scenes"]["lastSatisfied"], "")
+
+    def test_scene_switch_always_switches_wallpaper_once(self):
+        with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
+            self._wait_sources(tp)
+            base = tp.state().json["apply"]["attempts"]
+
+            # Switching to a scene with only source B enabled switches once,
+            # even while rotation is paused, and applies the new style.
+            j = self._ok(tp.action("scene.create", {"name": "只看B", "snapshot": {
+                "style": "Fit",
+                "sources": [{"key": str(self.a), "on": False}, {"key": str(self.b), "on": True}],
+            }}))
+            b_id = j["action"]["result"]["id"]
+            j = self._ok(tp.action("scene.activate", {"id": b_id}))
+            st = j["state"]
+            self.assertEqual(st["apply"]["attempts"], base + 1)
+            applied = st["apply"]["last"]["path"]
+            self.assertEqual(Path(applied).parent.resolve(), self.b.resolve())
+            self.assertEqual(st["apply"]["last"]["style"], "Fit")
+            self.assertEqual(self._norm(st["config"]["lastApplied"]), self._norm(applied))
+            self.assertEqual(self._norm(st["history"]["entries"][-1]), self._norm(applied))
+            self.assertIs(st["rotation"]["busy"], False)
+
+            # Re-activating the same scene is not a scene switch.
+            self._ok(tp.action("scene.activate", {"id": b_id}))
+            self.assertEqual(tp.state().json["apply"]["attempts"], base + 1)
+
+            # Editing the active scene updates config without switching wallpaper.
+            self._ok(tp.action("scene.update", {"id": b_id, "snapshot": {"style": "Stretch"}}))
+            st = tp.state().json
+            self.assertEqual(st["config"]["style"], "Stretch")
+            self.assertEqual(st["apply"]["attempts"], base + 1)
+
+            # Another scene switch switches again from the new scene's source A.
+            j = self._ok(tp.action("scene.create", {"name": "只看A", "snapshot": {
+                "style": "Fill",
+                "sources": [{"key": str(self.a), "on": True}, {"key": str(self.b), "on": False}],
+            }}))
+            a_id = j["action"]["result"]["id"]
+            j = self._ok(tp.action("scene.activate", {"id": a_id}))
+            st = j["state"]
+            self.assertEqual(st["apply"]["attempts"], base + 2)
+            applied2 = st["apply"]["last"]["path"]
+            self.assertEqual(Path(applied2).parent.resolve(), self.a.resolve())
+            self.assertNotEqual(applied2, applied)
+
+            # Auto trigger rising edge switches once; steady state and restore
+            # each switch once too (never on a steady tick).
+            j = self._ok(tp.action("scene.create", {"name": "白天", "triggers": self._trig([
+                self._time("09:00", "18:00")])}))
+            z_id = j["action"]["result"]["id"]
+            self._sim(tp, hour=10)
+            j = self._ok(tp.action("scene.tick", {}))
+            self.assertEqual(j["action"]["result"]["activeSceneId"], z_id)
+            self.assertEqual(j["state"]["apply"]["attempts"], base + 3)
+            j2 = self._ok(tp.action("scene.tick", {}))
+            self.assertEqual(j2["state"]["apply"]["attempts"], base + 3)
+            self._sim(tp, hour=20)
+            j = self._ok(tp.action("scene.tick", {}))
+            self.assertEqual(j["action"]["result"]["activeSceneId"], a_id)
+            self.assertEqual(j["state"]["apply"]["attempts"], base + 4)
+
+    def test_independent_scene_switch_switches_wallpaper(self):
+        with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
+            self._wait_sources(tp)
+            self._ok(tp.action("simulate.monitors", {"count": 2}))
+            base = tp.state().json["apply"]["attempts"]
+            j = self._ok(tp.action("scene.create", {"name": "双屏同时", "snapshot": {
+                "displayMode": "independent", "displayUpdate": "together",
+                "sources": [{"key": str(self.a), "on": True}, {"key": str(self.b), "on": False}],
+            }}))
+            together = j["action"]["result"]["id"]
+            j = self._ok(tp.action("scene.activate", {"id": together}))
+            st = j["state"]
+            self.assertEqual(st["apply"]["attempts"], base + 2)
+            self.assertEqual(st["apply"]["last"]["monitor"], "mock-display-2")
+            self.assertEqual(Path(st["apply"]["last"]["path"]).parent.resolve(), self.a.resolve())
+
+            j = self._ok(tp.action("scene.create", {"name": "双屏依次", "snapshot": {
+                "displayMode": "independent", "displayUpdate": "sequential",
+                "sources": [{"key": str(self.a), "on": False}, {"key": str(self.b), "on": True}],
+            }}))
+            sequential = j["action"]["result"]["id"]
+            j = self._ok(tp.action("scene.activate", {"id": sequential}))
+            st = j["state"]
+            self.assertEqual(st["apply"]["attempts"], base + 3)
+            self.assertEqual(Path(st["apply"]["last"]["path"]).parent.resolve(), self.b.resolve())
 
     def test_simulate_env_roundtrip_and_clear(self):
         with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
