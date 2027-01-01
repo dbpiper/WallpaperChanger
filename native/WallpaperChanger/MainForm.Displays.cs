@@ -318,7 +318,11 @@ namespace WallpaperChanger
                     topologyTimer.Stop();
                     // Topology rebuilds mutate the track table and UI; finish
                     // the in-flight wallpaper round first, then settle.
-                    if (busy) { topologyTimer.Start(); return; }
+                    if (busy || (!Enabled && !Program.TestMode) || testSceneForm != null)
+                    {
+                        topologyTimer.Start();
+                        return;
+                    }
                     RefreshDisplayTopology();
                 };
             }
@@ -558,7 +562,15 @@ namespace WallpaperChanger
             bool ok = Config.Save();
             dirty = !ok;
             RefreshDirty();
-            if (!ok) SetStatus(delegate { return Loc.T("status.savefail"); }, true);
+            if (!ok)
+            {
+                SetStatus(delegate { return Loc.T("status.savefail"); }, true);
+            }
+            else
+            {
+                SyncDefaultSnapshotFromLive();
+                RefreshSceneUi();
+            }
             return ok;
         }
 
@@ -706,7 +718,13 @@ namespace WallpaperChanger
             if (!UseIndependentMode || bindForm != null) return;
             MonitorInfo m = FindMonitor(monitorId);
             string label = m != null ? MonitorLabel(m) : "";
-            using (DisplaySourceForm form = new DisplaySourceForm(monitorId, label, SyncBindButtons))
+            Action synced = delegate
+            {
+                SyncBindButtons();
+                SyncDefaultSnapshotFromLive();
+                RefreshSceneUi();
+            };
+            using (DisplaySourceForm form = new DisplaySourceForm(monitorId, label, synced))
             {
                 bindForm = form;
                 try

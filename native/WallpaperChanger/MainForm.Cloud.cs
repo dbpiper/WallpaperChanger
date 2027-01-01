@@ -124,6 +124,8 @@ namespace WallpaperChanger
             dirty = !ok;
             RefreshDirty();
             if (!ok) SetStatus(delegate { return Loc.T("status.savefail"); }, true);
+            if (ok) SyncDefaultSnapshotFromLive();
+            RefreshSceneUi();
             return ok;
         }
 

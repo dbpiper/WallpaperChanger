@@ -33,6 +33,7 @@ namespace System.Windows.Forms
         public const uint WM_SETTINGCHANGE = 0x001A;
         public const uint WM_SETCURSOR = 0x0020;
         public const uint WM_MOUSEACTIVATE = 0x0021;
+        public const int MA_NOACTIVATE = 3;
         public const uint WM_NEXTDLGCTL = 0x0028;
         public const uint WM_SETFONT = 0x0030;
         public const uint WM_GETFONT = 0x0031;
@@ -516,6 +517,12 @@ namespace System.Windows.Forms
 
         [DllImport("user32.dll")]
         public static extern short GetKeyState(int nVirtKey);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsClipboardFormatAvailable(uint format);
+
+        [DllImport("imm32.dll")]
+        public static extern IntPtr ImmAssociateContext(IntPtr hWnd, IntPtr hIMC);
 
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int vKey);

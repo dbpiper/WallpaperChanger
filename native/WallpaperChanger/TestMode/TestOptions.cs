@@ -16,6 +16,7 @@ namespace WallpaperChanger
         public const string ReadyFileFlag = "--test-ready-file";
         public const string SandboxRootFlag = "--test-sandbox-root";
         public const string SeedIniFlag = "--test-seed-ini";
+        public const string SeedScenesFlag = "--test-seed-scenes";
         public const string FixturesDirFlag = "--test-fixtures-dir";
         public const string PortFlag = "--test-port";
         public const string MaxRuntimeFlag = "--test-max-runtime-ms";
@@ -40,6 +41,7 @@ namespace WallpaperChanger
         public string ReadyFile;
         public string SandboxRoot;      // null means system temp directory
         public string SeedIni;          // null means deterministic baseline ini
+        public string SeedScenes;       // null means no seeded scenes.json
         public string FixturesDir;      // null means no fixture root
         public int Port = 0;
         public int MaxRuntimeMs = DefaultMaxRuntimeMs;
@@ -62,7 +64,8 @@ namespace WallpaperChanger
                 string a = args[i] ?? "";
                 string flag = a.ToLowerInvariant();
                 if (flag != ReadyFileFlag && flag != SandboxRootFlag && flag != SeedIniFlag
-                    && flag != FixturesDirFlag && flag != PortFlag && flag != MaxRuntimeFlag)
+                    && flag != SeedScenesFlag && flag != FixturesDirFlag && flag != PortFlag
+                    && flag != MaxRuntimeFlag)
                 {
                     error = "unknown argument: " + a;
                     return false;
@@ -99,6 +102,13 @@ namespace WallpaperChanger
                         if (!TryAbsolute(v, out options.SeedIni))
                         {
                             error = "seed ini must be an absolute path";
+                            return false;
+                        }
+                        break;
+                    case SeedScenesFlag:
+                        if (!TryAbsolute(v, out options.SeedScenes))
+                        {
+                            error = "seed scenes must be an absolute path";
                             return false;
                         }
                         break;

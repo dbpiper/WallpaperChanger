@@ -460,6 +460,7 @@ namespace WallpaperChanger
             lblTitle.Style = LabelStyle.PageTitle;
             lblTitle.Text = title ?? "";
             Controls.Add(lblTitle);
+            FocusWindowDrag.Attach(this, this, lblTitle);
 
             btnClose = new FlatButton();
             btnClose.Kind = BtnKind.Ghost;
@@ -689,6 +690,7 @@ namespace WallpaperChanger
             lblSubtitle = MakeLabel(LabelStyle.Sub, true, false);
             lblSubtitle.Text = Loc.T("cloud.form.hint");
             Controls.Add(lblSubtitle);
+            FocusWindowDrag.Attach(this, this, lblTitle, lblSubtitle);
 
             btnClose = MakeButton(BtnKind.Ghost, IconKind.Close, "", true);
             btnClose.AccessibleName = Loc.T("win.close");

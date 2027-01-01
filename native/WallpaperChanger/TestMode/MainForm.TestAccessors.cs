@@ -319,6 +319,11 @@ namespace WallpaperChanger
             Config.SetMonitorSources(monitorId, folders);
             bool ok = Config.Save();
             SyncBindButtons();
+            if (ok)
+            {
+                SyncDefaultSnapshotFromLive();
+                RefreshSceneUi();
+            }
             return ok;
         }
 

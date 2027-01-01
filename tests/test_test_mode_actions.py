@@ -114,7 +114,7 @@ class ActionTests(unittest.TestCase):
                 409,
                 "not_on_visible_page",
             )
-            for bad in (4, -1, 99):
+            for bad in (5, -1, 99):
                 with self.subTest(page=bad):
                     self._err(tp.action("page.show", {"page": bad}), 422, "invalid_argument", "page")
             self._err(tp.action("page.show", {}), 422, "invalid_argument", "page")

@@ -333,6 +333,10 @@ namespace WallpaperChanger
             SaveFromUi();
             dirty = false;
             RefreshDirty();
+            // Scenes load after the live config is settled: if scenes.json does
+            // not exist yet the default snapshot is captured from it, and if
+            // the active scene is default the default snapshot follows it.
+            InitScenes();
             RefreshStrip();
             SyncRailState();
             // Register the system-wide hotkeys now that the config has been
@@ -420,6 +424,7 @@ namespace WallpaperChanger
             BuildSourcesPage();
             BuildGeneralPage();
             BuildDisplayPage();
+            BuildScenesPage();
             BuildSettingRegistry();
             pageVeil = new PageReveal();
             content.Controls.Add(pageVeil);
@@ -566,6 +571,11 @@ namespace WallpaperChanger
             // as a 80px strip with the list cut out of it.
             pages[index].RefreshLayout();
             if (index == 3) RefreshDisplayPreviews();
+            if (index == 4)
+            {
+                RefreshSceneUi();
+                pages[index].RefreshLayout();
+            }
             // A real page switch arrives through a quick veil over the page
             // host; the rail's selected fill is gliding at the same time, so
             // the two read as one movement. The initial page and programmatic
@@ -1593,9 +1603,10 @@ namespace WallpaperChanger
             // ---- shell
             rail.Items = new string[] {
                 Loc.T("nav.overview"), Loc.T("nav.sources"),
-                Loc.T("nav.general"), Loc.T("nav.displays") };
+                Loc.T("nav.general"), Loc.T("nav.displays"), Loc.T("nav.scenes") };
             rail.Icons = new IconKind[] {
-                IconKind.Grid, IconKind.Folder, IconKind.Gear, IconKind.Monitor };
+                IconKind.Grid, IconKind.Folder, IconKind.Gear, IconKind.Monitor,
+                IconKind.Layers };
             RefreshDisplayTexts();
             SyncHistoryTracks();
             // Captions on the rotation card are not decided here:
@@ -1691,9 +1702,11 @@ namespace WallpaperChanger
             miPrev.Text = Loc.T("tray.prev");
             SyncPauseMenuText();
             miManual.Text = Loc.T("tray.manual");
+            SyncTrayScenes();
             miOpen.Text = Loc.T("tray.open");
             miExit.Text = Loc.T("tray.exit");
             notifyIcon.Text = Loc.T("tray.tip");
+            RefreshSceneTexts();
 
             // Refresh only the countdown line; the first status line (if any)
             // is left to the next status event, which writes in the new
@@ -1934,6 +1947,12 @@ namespace WallpaperChanger
             miManual.Click += delegate { OpenManualPicker(); };
             trayMenu.Items.Add(miManual);
 
+            miScenes = new ToolStripMenuItem();
+            trayMenu.Items.Add(miScenes);
+            // Rebuilt every time the tray menu opens so it follows scene
+            // edits, the active mark and the UI language.
+            trayMenu.Opening += delegate { SyncTrayScenes(); };
+
             miOpen = new ToolStripMenuItem();
             miOpen.Click += delegate { ShowWindow(); };
             trayMenu.Items.Add(miOpen);
@@ -2161,6 +2180,8 @@ namespace WallpaperChanger
             SyncOverviewFacts();
             RefreshNowCard();
             RefreshResetUi();
+            SyncDefaultSnapshotFromLive();
+            RefreshSceneUi();
             return true;
         }
 

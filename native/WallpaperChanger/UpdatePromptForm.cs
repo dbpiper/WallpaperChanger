@@ -87,6 +87,7 @@ namespace WallpaperChanger
             lblTitle.Style = LabelStyle.PageTitle;
             lblTitle.Text = Loc.F("update.popup.title", info.Version);
             Controls.Add(lblTitle);
+            FocusWindowDrag.Attach(this, this, lblTitle);
 
             btnClose = new FlatButton();
             btnClose.Kind = BtnKind.Ghost;

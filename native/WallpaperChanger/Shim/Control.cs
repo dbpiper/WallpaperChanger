@@ -577,6 +577,7 @@ namespace System.Windows.Forms
         private int deviceDpi = 0;
         private bool disposed;
         private bool creatingHandle;
+        private bool externalWindowClass;
         private bool isMouseOver;
         private IntPtr oldWndProc = IntPtr.Zero;
         private int styles;
@@ -1202,6 +1203,7 @@ namespace System.Windows.Forms
                 CreateParams cp = CreateParams;
                 string cls = cp.ClassName;
                 bool externalClass = !string.IsNullOrEmpty(cls);
+                externalWindowClass = externalClass;
                 if (!externalClass) cls = ShimWindowProc.ControlClassName;
 
                 ShimWindowProc.EnsureRegistered();
@@ -1255,6 +1257,13 @@ namespace System.Windows.Forms
                 if (externalClass)
                 {
                     oldWndProc = Win32.SetWindowLongPtrW(hwnd, Win32.GWLP_WNDPROC, ShimWindowProc.Pointer);
+                }
+                else
+                {
+                    // Self-drawn windows take no text input: detach the thread's
+                    // default IME context so an IME never opens over custom-drawn
+                    // UI. Native text controls (EDIT) keep theirs and get IME.
+                    try { Win32.ImmAssociateContext(hwnd, IntPtr.Zero); } catch { }
                 }
 
                 // A handle's own DPI is authoritative. Do not keep a value
@@ -1582,6 +1591,14 @@ namespace System.Windows.Forms
                 OnResize(EventArgs.Empty);
                 if (this is Form) ((Form)this).HandleSizeChanged();
                 OnLayoutChanged();
+                if (externalWindowClass)
+                {
+                    // Native window classes (EDIT, ComboBox, ...) maintain their
+                    // own layout on WM_SIZE: the edit control recomputes its
+                    // formatting width so text scrolls only at the real edge.
+                    DefWndProc(ref m);
+                    return;
+                }
                 m.Result = IntPtr.Zero;
                 return;
             }
@@ -1599,6 +1616,11 @@ namespace System.Windows.Forms
                     y = Win32.HiWord(m.LParam);
                 }
                 OnLocationChanged(EventArgs.Empty);
+                if (externalWindowClass)
+                {
+                    DefWndProc(ref m);
+                    return;
+                }
                 m.Result = IntPtr.Zero;
                 return;
             }

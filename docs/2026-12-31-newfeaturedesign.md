@@ -18,7 +18,7 @@
 | 色彩作息：夜间压暗 | 5 | 已落地 |
 | 色彩作息：光照传感器 | 6 | 不做（缺少设备测试，暂不实现） |
 | 专辑模式 | — | 已变相实现（子文件夹单独为壁纸源 + 按屏绑定源；不单独开发） |
-| 桌面场景（配置快照 + 托盘切换） | — | 设计中（计划草案见 `tmp/scene-feature-plan.md`） |
+| 桌面场景（配置快照 + 托盘切换 + 自动触发） | — | 已落地（计划与验收矩阵见 `tmp/scene-feature-plan.md`；测试 `tests/test_scene.py`） |
 | 钉住这块屏 | — | 未开始（候选） |
 | 交换屏壁纸、负反馈热键、局域网投屏 | — | 明确不做 |
 
@@ -145,9 +145,9 @@ ini 键：`color_mode=` 总开关默认关（仅 `1`/`true` 开）；`color_slid
 
 - **专辑模式**：把子文件夹单独加为壁纸源（如 `hipc\21bi9` 与父源 `hipc` 并存），再在显示器配置页按屏绑定源，即可当作「专辑 / 分池」入口，不单独开发专辑逻辑。行为：每个源独立计数，源列表合计会重复统计子文件夹里的图（示例 192 + 364 + 394 = 950），全局池与按屏池按全路径去重（实际唯一 758 张）；绑定父源会包含子文件夹图，只绑子文件夹源才是单独一套图。
 
-**设计中**
+**已落地（2027-01-01）**
 
-- **桌面场景（配置快照）**：左侧新增「场景」页管理场景，托盘菜单一键手动切换；默认场景不可删除（删除项直接置灰）且就是当前配置；快照包含壁纸源启用状态、壁纸样式、切换间隔、图片顺序、屏幕比例感知、色彩作息及子项、显示器模式 / 更新方式 / 每屏壁纸源绑定；**不含手动挑选器**（本轮跳过，未来单独重构，场景不读写 `ManualPicked`）；按屏壁纸源选择器需先做上下文解耦以支持场景草稿；自动触发支持时间段 / 前台程序 / 电源状态，且/或组合，新建与修改时做冲突校验并拒绝冲突；场景切换不强制立刻换壁纸，源被删除或显示器增减时按降级规则兜底。完整落地计划见 `tmp/scene-feature-plan.md`。
+- **桌面场景（配置快照 + 自动触发）**：左侧导航新增第 5 页「场景」管理场景，托盘菜单「场景」子菜单一键手动切换；默认场景固定第一行、不可删/改名/设触发器（删除项直接置灰不可点）且生效期间等于实时配置；快照包含壁纸源启用状态（本地 + 云源）、壁纸样式、切换间隔、图片顺序、屏幕比例感知、色彩作息及子项、显示器模式 / 更新方式 / 每屏壁纸源绑定；**不含手动挑选器**（不读写 `ManualPicked`/`sort=`，未来单独重构）；`DisplaySourceForm` 已抽 `DisplaySourceContext` 支持场景弹窗草稿；自动触发支持时间段 / 前台程序 / 电源状态、且/或组合与 DNF 冲突校验（含自身矛盾、编辑排除自身、错误文案含对方场景名与条件片段），5 秒评估器与边沿状态机（手动覆盖 `manualHold`、基线恢复、busy/模态延后）；数据存 `%DataDir%\scenes.json`（不进 ini），切换不强制立刻换壁纸；源被删除或显示器增减时按既有降级规则兜底。实现：`SceneRules.cs`、`SceneStore.cs`、`MainForm.Scenes.cs`、`SceneList.cs`、`SceneForm.cs`；回归 `tests/test_scene.py`；契约见 `docs/test-mode.md` 的 `scenes` 状态与 `scene.*` 动作。
 
 **未开始（候选）**
 
@@ -171,7 +171,8 @@ ini 键：`color_mode=` 总开关默认关（仅 `1`/`true` 开）；`color_slid
   - 动作 `night.evict`：执行一次夜间缓存 LRU 清理。
   - `simulate.monitors` 增加可选 `sizes` 模拟竖屏等方向；`display.setSources` 支持本地源与 `cloud:<id>` token。
   - 语义控件 `general.aspectAware`、`general.colorMode`、`general.colorSlide`、`general.colorRhythm`、`general.colorDim` 的开关与状态字段。
-- 回归用例：`tests/test_aspect_aware.py`、`test_color_slide.py`、`test_color_rhythm.py`、`test_night_dim.py`、`test_display_sources.py`。
+  - 场景（2027-01-01）：`page.show` 支持 0..4、`pageTitles` 五项；状态 `state.scenes`；动作 `scene.list/create/update/delete/activate/validate/simulate/tick/formOpen/formClose/formName/formSave/formFillCurrent/formBind`；`scenes.json` 在测试沙箱内真实读写。
+- 回归用例：`tests/test_aspect_aware.py`、`test_color_slide.py`、`test_color_rhythm.py`、`test_night_dim.py`、`test_display_sources.py`、`test_scene.py`。
 
 ## 8. 落地记录（2027-01-01）
 
@@ -180,4 +181,5 @@ ini 键：`color_mode=` 总开关默认关（仅 `1`/`true` 开）；`color_slid
 - 同一分支额外完成（`38698bd`）：专注窗口阴影与主窗变暗、悬浮提示规范重写与常驻 bug 修复、设置默认值单一来源 / 单项重置 / 重置全部确认、备份与撤销。
 - 验证快照（2027-01-01）：Debug 构建通过；`tools/check_repo.py` 通过；`/langtest` 33 通过 0 失败；全量回归 134 项中 131 通过、2 跳过、1 失败（`test_night_dim` 的临时目录 `ADMINI~1` 短路径与长路径比较断言，功能路径未见报错，属于既有环境问题）。
 - 安装包：版本保持 `3.0.6`，`dist/WallpaperChanger-v3.0.6-win-x64.exe` 已重新产出（sha256 `bfeb285d7ef5c3b5bfd20fdb818859a2c055284aad21d63722355bde1e632e27`）。
-- 阶段 6 光照传感器：标记为不做（没有设备测试）；专辑模式记为已变相实现，交换屏壁纸/负反馈热键/局域网投屏明确不做，桌面场景进入设计（计划草案见 `tmp/scene-feature-plan.md`）。
+- 阶段 6 光照传感器：标记为不做（没有设备测试）；专辑模式记为已变相实现，交换屏壁纸/负反馈热键/局域网投屏明确不做。
+- 桌面场景（2027-01-01）已落地：`SceneRules.cs`、`SceneStore.cs`、`MainForm.Scenes.cs`、`SceneList.cs`、`SceneForm.cs`，`DisplaySourceForm` 解耦上下文，托盘「场景」子菜单，5 秒自动评估器（时间段/前台程序/电源），`tests/test_scene.py` 19 项；页契约更新为 0..4 / 五项标题；全量回归 153 项中 149 通过、2 跳过、2 失败：`test_night_dim` 既有临时目录 8.3 短路径比较问题，`test_test_mode_isolation` 的光标位置断言受实时鼠标移动影响（单独重跑通过，与本功能无关）；`tools/check_repo.py` 通过；`/langtest` 33 通过 0 失败。

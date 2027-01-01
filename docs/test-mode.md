@@ -9,7 +9,8 @@
 ```text
 WallpaperChanger.exe --test-mode --test-ready-file <绝对路径>
   [--test-sandbox-root <绝对目录>] [--test-seed-ini <绝对文件>]
-  [--test-fixtures-dir <绝对目录>] [--test-port <0..65535>]
+  [--test-seed-scenes <绝对文件>] [--test-fixtures-dir <绝对目录>]
+  [--test-port <0..65535>]
   [--test-max-runtime-ms <1000..3600000>]
 ```
 
@@ -19,6 +20,7 @@ WallpaperChanger.exe --test-mode --test-ready-file <绝对路径>
 | `--test-ready-file` | 是 | — | 绝对路径；父目录存在且可写；目标不得已存在；干净退出时由宿主删除 |
 | `--test-sandbox-root` | 否 | 系统临时目录 | 必须存在且为目录；宿主在其下新建唯一子目录 `wc-test-<pid>-<8hex>` |
 | `--test-seed-ini` | 否 | 无（写入确定性基线 ini） | 常规文件、≤1 MiB；复制到沙箱 `WallpaperChanger.ini` 后加载；原文件不改；其中所有 `folder=`/`picked=`/`disabled=`/`last_applied=` 路径必须在允许根内 |
+| `--test-seed-scenes` | 否 | 无 | 常规文件、≤1 MiB；复制到沙箱 `scenes.json` 后加载，用于验证跨进程重启后的场景状态（原文件不改） |
 | `--test-fixtures-dir` | 否 | 无 | 必须存在且为目录；只读源图根，宿主不删除它，并加入允许路径根 |
 | `--test-port` | 否 | `0`（临时端口） | `0..65535`；只绑定 `127.0.0.1` |
 | `--test-max-runtime-ms` | 否 | `120000` | `1000..3600000`；到期触发受控关闭并退出 6 |
@@ -73,7 +75,7 @@ WallpaperChanger.exe --test-mode --test-ready-file <绝对路径>
 | 400 | `bad_request` | 请求行/头/查询非法、请求体缺 `Content-Length`、带 `Transfer-Encoding` |
 | 400 | `bad_json` | POST body 不是合法 JSON |
 | 401 | `unauthorized` | 缺令牌、错令牌、`?token=` 查询参数带令牌 |
-| 404 | `not_found` | 未知路由 |
+| 404 | `not_found` | 未知路由；`scene.*` / `scene.formOpen` 指定的场景 id 不存在 |
 | 404 | `unknown_action` | 动作名不存在 |
 | 404 | `unknown_action_id` | `/v1/actions/{id}` 不存在或已被淘汰（只保留最近 64 条） |
 | 405 | `method_not_allowed` | 方法不匹配（响应带 `Allow` 头） |
@@ -81,12 +83,17 @@ WallpaperChanger.exe --test-mode --test-ready-file <绝对路径>
 | 409 | `control_disabled` | 控件处于禁用状态（如 `general.startMinimized`） |
 | 409 | `not_on_visible_page` | `ui.*` 目标不在当前页 |
 | 409 | `duplicate_source` | `sources.add` 添加已在列表中的源 |
+| 409 | `default_protected` | `scene.delete` 删除默认场景（或未知保护操作） |
+| 409 | `form_open` / `no_form` | `scene.formOpen` 时已有场景弹窗 / 未打开场景弹窗却操作 `scene.form*` |
 | 413 | `payload_too_large` | POST body 超过 64 KiB |
 | 415 | `unsupported_media_type` | POST 的 `Content-Type` 不是 JSON |
 | 422 | `invalid_argument` | 参数缺失/类型错误/越界、未知控件、非法索引/模式等 |
 | 422 | `source_not_found` | `sources.remove` / `sources.setEnabled` 找不到源 |
 | 422 | `path_not_allowed` | 路径越界、经过重解析点、带 ADS、结尾空格/点等 |
 | 422 | `hotkey_rejected` | 热键冲突或校验拒绝（配置已回滚） |
+| 422 | `validation_failed` | `scene.create/update/formSave` 校验失败：名称非法/重名、无可用源、触发器自身矛盾或与既有场景冲突（`message` 为具体错误/冲突文案） |
+| 422 | `default_protected` | `scene.update` 试图给默认场景改名或加触发器 |
+| 422 | `not_in_options` | `scene.formBind` 传入的 token 不在弹窗草稿启用的源里 |
 | 500 | `save_failed` | `manual.set` 保存配置失败 |
 | 500 | `internal_error` | 宿主内部异常（message 固定文案，细节只写脱敏日志） |
 | 503 | `server_busy` | 并发连接超过 8 |
@@ -121,7 +128,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 {"ok":true,"action":{"id":"act-000002","name":"ui.click","status":"completed","error":null,"result":{"target":"overview.next","applied":true,"path":"<fixture>\\a.png","style":"Fill"}},"state":{"...":"..."}}
 ```
 
-- `page.show` 是唯一页面切换入口（调用 `MainForm.ShowPage(index)`，同步），页面 0=概览、1=壁纸源、2=常规、3=显示器配置。只有一台活动显示器时页面 3 会被拒绝并留在页面 0（`state.ui.page` 以实际页面为准）。
+- `page.show` 是唯一页面切换入口（调用 `MainForm.ShowPage(index)`，同步），页面 0=概览、1=壁纸源、2=常规、3=显示器配置、4=场景。只有一台活动显示器时页面 3 会被拒绝并留在页面 0（`state.ui.page` 以实际页面为准）。
 - job 动作只有 `ui.click` 的 `overview.next` / `overview.prev`。同一时刻只允许一个 job；运行期间再发 job（或 `MainForm` 自身 busy）返回 `409 busy` 并带 `activeActionId`。
 - 无 SSE/WebSocket 推送：异步任务用 `waitMs` 长轮询 + `GET /v1/actions/{id}` + `GET /v1/state?sinceRevision&waitMs`。
 - 长轮询只保证返回「截止时最新状态」，允许合并中间瞬态；`revision` 从 1 起，每次状态指纹（不含 `revision` 自身）变化才自增。
@@ -137,7 +144,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
   "capabilities": {"tray": false, "globalHotkeys": false, "updateNetwork": false, "nativeDialogs": false},
   "ui": {
     "visible": false, "page": 0,
-    "pageTitles": ["", "壁纸源", "常规"],
+    "pageTitles": ["", "壁纸源", "常规", "显示器配置", "场景"],
     "labels": {"manualBadge": "关闭", "pauseMenu": "暂停轮换", "colorSlideVisible": false, "colorRhythmVisible": false, "colorDimVisible": false},
     "preview": {"hasImage": false, "caption": ""},
     "status": {"main": "...", "sub": "...", "notice": "", "isError": false}
@@ -159,7 +166,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 ```
 
 - `capabilities` 恒为全 `false`：测试模式禁用真实托盘、全局热键、更新网络与原生对话框。
-- `ui.visible` 恒为 `false`（窗口隐藏）；`page` 为 0..3；`pageTitles` 四页，`pageTitles[0]` 为空字符串。
+- `ui.visible` 恒为 `false`（窗口隐藏）；`page` 为 0..4；`pageTitles` 五页，`pageTitles[0]` 为空字符串。
 - `ui.preview` 是概览页当前壁纸预览框的真实状态：`hasImage` 仅在预览持有已解码位图时为 `true`；`caption` 为当前历史条目的文件名，无历史时为空字符串。预览位图或标题变化时推进 `revision`。
 - `sources[].count` / `pending` 来自真实源列表的后台计数；计数未完成时 `pending=true`，完成后 `false`。
 - `rotation.nextSwitchAt` 仅在计时器启用时返回带本地偏移的 ISO8601 时间，否则为 `null`。
@@ -170,10 +177,11 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 - `apply.calls` 依次记录每次 dry-run 写入（`monitor`、`path`、`ok`）；`last.monitor` 在逐显示器写入时出现。
 - `cloud` 为云壁纸核心快照：`sources[]`（`id/kind/query/categories/tags/enabled/status/freshCount/readyCount/failureCount/lastError/nextRetryAt`，`status` 为 `disabled/fetching/ready/retry/rate_limited/invalid_key/empty/cache_full`）、`cache`（`usedBytes/reservedBytes/maxBytes/freshCount/consumedCount/entryCount`）、`entries[]`（来源/作品/标题/作者/许可/页面/尺寸/字节/SHA-256/相对与绝对路径/`state=fresh|consumed`/`retired`/`pinned`/时间戳）与 `hidden[]`（`hash/kind/workId/displayName/sourceName/localPath`）。无云订阅时为空列表、字节为 0，不创建云缓存目录。
 - `cloud.ui` 为订阅界面快照：`subscribeText`、`lastOpenedUrl`（最近一次请求打开官网的 URL；测试模式只记录不外跳）、`cacheCardVisible`（有订阅时为 `true`，独立于隐藏测试窗口的 `Visible`）、`cacheUsedText`、`cacheReadyText`、`clearEnabled`、`cacheProgress`（0..1000）、`rows[]`（`id/name/status/count/enabled/warn`，与真实 `SourceList` 云行同源；`name` 只有源名称）、`formOpen`；单页订阅表单打开时 `form` 含 `submitText/selectedTags/tags[]/sources[]/errors`（`tags[]` 为 `token/label/selected`，顺序 `popular/nature/animals/astronomy/architecture/city/ocean/flowers`；`sources[]` 为 `kind/label/checked`；`errors` 含 `tags/sources`）。Wallhaven 使用公开 SFW 接口，界面与状态均无 API Key 字段。
+- `scenes` 为桌面场景快照：`activeSceneId`（当前场景 id，默认场景恒为 `default`）、`lastSatisfied`（上次自动命中的场景 id，空=无）、`manualHold`（自动场景满足期间被手动切走）、`autoBase`（进入自动场景前的基线场景 id）、`timerEnabled`（5 秒自动评估器是否运行；测试模式恒为 `false`，用 `scene.tick` 驱动）、`env`（`scene.simulate` 注入的 `now/exe/power`，`null`=读真实来源）、`list[]`（按默认场景第一行 + 文件顺序：`id/name/isDefault/current/drift/warn/canDelete/menuDeleteEnabled/menuDeleteTooltip/triggerSummary/badges[]/warnings[]/details[]/snapshot/triggers`，其中 `snapshot` 含 `style/intervalMinutes/rotateOrder/aspectAware/colorMode/colorSlide/colorRhythm/colorDim/displayMode/displayUpdate/sources[{key,on}]/displaySources[{monitorId,sources[]}]`，`triggers` 含 `combine/conditions[{type,days,start,end,exe,state}]`，`details[]` 为 `label/text/warn` 的只读详情行）、`tray[]`（托盘「场景」子菜单项 `text/checked/toolTip`）、`form`（未打开场景弹窗时为 `null`；测试模式下 `scene.formOpen` 打开非模态同一 `SceneForm`，含 `isDefault/isNew/name/combine/submitted/resultName/resultId/errorText/snapshot/conditions[]/bindOptions[{monitorId,tokens[]}]`）。`scene.formBind` 的按屏壁纸源选择器走解耦后的 `DisplaySourceForm` 草稿上下文：`bindOptions` 只含草稿中启用的源，勾选只改弹窗草稿 `snapshot.displaySources`，不改 `Config`/ini。
 
 ## 语义控件 ID
 
-`ui.click` / `ui.select` / `ui.toggle` 使用以下语义 ID；`ui.*` 要求控件所属页等于当前页（overview=0、sources=1、general=2、display=3），否则 `409 not_on_visible_page`。切换页面用 `page.show`。
+`ui.click` / `ui.select` / `ui.toggle` 使用以下语义 ID；`ui.*` 要求控件所属页等于当前页（overview=0、sources=1、general=2、display=3、scenes=4），否则 `409 not_on_visible_page`。切换页面用 `page.show`。场景页控件不提供通用 `ui.*` 目标，统一走 `scene.*` 领域动作。
 
 | 语义 ID | 真实控件/字段 | 允许操作 |
 |---|---|---|
@@ -216,7 +224,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 | 动作 | args | 行为 / 结果 |
 |---|---|---|
-| `page.show` | `{"page":0\|1\|2\|3}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument`；page 3 在单显示器时留在 page 0 |
+| `page.show` | `{"page":0\|1\|2\|3\|4}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument`；page 3 在单显示器时留在 page 0 |
 | `ui.click` | `{"target":"overview.prev\|overview.next\|sources.recount\|sources.allOn\|sources.allOff\|sources.subscribe\|sources.clearCache"}` | 仅接受这 7 个目标；`overview.next/prev` 是异步 job，其余同步 |
 | `ui.select` | `{"target":"overview.style\|overview.interval\|overview.order\|general.theme\|general.language\|display.mode\|display.update","index":N}` | 校验页、启用状态与索引后设置真实控件 `SelectedIndex`，真实处理器写沙箱 ini；越界 422，禁用 409 `control_disabled` |
 | `ui.toggle` | `{"target":"general.autoStart\|general.startMinimized\|general.updateCheck\|general.aspectAware\|general.colorMode\|general.colorSlide\|general.colorRhythm\|general.colorDim"}` | 翻转真实 `Checked` 并触发处理器；禁用 409 `control_disabled` |
@@ -238,6 +246,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `display.setSources` | `{"monitor":"<monitorId>","paths":["<已启用的源目录或 cloud:<云源 id>>",...]}` | 设置该屏的壁纸源绑定（`paths` 为空数组 = 跟随全局），写沙箱 ini 的 `display_sources=`；本地文件夹路径与 `cloud:<id>` 云源 token 都须是已启用源；未知显示器 422 `invalid_argument`，非已启用源 422 `unknown_source` |
 | `simulate.thumbnail` | `{"delayMs":0..5000}` | 仅测试：本进程每次缩略图生成在写盘前等待 `delayMs`（默认 0）；验证慢缩略图不阻塞 UI 线程；不改变预览内容；非法参数 422 |
 | `simulate.cloud` | `{"kind":"commons\|wallhaven","failure":"offline\|unauthorized\|rate_limited\|server\|empty\|bad_json\|","items":[{"id","path","title?","author?","width?","height?","published?","licenseName?","fileSize?","declaredSize?","skipDeclaredCheck?","minimalQualified?","downloadError?"}],"retryDelayMs?","maxCacheBytes?","reserveBytes?}` | 仅测试：替换该图源的假目录/失败模式；每个 `path` 必须是允许根内的真实图片夹具；可选测试预算和退避覆盖；不访问真实图源 |
+| `simulate.saveFailure` | `{"config":0..100,"scenes":0..100}` | 仅测试：让接下来 N 次 `Config.Save()` / `SceneStore.Save()` 返回失败（默认 0），用于验证回滚；返回设置的计数 |
 | `cloud.subscribe` | `{"kind":"commons\|wallhaven","query?","categories?","key?}` | 订阅云源并写沙箱 ini；Wallhaven `categories` 为三位 0/1；`key` 用 DPAPI 加密保存，响应只返回 `keyUnreadable`，不返回 key |
 | `cloud.update` | `{"id","query?","categories?","key?}` | 编辑已有订阅并立即重试；`kind/query/categories/tags` 变化时清掉该源旧缓存（保留当前/pin 与 skipped 记忆）并按新条件补货；找不到 422 `source_not_found` |
 | `cloud.unsubscribe` | `{"id"}` | 取消订阅；非当前/非临时保留缓存删除，当前显示文件降级为 retired 孤立文件，下次成功切换后回收 |
@@ -254,6 +263,20 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `cloud.uiSubmit` | `{}` | 点击「保存订阅配置」校验；失败返回 `submitted:false` 与字段错误且表单保留；成功按源对齐订阅（每个勾选源创建/更新一个启用订阅，取消勾选的源暂停保留缓存，同源重复行合并）、写 ini 并关闭测试表单；返回 `tags/kinds[]` |
 | `cloud.uiCancel` | `{}` | 取消并丢弃表单，不写配置 |
 | `cloud.uiToggleRow` | `{"id"}` | 通过真实 `SourceList` 云行开关路径启停并保存/刷新 |
+| `scene.list` | `{}` | 返回 `activeSceneId`、`count` 与 `items[]`（`id/name/isDefault/current/triggerSummary`） |
+| `scene.create` | `{"name":"...","snapshot?":{...},"triggers?":{...}}` | 走真实 `TryCreateScene`（不激活）；`snapshot` 省略时取当前配置快照，字段缺省沿用当前配置；`triggers.combine` 为 `all/any`；校验失败 422 `validation_failed`；成功返回 `id/name` |
+| `scene.update` | `{"id":"...","name?":..,"snapshot?":..,"triggers?":..}` | 编辑用户场景（省略字段保留原值；`snapshot` 内缺省字段沿用原快照）；当前场景编辑后立即重新应用；默认场景（`"default"`）只允许改快照，改名/加触发器 422 `default_protected`；未知 id 404 `not_found`；校验失败 422 `validation_failed` |
+| `scene.delete` | `{"id":"..."}` | 删除用户场景；当前场景先切回默认并应用默认快照；默认场景 409 `default_protected`；未知 id 404 `not_found` |
+| `scene.activate` | `{"id":"..."}` | 手动切换（等同托盘「场景」点击，必要时设置 `manualHold`）；未知 id 404 `not_found`；返回 `activeSceneId/lastSatisfied/manualHold` |
+| `scene.validate` | `{"id?":..,"name?":..,"snapshot?":..,"triggers?":..}` | 只校验不写入；返回 `valid/nameError/sourceError/triggerError/firstErrorCondition/errors[]/conflicts[{sceneId,sceneName,message}]`；带 `id` 时排除该场景自身 |
+| `scene.simulate` | `{"now?":ISO 或 {"date":"YYYY-MM-DD","hour":0..23,"minute":0..59,"second?":0..59} 或 null,"exe?":字符串或 null,"power?":"ac\|battery\|null"}` | 注入触发评估的时间/前台程序/电源来源（独立于色彩作息 `ColorClock`）；`null` 清空恢复真实来源；返回生效值 |
+| `scene.tick` | `{}` | 跑一次自动触发评估器（`MainForm` 忙碌、场景弹窗打开、诊断模式下本轮延后）；返回 `activeSceneId/lastSatisfied/manualHold/autoBase` |
+| `scene.formOpen` | `{"id?":"..."}` | 打开真实 `SceneForm`（省略 `id`=新建；测试模式为非模态同一构造，不阻塞消息循环）；已打开 409 `form_open`；未知 id 404 `not_found` |
+| `scene.formClose` | `{}` | 关闭测试场景弹窗；未打开 409 `no_form` |
+| `scene.formName` | `{"name":"..."}` | 把名称写入真实名称文本框（触发实时校验）；未打开 409 `no_form` |
+| `scene.formSave` | `{}` | 走真实保存路径（校验/落盘/当前场景重应用）；失败 422 `validation_failed` 且弹窗保留、`state.scenes.form.errorText` 有错误；成功关闭弹窗并返回 `id/name`；未打开 409 `no_form` |
+| `scene.formFillCurrent` | `{}` | 「从当前设置填入」：把实时配置快照字段刷进弹窗草稿（不改名称与触发器） |
+| `scene.formBind` | `{"monitor":"<monitorId>","tokens?":["<快照启用源>",...]}` | 走解耦的 `DisplaySourceForm` 草稿上下文：`tokens` 省略=清空绑定；token 须在草稿启用源内否则 422 `not_in_options`；只改弹窗草稿，不写 `Config`/ini；返回 `options[]` 与更新后的 `bound[]` |
 
 ### 路径规则
 
@@ -264,7 +287,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 ## 隔离与限制
 
 1. **沙箱**：启动即在 `--test-sandbox-root`（默认系统临时目录）下创建唯一目录 `wc-test-<pid>-<8hex>`；配置、日志、缩略图都在其中。`--test-fixtures-dir` 只读，不会被删除。
-2. **无真实副作用**：`WallpaperEngine.Apply`/`ApplyMonitor` 替换为 dry-run 记录器（不调用 SPI/COM/注册表），显示器拓扑默认使用 1 台假屏；`ThumbCache` 使用沙箱 `thumbs` 且进程内生成，不启动 `/thumb` 子进程；`AutoStartHelper` 不写/删真实 Startup `.lnk`；`HotkeyManager` 不调用 `RegisterHotKey`；托盘图标不可见且不弹气泡；不读取真实桌面壁纸；不发起更新网络请求；`sources.add`/`manual.set` 不打开原生对话框；`general.openConfigFolder` 不可触发。
+2. **无真实副作用**：`WallpaperEngine.Apply`/`ApplyMonitor` 替换为 dry-run 记录器（不调用 SPI/COM/注册表），显示器拓扑默认使用 1 台假屏；场景数据只读写沙箱 `scenes.json`（不碰真实数据目录），5 秒场景评估器不启动（用 `scene.simulate` + `scene.tick` 驱动），场景弹窗在测试模式下非模态；`ThumbCache` 使用沙箱 `thumbs` 且进程内生成，不启动 `/thumb` 子进程；`AutoStartHelper` 不写/删真实 Startup `.lnk`；`HotkeyManager` 不调用 `RegisterHotKey`；托盘图标不可见且不弹气泡；不读取真实桌面壁纸；不发起更新网络请求；`sources.add`/`manual.set` 不打开原生对话框；`general.openConfigFolder` 不可触发。
 3. **仅隐藏窗口**：真实 `MainForm` 以隐藏方式构造并运行消息循环，不抢前台、不移动光标；测试通过 UI 线程 `BeginInvoke` 串行调用控件/业务方法，不依赖鼠标坐标。
 4. **限制**：不提供 UIA 无障碍树或浏览器 DOM 驱动，不支持坐标点击/键盘注入；不驱动原生模态对话框（文件夹选择、手动选择器、更新弹窗），逻辑由既有 `/pickertest` 等 headless 诊断覆盖；不提供跨机器访问、TLS 或 CORS；异步任务靠 `waitMs`、动作查询与状态长轮询；动作记录只保留最近 64 条，未认证请求不进入动作表；强杀进程无法执行 `finally` 清理，残留临时根目录由测试 harness 负责删除；监听端口随进程终止释放。
 5. **日志脱敏**：沙箱日志不记录令牌、`Authorization` 头、请求体或原始 query；HTTP 错误响应也不回显令牌。

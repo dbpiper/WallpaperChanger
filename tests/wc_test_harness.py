@@ -230,6 +230,7 @@ class TestProcess:
         ready_timeout=None,
         sandbox_root=None,
         seed_path=None,
+        scenes_seed=None,
         expect_ready=True,
         env=None,
     ):
@@ -262,6 +263,9 @@ class TestProcess:
         elif seed_text is not None:
             self.seed_file = write_seed(self.tmp / "seed.ini", seed_text)
             args += ["--test-seed-ini", str(self.seed_file)]
+        if scenes_seed is not None:
+            scenes_seed = Path(scenes_seed).resolve()
+            args += ["--test-seed-scenes", str(scenes_seed)]
         if self.fixtures_dir is not None:
             args += ["--test-fixtures-dir", str(self.fixtures_dir)]
         if port:

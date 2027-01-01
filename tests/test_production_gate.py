@@ -72,6 +72,7 @@ class ProductionGateTests(unittest.TestCase):
             "--test-ready-file",
             "--test-sandbox-root",
             "--test-seed-ini",
+            "--test-seed-scenes",
             "--test-fixtures-dir",
             "--test-port",
             "--test-max-runtime-ms",
@@ -178,6 +179,7 @@ class ProductionGateTests(unittest.TestCase):
             "manual.set",
             "hotkey.set",
             "simulate.apply",
+            "simulate.saveFailure",
         ):
             self.assertIn(action, doc, f"docs/test-mode.md is missing action {action!r}")
 

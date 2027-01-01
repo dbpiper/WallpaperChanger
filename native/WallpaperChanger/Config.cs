@@ -779,6 +779,11 @@ namespace WallpaperChanger
         // through destroyed the previous settings instead of leaving them.
         public static bool Save()
         {
+            if (TestHooks.ConfigSaveFailures > 0)
+            {
+                TestHooks.ConfigSaveFailures = TestHooks.ConfigSaveFailures - 1;
+                return false;
+            }
             try
             {
                 StringBuilder sb = new StringBuilder();

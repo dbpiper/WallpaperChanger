@@ -27,6 +27,14 @@ namespace WallpaperChanger
         // Last official-site / API-key URL the user asked to open. Test mode
         // records it instead of launching the real browser.
         public static volatile string LastOpenedCloudUrl;
+        // Scene trigger environment seams. null = read the real source;
+        // empty string for exe/power = "nothing / unknown".
+        public static DateTime? SceneNowOverride;
+        public static volatile string SceneExeOverride;
+        public static volatile string ScenePowerOverride;
+        // Test mode only: the next N writes fail, to exercise rollback paths.
+        public static volatile int ConfigSaveFailures;
+        public static volatile int SceneStoreSaveFailures;
 
         internal static void Reset()
         {
@@ -42,6 +50,11 @@ namespace WallpaperChanger
             CloudRetryDelayOverride = null;
             CloudNowOverride = null;
             LastOpenedCloudUrl = null;
+            SceneNowOverride = null;
+            SceneExeOverride = null;
+            ScenePowerOverride = null;
+            ConfigSaveFailures = 0;
+            SceneStoreSaveFailures = 0;
             TestCloudCatalog.Reset();
         }
     }

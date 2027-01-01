@@ -231,6 +231,7 @@ namespace WallpaperChanger
                     w.WriteEndObject();
 
                     WriteCloud(w, form);
+                    WriteScenes(w, form);
 
                     w.WriteEndObject();
                 }
@@ -392,6 +393,206 @@ namespace WallpaperChanger
             }
             w.WriteEndObject();
             w.WriteEndObject();
+        }
+
+        private static void WriteScenes(Utf8JsonWriter w, MainForm form)
+        {
+            SceneDoc doc = form.Test_SceneDoc;
+            w.WriteStartObject("scenes");
+            if (doc == null)
+            {
+                w.WriteEndObject();
+                return;
+            }
+            w.WriteString("activeSceneId", form.Test_ActiveSceneId ?? "");
+            w.WriteString("lastSatisfied", form.Test_SceneLastSatisfied ?? "");
+            w.WriteBoolean("manualHold", form.Test_SceneManualHold);
+            w.WriteString("autoBase", form.Test_SceneAutoBase ?? "");
+            w.WriteBoolean("timerEnabled", form.Test_SceneTimerEnabled);
+            w.WriteStartObject("env");
+            WriteOverride(w, "now", TestHooks.SceneNowOverride.HasValue
+                ? TestHooks.SceneNowOverride.Value.ToString("yyyy-MM-ddTHH:mm:ss",
+                    System.Globalization.CultureInfo.InvariantCulture)
+                : null);
+            WriteOverride(w, "exe", TestHooks.SceneExeOverride);
+            WriteOverride(w, "power", TestHooks.ScenePowerOverride);
+            w.WriteEndObject();
+
+            SceneSnapshot live = form.Test_CaptureSnapshot();
+            w.WriteStartArray("list");
+            foreach (SceneDef s in doc.AllInOrder())
+            {
+                bool current = string.Equals(s.Id, form.Test_ActiveSceneId, StringComparison.OrdinalIgnoreCase);
+                bool drift = current && !s.IsDefault && !s.Snapshot.SameAs(live);
+                List<string> warnings = form.SceneWarnings(s);
+                w.WriteStartObject();
+                w.WriteString("id", s.Id);
+                w.WriteString("name", form.SceneDisplayName(s));
+                w.WriteBoolean("isDefault", s.IsDefault);
+                w.WriteBoolean("current", current);
+                w.WriteBoolean("drift", drift);
+                w.WriteBoolean("warn", warnings.Count > 0);
+                w.WriteBoolean("canDelete", !s.IsDefault);
+                w.WriteBoolean("menuDeleteEnabled", form.Test_SceneRowMenuDeleteEnabled(s.Id));
+                w.WriteString("menuDeleteTooltip", form.Test_SceneRowMenuDeleteTooltip(s.Id));
+                w.WriteString("triggerSummary", SceneRules.DescribeTriggers(s.Triggers));
+                w.WriteStartArray("badges");
+                if (s.IsDefault) w.WriteStringValue(Loc.T("scene.badge.default"));
+                if (current) w.WriteStringValue(Loc.T("scene.badge.current"));
+                if (drift) w.WriteStringValue(Loc.T("scene.badge.drift"));
+                if (warnings.Count > 0) w.WriteStringValue(Loc.T("scene.badge.warn"));
+                w.WriteEndArray();
+                WriteStringArray(w, "warnings", warnings);
+                w.WriteStartArray("details");
+                foreach (SceneDetailLine l in form.Test_SceneDetails(s))
+                {
+                    w.WriteStartObject();
+                    w.WriteString("label", l.Label ?? "");
+                    w.WriteString("text", l.Text ?? "");
+                    w.WriteBoolean("warn", l.Warn);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteStartObject("snapshot");
+                WriteSnapshot(w, s.Snapshot);
+                w.WriteEndObject();
+                w.WriteStartObject("triggers");
+                WriteTriggers(w, s.Triggers);
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+
+            w.WriteStartArray("tray");
+            ToolStripMenuItem tray = form.Test_TrayScenesItem;
+            if (tray != null)
+            {
+                foreach (ToolStripItem item in tray.DropDownItems)
+                {
+                    ToolStripMenuItem mi = item as ToolStripMenuItem;
+                    if (mi == null) continue;
+                    w.WriteStartObject();
+                    w.WriteString("text", mi.Text ?? "");
+                    w.WriteBoolean("checked", mi.Checked);
+                    w.WriteString("toolTip", mi.ToolTipText ?? "");
+                    w.WriteEndObject();
+                }
+            }
+            w.WriteEndArray();
+
+            SceneForm sf = form.Test_SceneForm;
+            if (sf == null)
+            {
+                w.WriteNull("form");
+            }
+            else
+            {
+                w.WriteStartObject("form");
+                w.WriteBoolean("isDefault", sf.Test_IsDefault);
+                w.WriteBoolean("isNew", sf.Test_IsNew);
+                w.WriteString("name", sf.Test_DraftName);
+                w.WriteString("combine", sf.Test_Combine);
+                w.WriteBoolean("submitted", sf.Submitted);
+                w.WriteString("resultName", sf.ResultName ?? "");
+                w.WriteString("resultId", sf.ResultId ?? "");
+                w.WriteString("errorText", sf.Test_ErrorText ?? "");
+                w.WriteStartObject("snapshot");
+                WriteSnapshot(w, sf.Test_Draft);
+                w.WriteEndObject();
+                w.WriteStartArray("conditions");
+                foreach (SceneCondition c in sf.Test_Conditions)
+                {
+                    w.WriteStartObject();
+                    WriteCondition(w, c);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteStartArray("bindOptions");
+                foreach (MonitorInfo m in form.SceneMonitors)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("monitorId", m.Id ?? "");
+                    WriteStringArray(w, "tokens", sf.Test_BindOptions(m.Id ?? ""));
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
+        }
+
+        private static void WriteOverride(Utf8JsonWriter w, string name, string value)
+        {
+            if (value == null) w.WriteNull(name);
+            else w.WriteString(name, value);
+        }
+
+        internal static void WriteSnapshot(Utf8JsonWriter w, SceneSnapshot snap)
+        {
+            if (snap == null) return;
+            w.WriteString("style", snap.Style.ToString());
+            w.WriteNumber("intervalMinutes", snap.IntervalMinutes);
+            w.WriteNumber("rotateOrder", snap.RotateOrder);
+            w.WriteBoolean("aspectAware", snap.AspectAware);
+            w.WriteBoolean("colorMode", snap.ColorMode);
+            w.WriteBoolean("colorSlide", snap.ColorSlide);
+            w.WriteBoolean("colorRhythm", snap.ColorRhythm);
+            w.WriteBoolean("colorDim", snap.ColorDim);
+            w.WriteNumber("displayMode", snap.DisplayMode);
+            w.WriteNumber("displayUpdate", snap.DisplayUpdate);
+            w.WriteStartArray("sources");
+            if (snap.Sources != null)
+            {
+                foreach (SceneSourceState s in snap.Sources)
+                {
+                    if (s == null) continue;
+                    w.WriteStartObject();
+                    w.WriteString("key", s.Key ?? "");
+                    w.WriteBoolean("on", s.On);
+                    w.WriteEndObject();
+                }
+            }
+            w.WriteEndArray();
+            w.WriteStartArray("displaySources");
+            if (snap.DisplaySources != null)
+            {
+                foreach (SceneMonitorBinding b in snap.DisplaySources)
+                {
+                    if (b == null) continue;
+                    w.WriteStartObject();
+                    w.WriteString("monitorId", b.MonitorId ?? "");
+                    WriteStringArray(w, "sources", b.Sources);
+                    w.WriteEndObject();
+                }
+            }
+            w.WriteEndArray();
+        }
+
+        internal static void WriteTriggers(Utf8JsonWriter w, SceneTriggers t)
+        {
+            w.WriteString("combine", t != null ? (t.Combine ?? "all") : "all");
+            w.WriteStartArray("conditions");
+            if (t != null && t.Conditions != null)
+            {
+                foreach (SceneCondition c in t.Conditions)
+                {
+                    if (c == null) continue;
+                    w.WriteStartObject();
+                    WriteCondition(w, c);
+                    w.WriteEndObject();
+                }
+            }
+            w.WriteEndArray();
+        }
+
+        internal static void WriteCondition(Utf8JsonWriter w, SceneCondition c)
+        {
+            w.WriteString("type", c.Type ?? "");
+            WriteStringArray(w, "days", c.Days);
+            w.WriteString("start", c.Start ?? "");
+            w.WriteString("end", c.End ?? "");
+            w.WriteString("exe", c.Exe ?? "");
+            w.WriteString("state", c.State ?? "");
         }
 
         private static void JsonNumber(Utf8JsonWriter w, string name, long value)

@@ -466,6 +466,8 @@ namespace WallpaperChanger
             RefreshDirty();
             if (!ok) SetStatus(delegate { return Loc.T("status.savefail"); }, true);
             RefreshResetUi();
+            SyncDefaultSnapshotFromLive();
+            RefreshSceneUi();
         }
 
         private void ResetAllSettings()
@@ -579,6 +581,7 @@ namespace WallpaperChanger
             lblTitle.Style = LabelStyle.PageTitle;
             lblTitle.Text = title;
             Controls.Add(lblTitle);
+            FocusWindowDrag.Attach(this, this, lblTitle);
 
             btnClose = new FlatButton();
             btnClose.Kind = BtnKind.Ghost;

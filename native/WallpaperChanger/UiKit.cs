@@ -306,7 +306,7 @@ namespace WallpaperChanger
     {
         Grid, Folder, Rotate, Gear, Help, Plus, ArrowLeft, ArrowRight,
         Check, Close, Minimize, Maximize, Restore, Search, FolderOpen, Trash, Pause, Play,
-        ChevronDown, Monitor, Cloud, Edit, External
+        ChevronDown, Monitor, Cloud, Edit, External, Layers
     }
 
     // All icons are drawn as vector strokes so they stay crisp at any DPI
@@ -511,6 +511,22 @@ namespace WallpaperChanger
                             new PointF(ox + 13.5f * u, oy + 5 * u),
                             new PointF(ox + 19 * u, oy + 5 * u),
                             new PointF(ox + 19 * u, oy + 10.5f * u) });
+                        break;
+                    case IconKind.Layers:
+                        g.DrawLines(p, new PointF[] {
+                            new PointF(ox + 12 * u, oy + 4 * u),
+                            new PointF(ox + 20 * u, oy + 8 * u),
+                            new PointF(ox + 12 * u, oy + 12 * u),
+                            new PointF(ox + 4 * u, oy + 8 * u),
+                            new PointF(ox + 12 * u, oy + 4 * u) });
+                        g.DrawLines(p, new PointF[] {
+                            new PointF(ox + 4 * u, oy + 12 * u),
+                            new PointF(ox + 12 * u, oy + 16 * u),
+                            new PointF(ox + 20 * u, oy + 12 * u) });
+                        g.DrawLines(p, new PointF[] {
+                            new PointF(ox + 4 * u, oy + 16 * u),
+                            new PointF(ox + 12 * u, oy + 20 * u),
+                            new PointF(ox + 20 * u, oy + 16 * u) });
                         break;
                 }
             }
@@ -853,6 +869,8 @@ namespace WallpaperChanger
                 // surface under the row.
                 SourceList list = p.C as SourceList;
                 if (list != null) h = Math.Max(Gfx.S(this, 1), Gfx.S(this, list.PreferredHeight));
+                SceneList scenes = p.C as SceneList;
+                if (scenes != null) h = Math.Max(Gfx.S(this, 1), Gfx.S(this, scenes.PreferredHeight));
                 // Same for the switch history: it shows one row per timeline
                 // entry, and a card laid out for rows it does not have is a
                 // blank band at the bottom.
@@ -1619,7 +1637,8 @@ namespace WallpaperChanger
                 // The idle label uses MutedStrong, not ForeMuted: the track
                 // is --subtle, where ForeMuted only reaches 4.27:1 (light) /
                 // 4.47:1 (dark). MutedStrong clears 7.43:1 / 6.42:1.
-                Color ink = Gfx.Mix(Theme.MutedStrong, Theme.Fore, Math.Max(selW, hv));
+                Color ink = !Enabled ? Theme.DisabledText
+                    : Gfx.Mix(Theme.MutedStrong, Theme.Fore, Math.Max(selW, hv));
                 Gfx.Text(g, items[i], selW >= 0.5f ? fBold : f, ink, rc, Gfx.Ellipsis(Gfx.CenterMid));
             }
 
@@ -2121,6 +2140,11 @@ namespace WallpaperChanger
             }
             if (at.X + w > wa.Right) at.X = wa.Right - w;
             f.SetBounds(at.X, at.Y, w, h);
+            // A drop-down opened from a topmost focus window (scene form, update
+            // prompt, ...) must stay above that dialog; a plain popup renders
+            // behind the topmost owner and looks like the list never opened.
+            Form hostForm = FindForm();
+            if (hostForm != null && hostForm.TopMost) f.TopMost = true;
             open = f;
             f.Show();
             f.MarkOpened();
@@ -4127,6 +4151,39 @@ namespace WallpaperChanger
             float size = Gfx.S(this, 15);
             RectangleF box = new RectangleF((Width - size) / 2f, (Height - size) / 2f, size, size);
             IconPainter.Draw(g, Kind, box, ink, Math.Max(1f, Gfx.Scale(this) * 1.3f));
+        }
+    }
+
+    // Borderless focus windows have no system title bar and therefore no way
+    // to move them with the mouse. Every focus window attaches its header
+    // area here: the drag is delegated to the system with
+    // WM_NCLBUTTONDOWN/HTCAPTION (same path as TitleBar), so the dialog can be
+    // moved while the owner stays locked and dimmed by the modal scrim.
+    internal static class FocusWindowDrag
+    {
+        private const int WM_NCLBUTTONDOWN = 0x00A1;
+        private const int HTCAPTION = 2;
+
+        public static void Attach(Form form, params Control[] areas)
+        {
+            if (form == null || areas == null) return;
+            for (int i = 0; i < areas.Length; i++)
+            {
+                Control c = areas[i];
+                if (c == null) continue;
+                c.MouseDown += delegate (object sender, MouseEventArgs e)
+                {
+                    if (e.Button != MouseButtons.Left) return;
+                    BeginDrag(form);
+                };
+            }
+        }
+
+        public static void BeginDrag(Form form)
+        {
+            if (form == null || !form.IsHandleCreated) return;
+            Win32.ReleaseCapture();
+            Win32.SendMessageW(form.Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
         }
     }
 
@@ -6199,7 +6256,7 @@ namespace WallpaperChanger
     internal enum LabelStyle
     {
         PageTitle, PreviewName, CardTitle, CardNote, Body, BodyBold, Sub, Cap,
-        Mono, MonoSm, StatNum
+        Mono, MonoSm, StatNum, SectionTitle
     }
 
     internal class KitLabel : Control, IThemed, IMotionHost
@@ -6358,6 +6415,8 @@ namespace WallpaperChanger
                     // Numerals in the UI face, not monospace: they are facts
                     // about the collection, not code.
                     return Theme.UiFont(Theme.FsStatNum, Theme.WeightSemiBold, DeviceDpi);
+                case LabelStyle.SectionTitle:
+                    return Theme.UiFont(15f, Theme.WeightSemiBold, DeviceDpi);
                 default:
                     return Theme.UiFont(this, Theme.FsBodySm);
             }

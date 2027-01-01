@@ -160,14 +160,12 @@ namespace WallpaperChanger
             Application.SetCompatibleTextRenderingDefault(false);
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
 
-            // No text-entry fields exist in this UI (everything is custom drawn;
-            // keyboard input is limited to shortcut/hotkey key codes). Disable IME
-            // and TSF before any window is created; otherwise clicking the window
-            // can load a third-party IME plus Direct2D/CoreMessaging (~8-20 MB
-            // working set) into the tray process for the rest of its lifetime.
-            try { Win32.ImmDisableIME(0xFFFFFFFFu); } catch { }
-            try { Win32.ImmDisableTextFrameService(Win32.GetCurrentThreadId()); } catch { }
-
+            // Text fields (scene name, picker filter) are native EDIT controls and
+            // need the system IME to accept Chinese/Japanese input, so the IME is
+            // not disabled process-wide. The shim detaches the default IME context
+            // from every self-drawn window it creates (Shim/Control.cs), so the IME
+            // is only loaded when the user actually types in a text field instead
+            // of on the first click into the main window.
             // There was no global handler at all: an exception on the UI thread
             // ended the process and left nothing behind, which is exactly the
             // "it just closed by itself" report. Record it and keep running - a
@@ -361,6 +359,23 @@ namespace WallpaperChanger
                 if (args.Length > 3) int.TryParse(args[3], out dpi);
                 bool dark = args.Length > 4 && args[4].Equals("dark", StringComparison.OrdinalIgnoreCase);
                 Environment.Exit(RunCloudFormWindow(png, lang, dpi, dark));
+                return;
+            }
+
+            // Diagnostic:  WallpaperChanger.exe /scenewindow <pngPath> [lang] [dpi] [dark] [mode] [scroll]
+            // Photographs SceneForm in a sandbox (new / conds / default), with optional
+            // scroll position, for layout and theme verification without a live dialog.
+            if (args.Length > 0 && args[0].Equals("/scenewindow", StringComparison.OrdinalIgnoreCase))
+            {
+                string png = args.Length > 1 ? args[1] : "scenewindow.png";
+                string lang = args.Length > 2 ? args[2] : Loc.Zh;
+                int dpi = 0;
+                if (args.Length > 3) int.TryParse(args[3], out dpi);
+                bool dark = args.Length > 4 && args[4].Equals("dark", StringComparison.OrdinalIgnoreCase);
+                string mode = args.Length > 5 ? args[5] : "new";
+                int scroll = 0;
+                if (args.Length > 6) int.TryParse(args[6], out scroll);
+                Environment.Exit(RunSceneWindow(png, lang, dpi, dark, mode, scroll));
                 return;
             }
 
@@ -1213,6 +1228,88 @@ namespace WallpaperChanger
             catch (Exception ex)
             {
                 Log.Write("pickerwindow error: " + ex);
+                return 1;
+            }
+        }
+
+        private static int RunSceneWindow(string pngPath, string lang, int dpi, bool dark, string mode, int scroll)
+        {
+            try
+            {
+                BeginDiagnosticSandbox();
+                if (lang != Loc.Zh && lang != Loc.En && lang != Loc.Ja) lang = Loc.Zh;
+                Config.Language = lang;
+                Config.ThemeMode = dark ? AppTheme.Dark : AppTheme.Light;
+                Loc.SetLanguage(Config.Language);
+                Theme.Set(dark ? AppTheme.Dark : AppTheme.Light);
+                TestHooks.MonitorOverride = new List<MonitorInfo>
+                {
+                    new MonitorInfo { Id = "mock-display-1", Number = 1, IsPrimary = true, Bounds = new System.Drawing.Rectangle(0, 0, 2560, 1440) },
+                    new MonitorInfo { Id = "mock-display-2", Number = 2, IsPrimary = false, Bounds = new System.Drawing.Rectangle(2560, 0, 1920, 1080) },
+                    new MonitorInfo { Id = "mock-display-3", Number = 3, IsPrimary = false, Bounds = new System.Drawing.Rectangle(-1080, 0, 1080, 1920) }
+                };
+                Config.Folders = new List<string>
+                {
+                    System.IO.Path.Combine(sandboxDir, "Nature"),
+                    System.IO.Path.Combine(sandboxDir, "Architecture"),
+                    System.IO.Path.Combine(sandboxDir, "Anime"),
+                    System.IO.Path.Combine(sandboxDir, "Minimal Dark")
+                };
+                Config.DisabledFolders = new List<string> { Config.Folders[3] };
+
+                MainForm host = new MainForm(true);
+                SceneDef blank = new SceneDef
+                {
+                    Id = "",
+                    Name = "",
+                    Snapshot = SceneRules.CaptureSnapshot(),
+                    Triggers = new SceneTriggers()
+                };
+                bool isDefault = mode == "default";
+                SceneForm form = new SceneForm(host, isDefault ? host.Test_SceneDoc.DefaultScene() : blank, isDefault, !isDefault);
+                form.TopMost = Environment.GetEnvironmentVariable("WC_DIAG_TOPMOST") == "1";
+                form.StartPosition = FormStartPosition.Manual;
+                System.Windows.Forms.Screen monitor = dpi > 0 ? FindMonitorAtDpi(dpi) : null;
+                form.Location = monitor != null
+                    ? new System.Drawing.Point(monitor.Bounds.X + 80, monitor.Bounds.Y + 40)
+                    : new System.Drawing.Point(80, 40);
+                if (mode == "conds" || mode == "bottom")
+                {
+                    form.Test_NameBox.Text = "深夜编程";
+                    form.Test_AddCondition("time");
+                }
+                if (mode == "conds" || mode == "bottom") form.segDispModeTestIndependent();
+                form.Show();
+                Pump(700);
+                if (mode == "bottom") form.Test_ScrollToBottom();
+                else if (scroll > 0) form.Test_SetScroll(scroll);
+                Pump(300);
+                string holdEnv = Environment.GetEnvironmentVariable("WC_DIAG_HOLD_MS");
+                int holdMs = 0;
+                if (!string.IsNullOrEmpty(holdEnv) && int.TryParse(holdEnv, out holdMs) && holdMs > 0) Pump(holdMs);
+                Log.Write("scenewindow: mode=" + mode + " lang=" + lang + " dpi=" + form.DeviceDpi
+                    + " size=" + form.Width + "x" + form.Height + " contentH=" + form.Test_ContentHeight);
+                using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(form.Width, form.Height))
+                {
+                    bool ok = false;
+                    using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        IntPtr hdc = g.GetHdc();
+                        try { ok = PrintWindow(form.Handle, hdc, 2); }
+                        finally { g.ReleaseHdc(hdc); }
+                    }
+                    bmp.Save(pngPath, System.Drawing.Imaging.ImageFormat.Png);
+                    Log.Write("scenewindow: saved " + pngPath + " (" + bmp.Width + "x" + bmp.Height + ", ok=" + ok + ")");
+                }
+                form.Dispose();
+                host.Dispose();
+                TestHooks.MonitorOverride = null;
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("scenewindow error: " + ex);
+                TestHooks.MonitorOverride = null;
                 return 1;
             }
         }

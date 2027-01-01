@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Globalization;
 using System.Text.Json;
 
 namespace WallpaperChanger
@@ -90,6 +91,8 @@ namespace WallpaperChanger
                         return SimulateThumbnail(args);
                     case "simulate.cloud":
                         return SimulateCloud(form, args, dataDir, fixturesDir);
+                    case "simulate.saveFailure":
+                        return SimulateSaveFailure(args);
                     case "cloud.subscribe":
                         return CloudSubscribe(form, args);
                     case "cloud.update":
@@ -134,6 +137,34 @@ namespace WallpaperChanger
                         return ManualSet(form, args, dataDir, fixturesDir);
                     case "hotkey.set":
                         return HotkeySet(form, args);
+                    case "scene.list":
+                        return SceneList(form);
+                    case "scene.create":
+                        return SceneCreate(form, args);
+                    case "scene.update":
+                        return SceneUpdate(form, args);
+                    case "scene.delete":
+                        return SceneDelete(form, args);
+                    case "scene.activate":
+                        return SceneActivate(form, args);
+                    case "scene.validate":
+                        return SceneValidate(form, args);
+                    case "scene.simulate":
+                        return SceneSimulate(args);
+                    case "scene.tick":
+                        return SceneTick(form);
+                    case "scene.formOpen":
+                        return SceneFormOpen(form, args);
+                    case "scene.formClose":
+                        return SceneFormClose(form);
+                    case "scene.formSave":
+                        return SceneFormSave(form);
+                    case "scene.formFillCurrent":
+                        return SceneFormFillCurrent(form);
+                    case "scene.formName":
+                        return SceneFormName(form, args);
+                    case "scene.formBind":
+                        return SceneFormBind(form, args);
                     default:
                         return Error(404, "unknown_action", "unknown action", null);
                 }
@@ -1043,6 +1074,905 @@ namespace WallpaperChanger
                     return Error(422, "invalid_argument", "index out of range", "index");
             }
             return Error(500, "internal_error", "internal error", null);
+        }
+
+        // ---- scene actions ---------------------------------------------------
+
+        private static TestActionOutcome SimulateSaveFailure(JsonElement args)
+        {
+            int config = 0, scenes = 0;
+            JsonElement el;
+            if (args.ValueKind == JsonValueKind.Object)
+            {
+                if (args.TryGetProperty("config", out el) && el.ValueKind != JsonValueKind.Null)
+                {
+                    if (!el.TryGetInt32(out config) || config < 0 || config > 100)
+                        return Error(422, "invalid_argument", "config must be 0..100", "config");
+                }
+                if (args.TryGetProperty("scenes", out el) && el.ValueKind != JsonValueKind.Null)
+                {
+                    if (!el.TryGetInt32(out scenes) || scenes < 0 || scenes > 100)
+                        return Error(422, "invalid_argument", "scenes must be 0..100", "scenes");
+                }
+            }
+            TestHooks.ConfigSaveFailures = config;
+            TestHooks.SceneStoreSaveFailures = scenes;
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteNumber("config", config);
+                w.WriteNumber("scenes", scenes);
+            }));
+        }
+
+        private static TestActionOutcome SceneList(MainForm form)
+        {
+            SceneDoc doc = form.Test_SceneDoc;
+            if (doc == null) return Error(500, "internal_error", "no scene document", null);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("activeSceneId", form.Test_ActiveSceneId ?? "");
+                List<SceneDef> all = doc.AllInOrder();
+                w.WriteNumber("count", all.Count);
+                w.WriteStartArray("items");
+                foreach (SceneDef s in all)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("id", s.Id);
+                    w.WriteString("name", form.SceneDisplayName(s));
+                    w.WriteBoolean("isDefault", s.IsDefault);
+                    w.WriteBoolean("current", string.Equals(s.Id, form.Test_ActiveSceneId,
+                        StringComparison.OrdinalIgnoreCase));
+                    w.WriteString("triggerSummary", SceneRules.DescribeTriggers(s.Triggers));
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }));
+        }
+
+        private static TestActionOutcome ValidationError(SceneValidationResult res)
+        {
+            string msg = res == null || res.Errors == null ? "" : string.Join("\n", res.Errors.ToArray());
+            if (string.IsNullOrEmpty(msg)) msg = "validation failed";
+            return Error(422, "validation_failed", msg, null);
+        }
+
+        private static TestActionOutcome SceneCreate(MainForm form, JsonElement args)
+        {
+            string name;
+            TestError err;
+            if (!TryString(args, "name", out name, out err)) return Fail(err);
+            SceneSnapshot snap = null;
+            SceneTriggers trig = new SceneTriggers();
+            JsonElement el;
+            if (args.ValueKind == JsonValueKind.Object
+                && args.TryGetProperty("snapshot", out el) && el.ValueKind != JsonValueKind.Null)
+            {
+                if (!ParseSnapshot(el, form.Test_CaptureSnapshot(), out snap, out err)) return Fail(err);
+            }
+            if (args.ValueKind == JsonValueKind.Object
+                && args.TryGetProperty("triggers", out el) && el.ValueKind != JsonValueKind.Null)
+            {
+                if (!ParseTriggers(el, new SceneTriggers(), out trig, out err)) return Fail(err);
+            }
+            SceneDef input = new SceneDef { Name = name, Snapshot = snap, Triggers = trig };
+            SceneValidationResult res;
+            string newId;
+            if (!form.TryCreateScene(input, out res, out newId)) return ValidationError(res);
+            string finalName = name.Trim();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("id", newId);
+                w.WriteString("name", finalName);
+            }));
+        }
+
+        private static TestActionOutcome SceneUpdate(MainForm form, JsonElement args)
+        {
+            string id;
+            TestError err;
+            if (!TryString(args, "id", out id, out err)) return Fail(err);
+            SceneDoc doc = form.Test_SceneDoc;
+            if (doc == null) return Error(500, "internal_error", "no scene document", null);
+            SceneDef existing = doc.Find(id);
+            if (existing == null) return Error(404, "not_found", "scene not found", "id");
+
+            bool hasName = false, hasSnap = false, hasTrig = false;
+            string name = null;
+            JsonElement el, snapEl = default(JsonElement), trigEl = default(JsonElement);
+            if (args.ValueKind == JsonValueKind.Object)
+            {
+                if (args.TryGetProperty("name", out el))
+                {
+                    if (el.ValueKind != JsonValueKind.String)
+                        return Error(422, "invalid_argument", "name must be a string", "name");
+                    name = el.GetString() ?? "";
+                    hasName = true;
+                }
+                if (args.TryGetProperty("snapshot", out snapEl) && snapEl.ValueKind != JsonValueKind.Null) hasSnap = true;
+                if (args.TryGetProperty("triggers", out trigEl) && trigEl.ValueKind != JsonValueKind.Null) hasTrig = true;
+            }
+
+            if (existing.IsDefault)
+            {
+                if (hasName && !string.Equals((name ?? "").Trim(), Loc.T("scene.default.name"), StringComparison.Ordinal))
+                    return Error(422, "default_protected", "default scene cannot be renamed", "name");
+                if (hasTrig)
+                {
+                    SceneTriggers t;
+                    if (!ParseTriggers(trigEl, new SceneTriggers(), out t, out err)) return Fail(err);
+                    if (t.Conditions.Count > 0 || t.Combine == "any")
+                        return Error(422, "default_protected", "default scene cannot have triggers", "triggers");
+                }
+                SceneSnapshot snap = existing.Snapshot;
+                if (hasSnap && !ParseSnapshot(snapEl, existing.Snapshot, out snap, out err)) return Fail(err);
+                SceneValidationResult dr;
+                if (!form.TryUpdateDefaultScene(snap, out dr)) return ValidationError(dr);
+                return Success(Json(delegate (Utf8JsonWriter w)
+                {
+                    w.WriteString("id", SceneDoc.DefaultId);
+                    w.WriteString("name", Loc.T("scene.default.name"));
+                }));
+            }
+
+            SceneDef input = new SceneDef
+            {
+                Id = existing.Id,
+                Name = hasName ? name : existing.Name,
+                Snapshot = null,
+                Triggers = existing.Triggers != null ? existing.Triggers.Clone() : new SceneTriggers()
+            };
+            if (hasSnap)
+            {
+                SceneSnapshot snap;
+                if (!ParseSnapshot(snapEl, existing.Snapshot, out snap, out err)) return Fail(err);
+                input.Snapshot = snap;
+            }
+            if (hasTrig)
+            {
+                SceneTriggers t;
+                if (!ParseTriggers(trigEl, existing.Triggers ?? new SceneTriggers(), out t, out err)) return Fail(err);
+                input.Triggers = t;
+            }
+            SceneValidationResult r;
+            if (!form.TryUpdateScene(existing.Id, input, out r)) return ValidationError(r);
+            string outName = input.Name == null ? "" : input.Name.Trim();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("id", existing.Id);
+                w.WriteString("name", outName);
+            }));
+        }
+
+        private static TestActionOutcome SceneDelete(MainForm form, JsonElement args)
+        {
+            string id;
+            TestError err;
+            if (!TryString(args, "id", out id, out err)) return Fail(err);
+            string error;
+            if (!form.TryDeleteScene(id, out error))
+            {
+                if (error == "scene_not_found") return Error(404, "not_found", "scene not found", "id");
+                if (error == "default_protected")
+                    return Error(409, "default_protected", "default scene cannot be deleted", "id");
+                return Error(500, "save_failed", string.IsNullOrEmpty(error) ? "delete failed" : error, null);
+            }
+            string deleted = id;
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("deleted", deleted);
+            }));
+        }
+
+        private static TestActionOutcome SceneActivate(MainForm form, JsonElement args)
+        {
+            string id;
+            TestError err;
+            if (!TryString(args, "id", out id, out err)) return Fail(err);
+            SceneDoc doc = form.Test_SceneDoc;
+            if (doc == null || doc.Find(id) == null)
+                return Error(404, "not_found", "scene not found", "id");
+            if (!form.Test_SceneManualActivate(id))
+                return Error(500, "save_failed", "failed to apply scene", "id");
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("activeSceneId", form.Test_ActiveSceneId ?? "");
+                w.WriteString("lastSatisfied", form.Test_SceneLastSatisfied ?? "");
+                w.WriteBoolean("manualHold", form.Test_SceneManualHold);
+            }));
+        }
+
+        private static TestActionOutcome SceneValidate(MainForm form, JsonElement args)
+        {
+            SceneDoc doc = form.Test_SceneDoc;
+            if (doc == null) return Error(500, "internal_error", "no scene document", null);
+            string id = null;
+            JsonElement el;
+            if (args.ValueKind == JsonValueKind.Object
+                && args.TryGetProperty("id", out el) && el.ValueKind != JsonValueKind.Null)
+            {
+                if (el.ValueKind != JsonValueKind.String)
+                    return Error(422, "invalid_argument", "id must be a string", "id");
+                id = el.GetString();
+            }
+            SceneDef cand;
+            string selfId;
+            TestError err;
+            if (!string.IsNullOrEmpty(id))
+            {
+                SceneDef existing = doc.Find(id);
+                if (existing == null) return Error(404, "not_found", "scene not found", "id");
+                cand = existing.Clone();
+                selfId = existing.Id;
+            }
+            else
+            {
+                cand = new SceneDef
+                {
+                    Id = "",
+                    Name = "",
+                    Snapshot = form.Test_CaptureSnapshot(),
+                    Triggers = new SceneTriggers()
+                };
+                selfId = null;
+            }
+            if (!cand.IsDefault && args.ValueKind == JsonValueKind.Object && args.TryGetProperty("name", out el))
+            {
+                if (el.ValueKind != JsonValueKind.String)
+                    return Error(422, "invalid_argument", "name must be a string", "name");
+                cand.Name = el.GetString() ?? "";
+            }
+            if (args.ValueKind == JsonValueKind.Object
+                && args.TryGetProperty("snapshot", out el) && el.ValueKind != JsonValueKind.Null)
+            {
+                SceneSnapshot snap;
+                if (!ParseSnapshot(el, cand.Snapshot, out snap, out err)) return Fail(err);
+                cand.Snapshot = snap;
+            }
+            if (!cand.IsDefault && args.ValueKind == JsonValueKind.Object
+                && args.TryGetProperty("triggers", out el) && el.ValueKind != JsonValueKind.Null)
+            {
+                SceneTriggers t;
+                if (!ParseTriggers(el, cand.Triggers ?? new SceneTriggers(), out t, out err)) return Fail(err);
+                cand.Triggers = t;
+            }
+            SceneValidationResult r = SceneRules.Validate(cand, doc, selfId);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteBoolean("valid", r.Ok);
+                w.WriteBoolean("nameError", r.NameError);
+                w.WriteBoolean("sourceError", r.SourceError);
+                w.WriteBoolean("triggerError", r.TriggerError);
+                w.WriteNumber("firstErrorCondition", r.FirstErrorCondition);
+                w.WriteStartArray("errors");
+                foreach (string e in r.Errors) w.WriteStringValue(e);
+                w.WriteEndArray();
+                w.WriteStartArray("conflicts");
+                foreach (SceneConflict c in r.Conflicts)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("sceneId", c.SceneId ?? "");
+                    w.WriteString("sceneName", c.SceneName ?? "");
+                    w.WriteString("message", c.Message ?? "");
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }));
+        }
+
+        private static TestActionOutcome SceneSimulate(JsonElement args)
+        {
+            if (args.ValueKind != JsonValueKind.Object)
+                return Error(422, "invalid_argument", "args must be an object", null);
+            TestError err;
+            JsonElement el;
+            if (args.TryGetProperty("now", out el))
+            {
+                if (el.ValueKind == JsonValueKind.Null) TestHooks.SceneNowOverride = null;
+                else if (el.ValueKind == JsonValueKind.String)
+                {
+                    DateTime dt;
+                    if (!DateTime.TryParse(el.GetString() ?? "", CultureInfo.InvariantCulture,
+                            DateTimeStyles.None, out dt))
+                        return Error(422, "invalid_argument", "now must be an ISO date/time", "now");
+                    TestHooks.SceneNowOverride = dt;
+                }
+                else if (el.ValueKind == JsonValueKind.Object)
+                {
+                    string date;
+                    int h, m;
+                    if (!TryString(el, "date", out date, out err)) return Fail(err);
+                    if (!TryInt(el, "hour", out h, out err)) return Fail(err);
+                    if (!TryInt(el, "minute", out m, out err)) return Fail(err);
+                    DateTime d;
+                    if (!DateTime.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                            DateTimeStyles.None, out d))
+                        return Error(422, "invalid_argument", "date must be YYYY-MM-DD", "now");
+                    if (h < 0 || h > 23 || m < 0 || m > 59)
+                        return Error(422, "invalid_argument", "hour/minute out of range", "now");
+                    int sec = 0;
+                    JsonElement secEl;
+                    if (el.TryGetProperty("second", out secEl) && secEl.ValueKind != JsonValueKind.Null)
+                    {
+                        if (secEl.ValueKind != JsonValueKind.Number || !secEl.TryGetInt32(out sec)
+                            || sec < 0 || sec > 59)
+                            return Error(422, "invalid_argument", "second out of range", "now");
+                    }
+                    TestHooks.SceneNowOverride = new DateTime(d.Year, d.Month, d.Day, h, m, sec);
+                }
+                else
+                {
+                    return Error(422, "invalid_argument", "now must be ISO string, object, or null", "now");
+                }
+            }
+            if (args.TryGetProperty("exe", out el))
+            {
+                if (el.ValueKind == JsonValueKind.Null) TestHooks.SceneExeOverride = null;
+                else if (el.ValueKind == JsonValueKind.String)
+                {
+                    string raw = el.GetString() ?? "";
+                    TestHooks.SceneExeOverride = string.IsNullOrWhiteSpace(raw) ? "" : SceneRules.NormalizeExe(raw);
+                }
+                else
+                {
+                    return Error(422, "invalid_argument", "exe must be a string or null", "exe");
+                }
+            }
+            if (args.TryGetProperty("power", out el))
+            {
+                if (el.ValueKind == JsonValueKind.Null) TestHooks.ScenePowerOverride = null;
+                else if (el.ValueKind == JsonValueKind.String)
+                {
+                    string p = el.GetString() ?? "";
+                    if (p != "ac" && p != "battery")
+                        return Error(422, "invalid_argument", "power must be ac, battery, or null", "power");
+                    TestHooks.ScenePowerOverride = p;
+                }
+                else
+                {
+                    return Error(422, "invalid_argument", "power must be a string or null", "power");
+                }
+            }
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                if (TestHooks.SceneNowOverride.HasValue)
+                    w.WriteString("now", TestHooks.SceneNowOverride.Value.ToString("yyyy-MM-ddTHH:mm:ss",
+                        CultureInfo.InvariantCulture));
+                else w.WriteNull("now");
+                if (TestHooks.SceneExeOverride != null) w.WriteString("exe", TestHooks.SceneExeOverride);
+                else w.WriteNull("exe");
+                if (TestHooks.ScenePowerOverride != null) w.WriteString("power", TestHooks.ScenePowerOverride);
+                else w.WriteNull("power");
+            }));
+        }
+
+        private static TestActionOutcome SceneTick(MainForm form)
+        {
+            form.Test_SceneTick();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("activeSceneId", form.Test_ActiveSceneId ?? "");
+                w.WriteString("lastSatisfied", form.Test_SceneLastSatisfied ?? "");
+                w.WriteBoolean("manualHold", form.Test_SceneManualHold);
+                w.WriteString("autoBase", form.Test_SceneAutoBase ?? "");
+            }));
+        }
+
+        private static TestActionOutcome SceneFormOpen(MainForm form, JsonElement args)
+        {
+            if (form.Test_SceneForm != null)
+                return Error(409, "form_open", "scene form is already open", null);
+            string id = null;
+            JsonElement el;
+            if (args.ValueKind == JsonValueKind.Object
+                && args.TryGetProperty("id", out el) && el.ValueKind != JsonValueKind.Null)
+            {
+                if (el.ValueKind != JsonValueKind.String)
+                    return Error(422, "invalid_argument", "id must be a string", "id");
+                id = el.GetString();
+            }
+            if (!string.IsNullOrEmpty(id))
+            {
+                SceneDoc doc = form.Test_SceneDoc;
+                if (doc == null || doc.Find(id) == null)
+                    return Error(404, "not_found", "scene not found", "id");
+                form.Test_SceneOpenEditForm(id);
+            }
+            else
+            {
+                form.Test_SceneOpenNewForm();
+            }
+            SceneForm sf = form.Test_SceneForm;
+            if (sf == null) return Error(500, "internal_error", "failed to open scene form", null);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteBoolean("open", true);
+                w.WriteBoolean("isDefault", sf.Test_IsDefault);
+                w.WriteBoolean("isNew", sf.Test_IsNew);
+                w.WriteString("name", sf.Test_DraftName ?? "");
+            }));
+        }
+
+        private static TestActionOutcome SceneFormClose(MainForm form)
+        {
+            if (form.Test_SceneForm == null)
+                return Error(409, "no_form", "no scene form is open", null);
+            form.Test_CloseSceneForm();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteBoolean("open", false);
+            }));
+        }
+
+        private static TestActionOutcome SceneFormSave(MainForm form)
+        {
+            SceneForm sf = form.Test_SceneForm;
+            if (sf == null) return Error(409, "no_form", "no scene form is open", null);
+            if (!sf.Test_Save())
+            {
+                string msg = sf.Test_ErrorText ?? "";
+                if (string.IsNullOrEmpty(msg)) msg = "validation failed";
+                return Error(422, "validation_failed", msg, null);
+            }
+            string id = sf.ResultId ?? "";
+            string name = sf.ResultName ?? "";
+            form.Test_CloseSceneForm();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteBoolean("saved", true);
+                w.WriteString("id", id);
+                w.WriteString("name", name);
+            }));
+        }
+
+        private static TestActionOutcome SceneFormName(MainForm form, JsonElement args)
+        {
+            SceneForm sf = form.Test_SceneForm;
+            if (sf == null) return Error(409, "no_form", "no scene form is open", null);
+            string name;
+            TestError err;
+            if (!TryString(args, "name", out name, out err)) return Fail(err);
+            if (sf.Test_NameBox == null) return Error(500, "internal_error", "name box missing", null);
+            sf.Test_NameBox.Text = name;
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("name", sf.Test_DraftName ?? "");
+            }));
+        }
+
+        private static TestActionOutcome SceneFormFillCurrent(MainForm form)
+        {
+            SceneForm sf = form.Test_SceneForm;
+            if (sf == null) return Error(409, "no_form", "no scene form is open", null);
+            sf.Test_FillCurrent();
+            return Success("{}");
+        }
+
+        private static TestActionOutcome SceneFormBind(MainForm form, JsonElement args)
+        {
+            SceneForm sf = form.Test_SceneForm;
+            if (sf == null) return Error(409, "no_form", "no scene form is open", null);
+            string monitor;
+            TestError err;
+            if (!TryString(args, "monitor", out monitor, out err)) return Fail(err);
+            bool known = false;
+            foreach (MonitorInfo m in form.SceneMonitors)
+            {
+                if (m != null && string.Equals(m.Id, monitor, StringComparison.OrdinalIgnoreCase))
+                {
+                    known = true;
+                    break;
+                }
+            }
+            if (!known) return Error(422, "invalid_argument", "unknown monitor", "monitor");
+            List<string> options = sf.Test_BindOptions(monitor);
+            List<string> tokens = new List<string>();
+            JsonElement el;
+            if (args.ValueKind == JsonValueKind.Object
+                && args.TryGetProperty("tokens", out el) && el.ValueKind != JsonValueKind.Null)
+            {
+                if (el.ValueKind != JsonValueKind.Array)
+                    return Error(422, "invalid_argument", "tokens must be an array", "tokens");
+                foreach (JsonElement item in el.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                        return Error(422, "invalid_argument", "tokens must be strings", "tokens");
+                    string tok = item.GetString() ?? "";
+                    bool ok = false;
+                    foreach (string o in options)
+                        if (string.Equals(o, tok, StringComparison.OrdinalIgnoreCase)) { tok = o; ok = true; break; }
+                    if (!ok)
+                        return Error(422, "not_in_options",
+                            "token is not an enabled source in the draft", "tokens");
+                    tokens.Add(tok);
+                }
+            }
+            if (!sf.Test_ApplyBind(monitor, tokens))
+                return Error(500, "internal_error", "bind failed", null);
+            List<string> bound = sf.DraftBinding(monitor);
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("monitor", monitor);
+                w.WriteStartArray("options");
+                foreach (string o in options) w.WriteStringValue(o);
+                w.WriteEndArray();
+                w.WriteStartArray("bound");
+                foreach (string b in bound) w.WriteStringValue(b);
+                w.WriteEndArray();
+            }));
+        }
+
+        private static bool ParseSnapshot(JsonElement el, SceneSnapshot baseSnap,
+            out SceneSnapshot snap, out TestError err)
+        {
+            err = null;
+            snap = baseSnap != null ? baseSnap.Clone() : new SceneSnapshot();
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                err = Err(422, "invalid_argument", "snapshot must be an object", "snapshot");
+                return false;
+            }
+            JsonElement v;
+            if (el.TryGetProperty("style", out v))
+            {
+                WallpaperStyle st;
+                int si;
+                if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out si) && si >= 0 && si <= 5)
+                {
+                    st = (WallpaperStyle)si;
+                }
+                else if (v.ValueKind == JsonValueKind.String
+                    && Enum.TryParse<WallpaperStyle>(v.GetString(), true, out st)
+                    && Enum.IsDefined(typeof(WallpaperStyle), st))
+                {
+                }
+                else
+                {
+                    err = Err(422, "invalid_argument", "style must be a known wallpaper style", "snapshot.style");
+                    return false;
+                }
+                snap.Style = st;
+            }
+            if (el.TryGetProperty("intervalMinutes", out v))
+            {
+                int iv;
+                if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out iv)
+                    || iv < 1 || iv > Config.MaxIntervalMinutes)
+                {
+                    err = Err(422, "invalid_argument", "intervalMinutes out of range", "snapshot.intervalMinutes");
+                    return false;
+                }
+                snap.IntervalMinutes = iv;
+            }
+            if (el.TryGetProperty("rotateOrder", out v))
+            {
+                int ro;
+                if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out ro) || ro < 0 || ro > 2)
+                {
+                    err = Err(422, "invalid_argument", "rotateOrder must be 0..2", "snapshot.rotateOrder");
+                    return false;
+                }
+                snap.RotateOrder = ro;
+            }
+            if (el.TryGetProperty("aspectAware", out v))
+            {
+                bool b;
+                if (!TryBoolValue(v, "snapshot.aspectAware", out b, out err)) return false;
+                snap.AspectAware = b;
+            }
+            if (el.TryGetProperty("colorMode", out v))
+            {
+                bool b;
+                if (!TryBoolValue(v, "snapshot.colorMode", out b, out err)) return false;
+                snap.ColorMode = b;
+            }
+            if (el.TryGetProperty("colorSlide", out v))
+            {
+                bool b;
+                if (!TryBoolValue(v, "snapshot.colorSlide", out b, out err)) return false;
+                snap.ColorSlide = b;
+            }
+            if (el.TryGetProperty("colorRhythm", out v))
+            {
+                bool b;
+                if (!TryBoolValue(v, "snapshot.colorRhythm", out b, out err)) return false;
+                snap.ColorRhythm = b;
+            }
+            if (el.TryGetProperty("colorDim", out v))
+            {
+                bool b;
+                if (!TryBoolValue(v, "snapshot.colorDim", out b, out err)) return false;
+                snap.ColorDim = b;
+            }
+            if (el.TryGetProperty("displayMode", out v))
+            {
+                int dm;
+                if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out dm) && dm >= 0 && dm <= 1)
+                    snap.DisplayMode = dm;
+                else if (v.ValueKind == JsonValueKind.String)
+                {
+                    string s = (v.GetString() ?? "").Trim().ToLowerInvariant();
+                    if (s == "shared" || s == "0") snap.DisplayMode = 0;
+                    else if (s == "independent" || s == "1") snap.DisplayMode = 1;
+                    else
+                    {
+                        err = Err(422, "invalid_argument", "displayMode must be shared or independent",
+                            "snapshot.displayMode");
+                        return false;
+                    }
+                }
+                else
+                {
+                    err = Err(422, "invalid_argument", "displayMode must be shared, independent, 0, or 1",
+                        "snapshot.displayMode");
+                    return false;
+                }
+            }
+            if (el.TryGetProperty("displayUpdate", out v))
+            {
+                int du;
+                if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out du) && du >= 0 && du <= 1)
+                    snap.DisplayUpdate = du;
+                else if (v.ValueKind == JsonValueKind.String)
+                {
+                    string s = (v.GetString() ?? "").Trim().ToLowerInvariant();
+                    if (s == "together" || s == "0") snap.DisplayUpdate = 0;
+                    else if (s == "sequential" || s == "1") snap.DisplayUpdate = 1;
+                    else
+                    {
+                        err = Err(422, "invalid_argument", "displayUpdate must be together or sequential",
+                            "snapshot.displayUpdate");
+                        return false;
+                    }
+                }
+                else
+                {
+                    err = Err(422, "invalid_argument", "displayUpdate must be together, sequential, 0, or 1",
+                        "snapshot.displayUpdate");
+                    return false;
+                }
+            }
+            if (el.TryGetProperty("sources", out v))
+            {
+                if (v.ValueKind != JsonValueKind.Array)
+                {
+                    err = Err(422, "invalid_argument", "sources must be an array", "snapshot.sources");
+                    return false;
+                }
+                List<SceneSourceState> list = new List<SceneSourceState>();
+                foreach (JsonElement item in v.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        string key = (item.GetString() ?? "").Trim();
+                        if (key.Length == 0) continue;
+                        list.Add(new SceneSourceState { Key = key, On = true });
+                    }
+                    else if (item.ValueKind == JsonValueKind.Object)
+                    {
+                        JsonElement keyEl;
+                        if (!item.TryGetProperty("key", out keyEl) || keyEl.ValueKind != JsonValueKind.String)
+                        {
+                            err = Err(422, "invalid_argument", "source key must be a string", "snapshot.sources");
+                            return false;
+                        }
+                        bool on = true;
+                        JsonElement onEl;
+                        if (item.TryGetProperty("on", out onEl))
+                        {
+                            if (!TryBoolValue(onEl, "snapshot.sources", out on, out err)) return false;
+                        }
+                        list.Add(new SceneSourceState { Key = keyEl.GetString() ?? "", On = on });
+                    }
+                    else
+                    {
+                        err = Err(422, "invalid_argument", "sources entries must be objects or strings",
+                            "snapshot.sources");
+                        return false;
+                    }
+                }
+                snap.Sources = list;
+            }
+            if (el.TryGetProperty("displaySources", out v))
+            {
+                if (v.ValueKind != JsonValueKind.Array)
+                {
+                    err = Err(422, "invalid_argument", "displaySources must be an array",
+                        "snapshot.displaySources");
+                    return false;
+                }
+                List<SceneMonitorBinding> list = new List<SceneMonitorBinding>();
+                foreach (JsonElement item in v.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                    {
+                        err = Err(422, "invalid_argument", "displaySources entries must be objects",
+                            "snapshot.displaySources");
+                        return false;
+                    }
+                    JsonElement idEl;
+                    if (!item.TryGetProperty("monitorId", out idEl) || idEl.ValueKind != JsonValueKind.String)
+                    {
+                        err = Err(422, "invalid_argument", "monitorId must be a string",
+                            "snapshot.displaySources");
+                        return false;
+                    }
+                    SceneMonitorBinding b = new SceneMonitorBinding { MonitorId = idEl.GetString() ?? "" };
+                    JsonElement srcEl;
+                    if (item.TryGetProperty("sources", out srcEl) && srcEl.ValueKind != JsonValueKind.Null)
+                    {
+                        if (srcEl.ValueKind != JsonValueKind.Array)
+                        {
+                            err = Err(422, "invalid_argument", "sources must be an array",
+                                "snapshot.displaySources");
+                            return false;
+                        }
+                        foreach (JsonElement s in srcEl.EnumerateArray())
+                        {
+                            if (s.ValueKind != JsonValueKind.String)
+                            {
+                                err = Err(422, "invalid_argument", "source tokens must be strings",
+                                    "snapshot.displaySources");
+                                return false;
+                            }
+                            b.Sources.Add(s.GetString() ?? "");
+                        }
+                    }
+                    list.Add(b);
+                }
+                snap.DisplaySources = list;
+            }
+            return true;
+        }
+
+        private static bool ParseTriggers(JsonElement el, SceneTriggers baseTrig,
+            out SceneTriggers trig, out TestError err)
+        {
+            err = null;
+            trig = baseTrig != null ? baseTrig.Clone() : new SceneTriggers();
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                err = Err(422, "invalid_argument", "triggers must be an object", "triggers");
+                return false;
+            }
+            JsonElement v;
+            if (el.TryGetProperty("combine", out v))
+            {
+                if (v.ValueKind != JsonValueKind.String)
+                {
+                    err = Err(422, "invalid_argument", "combine must be a string", "triggers.combine");
+                    return false;
+                }
+                string c = (v.GetString() ?? "").Trim().ToLowerInvariant();
+                if (c != "all" && c != "any")
+                {
+                    err = Err(422, "invalid_argument", "combine must be all or any", "triggers.combine");
+                    return false;
+                }
+                trig.Combine = c;
+            }
+            if (el.TryGetProperty("conditions", out v) && v.ValueKind != JsonValueKind.Null)
+            {
+                if (v.ValueKind != JsonValueKind.Array)
+                {
+                    err = Err(422, "invalid_argument", "conditions must be an array", "triggers.conditions");
+                    return false;
+                }
+                List<SceneCondition> list = new List<SceneCondition>();
+                foreach (JsonElement item in v.EnumerateArray())
+                {
+                    SceneCondition c;
+                    if (!ParseCondition(item, out c, out err)) return false;
+                    list.Add(c);
+                }
+                trig.Conditions = list;
+            }
+            return true;
+        }
+
+        private static bool ParseCondition(JsonElement item, out SceneCondition cond, out TestError err)
+        {
+            cond = null;
+            err = null;
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                err = Err(422, "invalid_argument", "condition must be an object", "triggers.conditions");
+                return false;
+            }
+            JsonElement v;
+            if (!item.TryGetProperty("type", out v) || v.ValueKind != JsonValueKind.String)
+            {
+                err = Err(422, "invalid_argument", "condition type is required", "triggers.conditions");
+                return false;
+            }
+            string type = (v.GetString() ?? "").Trim().ToLowerInvariant();
+            cond = new SceneCondition { Type = type };
+            if (type == "time")
+            {
+                if (item.TryGetProperty("days", out v) && v.ValueKind != JsonValueKind.Null)
+                {
+                    if (v.ValueKind != JsonValueKind.Array)
+                    {
+                        err = Err(422, "invalid_argument", "days must be an array", "triggers.conditions");
+                        return false;
+                    }
+                    foreach (JsonElement d in v.EnumerateArray())
+                    {
+                        if (d.ValueKind != JsonValueKind.String)
+                        {
+                            err = Err(422, "invalid_argument", "days must be strings", "triggers.conditions");
+                            return false;
+                        }
+                        cond.Days.Add(d.GetString() ?? "");
+                    }
+                }
+                if (item.TryGetProperty("start", out v))
+                {
+                    if (v.ValueKind != JsonValueKind.String)
+                    {
+                        err = Err(422, "invalid_argument", "start must be a string", "triggers.conditions");
+                        return false;
+                    }
+                    cond.Start = v.GetString() ?? "";
+                }
+                if (item.TryGetProperty("end", out v))
+                {
+                    if (v.ValueKind != JsonValueKind.String)
+                    {
+                        err = Err(422, "invalid_argument", "end must be a string", "triggers.conditions");
+                        return false;
+                    }
+                    cond.End = v.GetString() ?? "";
+                }
+            }
+            else if (type == "foreground")
+            {
+                if (item.TryGetProperty("exe", out v))
+                {
+                    if (v.ValueKind != JsonValueKind.String)
+                    {
+                        err = Err(422, "invalid_argument", "exe must be a string", "triggers.conditions");
+                        return false;
+                    }
+                    cond.Exe = v.GetString() ?? "";
+                }
+            }
+            else if (type == "power")
+            {
+                if (item.TryGetProperty("state", out v))
+                {
+                    if (v.ValueKind != JsonValueKind.String)
+                    {
+                        err = Err(422, "invalid_argument", "state must be a string", "triggers.conditions");
+                        return false;
+                    }
+                    string s = (v.GetString() ?? "").Trim().ToLowerInvariant();
+                    if (s != "ac" && s != "battery")
+                    {
+                        err = Err(422, "invalid_argument", "state must be ac or battery", "triggers.conditions");
+                        return false;
+                    }
+                    cond.State = s;
+                }
+            }
+            else
+            {
+                err = Err(422, "invalid_argument", "unknown condition type", "triggers.conditions");
+                return false;
+            }
+            return true;
+        }
+
+        private static bool TryBoolValue(JsonElement v, string field, out bool value, out TestError err)
+        {
+            value = false;
+            err = null;
+            if (v.ValueKind != JsonValueKind.True && v.ValueKind != JsonValueKind.False)
+            {
+                err = Err(422, "invalid_argument", "argument must be a boolean: " + field, field);
+                return false;
+            }
+            value = v.GetBoolean();
+            return true;
         }
 
         // ---- argument helpers ---------------------------------------------

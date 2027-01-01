@@ -50,6 +50,8 @@ namespace System.Windows.Forms
             set { tag = value; }
         }
 
+        public string ToolTipText { get; set; } = string.Empty;
+
         public string Name { get; set; }
 
         public event EventHandler Click;
@@ -267,7 +269,13 @@ namespace System.Windows.Forms
         }
 
         // ---- the actual popup window ------------------------------------
-
+        // One popup window per menu level, driven by the root level's single
+        // message loop. Child levels are non-activating popups on the same
+        // thread; opening one only moves keyboard focus, so the root stays
+        // the active window and WM_ACTIVATE(WA_INACTIVE) still means the user
+        // clicked outside the whole menu. Submenus open on hover (short system
+        // style delay), on click and on the Right arrow; Left returns to the
+        // parent level without closing the rest of the menu.
         private sealed class MenuPopup
         {
             private sealed class Row
@@ -285,28 +293,37 @@ namespace System.Windows.Forms
             private const int WM_PAINT = 0x000F;
             private const int WM_ERASEBKGND = 0x0014;
             private const int WM_MOUSEMOVE = 0x0200;
+            private const int WM_MOUSEACTIVATE = 0x0021;
             private const int WM_LBUTTONDOWN = 0x0201;
-            private const int WM_LBUTTONUP = 0x0202;
             private const int WM_RBUTTONDOWN = 0x0204;
-            private const int WM_RBUTTONUP = 0x0205;
             private const int WM_KEYDOWN = 0x0100;
-            private const int WM_CHAR = 0x0102;
+            private const int WM_TIMER = 0x0113;
             private const int VK_RETURN = 0x0D;
             private const int VK_ESCAPE = 0x1B;
+            private const int VK_LEFT = 0x25;
             private const int VK_UP = 0x26;
+            private const int VK_RIGHT = 0x27;
             private const int VK_DOWN = 0x28;
+            private const uint HoverOpenMs = 300;
+            private const uint HoverTimerId = 1;
 
             private readonly List<ToolStripItem> source;
             private readonly List<Row> rows = new List<Row>();
+            private MenuPopup parent;
+            private MenuPopup child;
+            private int childRow = -1;
+            private bool isRoot;
             private IntPtr hwnd;
             private Font font;
             private int width;
             private int height;
             private int hot = -1;
             private int selected = -1;
-            private ToolStripItem chosen;
-            private bool done;
+            private int hoverArmed = -1;
             private int scalePct = 100;
+            private int popupX, popupY;
+            private bool done;
+            private ToolStripItem chosen;
 
             public MenuPopup(List<ToolStripItem> source)
             {
@@ -315,55 +332,106 @@ namespace System.Windows.Forms
 
             public ToolStripItem ShowAt(Point screenLocation)
             {
-                hwnd = ShimRawWindow.Create(
-                    Win32.WS_EX_TOOLWINDOW | Win32.WS_EX_TOPMOST,
-                    unchecked((int)Win32.WS_POPUP),
-                    screenLocation.X, screenLocation.Y, 10, 10, WndProc);
-                if (hwnd == IntPtr.Zero) return null;
-                try
+                isRoot = true;
+                if (!CreateWindow(screenLocation.X, screenLocation.Y)) return null;
+                Win32.SetForegroundWindow(hwnd);
+                Win32.SetFocus(hwnd);
+                Win32.InvalidateRect(hwnd, IntPtr.Zero, false);
+
+                Win32.MSG msg;
+                while (!done && Win32.GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0)
                 {
-                    // Identify our own popup so synthesized callbacks (tests) can find it; harmless to Windows.
-                    int dpi = (int)Win32.GetDpiForWindow(hwnd);
-                    if (dpi <= 0) dpi = 96;
-                    scalePct = dpi;
-                    // The popup is a raw PerMonitorV2 window: rows are measured
-                    // in physical pixels, so the type must be scaled here too.
-                    // A point-sized Font stays at 96 DPI under TextRenderer,
-                    // which left the text tiny inside 2x-tall rows at 200%.
-                    font = new Font("Microsoft YaHei UI", 12f * dpi / 96f,
-                        FontStyle.Regular, GraphicsUnit.Pixel);
-                    MeasureRows();
-
-                    Rectangle wa = Screen.FromPoint(screenLocation).WorkingArea;
-                    int x = screenLocation.X;
-                    int y = screenLocation.Y;
-                    if (x + width > wa.Right) x = wa.Right - width;
-                    if (y + height > wa.Bottom) y = wa.Bottom - height;
-                    if (x < wa.Left) x = wa.Left;
-                    if (y < wa.Top) y = wa.Top;
-
-                    Win32.SetWindowPos(hwnd, new IntPtr(-1), x, y, width, height, SWP_SHOWWINDOW);
-                    Win32.SetForegroundWindow(hwnd);
-                    Win32.SetFocus(hwnd);
-                    Win32.InvalidateRect(hwnd, IntPtr.Zero, false);
-
-                    Win32.MSG msg;
-                    while (Win32.GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0)
-                    {
-                        Win32.TranslateMessage(ref msg);
-                        Win32.DispatchMessageW(ref msg);
-                    }
+                    Win32.TranslateMessage(ref msg);
+                    Win32.DispatchMessageW(ref msg);
                 }
-                finally
-                {
-                    if (hwnd != IntPtr.Zero)
-                    {
-                        try { Win32.DestroyWindow(hwnd); } catch { }
-                        hwnd = IntPtr.Zero;
-                    }
-                    if (font != null) { try { font.Dispose(); } catch { } font = null; }
-                }
+                DestroyTree();
                 return chosen;
+            }
+
+            private bool CreateWindow(int x, int y)
+            {
+                uint ex = Win32.WS_EX_TOOLWINDOW | Win32.WS_EX_TOPMOST;
+                if (parent != null) ex |= Win32.WS_EX_NOACTIVATE;
+                hwnd = ShimRawWindow.Create((int)ex, unchecked((int)Win32.WS_POPUP), x, y, 10, 10, WndProc);
+                if (hwnd == IntPtr.Zero) return false;
+                int dpi = (int)Win32.GetDpiForWindow(hwnd);
+                if (dpi <= 0) dpi = 96;
+                scalePct = dpi;
+                font = new Font("Microsoft YaHei UI", 12f * dpi / 96f, FontStyle.Regular, GraphicsUnit.Pixel);
+                MeasureRows();
+
+                Rectangle wa = Screen.FromPoint(new Point(x, y)).WorkingArea;
+                if (parent != null && x + width > wa.Right) x = parent.popupX - width;
+                if (x + width > wa.Right) x = wa.Right - width;
+                if (x < wa.Left) x = wa.Left;
+                if (y + height > wa.Bottom) y = wa.Bottom - height;
+                if (y < wa.Top) y = wa.Top;
+                popupX = x;
+                popupY = y;
+                Win32.SetWindowPos(hwnd, new IntPtr(-1), x, y, width, height,
+                    parent == null ? (uint)SWP_SHOWWINDOW : ((uint)SWP_SHOWWINDOW | Win32.SWP_NOACTIVATE));
+                return true;
+            }
+
+            private void DestroyTree()
+            {
+                done = true;
+                if (child != null)
+                {
+                    MenuPopup c = child;
+                    child = null;
+                    c.DestroyTree();
+                }
+                if (hwnd != IntPtr.Zero)
+                {
+                    IntPtr h = hwnd;
+                    hwnd = IntPtr.Zero;
+                    Win32.KillTimer(h, new UIntPtr(HoverTimerId));
+                    Win32.DestroyWindow(h);
+                }
+                if (font != null)
+                {
+                    try { font.Dispose(); } catch { }
+                    font = null;
+                }
+            }
+
+            private MenuPopup Root
+            {
+                get
+                {
+                    MenuPopup r = this;
+                    while (r.parent != null) r = r.parent;
+                    return r;
+                }
+            }
+
+            private void ChooseLeaf(ToolStripItem item)
+            {
+                MenuPopup root = Root;
+                if (root.done) return;
+                root.chosen = item;
+                root.DestroyTree();
+            }
+
+            private void CloseAll()
+            {
+                MenuPopup root = Root;
+                if (root.done) return;
+                root.chosen = null;
+                root.DestroyTree();
+            }
+
+            private void CloseChild()
+            {
+                if (child == null) return;
+                MenuPopup c = child;
+                child = null;
+                childRow = -1;
+                hoverArmed = -1;
+                c.DestroyTree();
+                if (!done && hwnd != IntPtr.Zero)
+                    Win32.InvalidateRect(hwnd, IntPtr.Zero, false);
             }
 
             private void MeasureRows()
@@ -371,7 +439,7 @@ namespace System.Windows.Forms
                 int padV = Math.Max(2, scalePct * 4 / 96);
                 int itemH = Math.Max(16, scalePct * 26 / 96);
                 int sepH = Math.Max(5, scalePct * 8 / 96);
-                int textLeft = Math.Max(8, scalePct * 34 / 96);   // check column + left padding
+                int textLeft = Math.Max(8, scalePct * 34 / 96);
                 int rightPad = Math.Max(8, scalePct * 14 / 96);
 
                 int maxText = 0;
@@ -418,12 +486,85 @@ namespace System.Windows.Forms
                 if (hwnd != IntPtr.Zero) Win32.InvalidateRect(hwnd, IntPtr.Zero, false);
             }
 
-            private void CloseWith(ToolStripItem item)
+            private static bool HasSub(ToolStripItem it)
             {
-                if (done) return;
-                done = true;
-                chosen = item;
-                if (hwnd != IntPtr.Zero) Win32.DestroyWindow(hwnd);
+                ToolStripMenuItem mi = it as ToolStripMenuItem;
+                return mi != null && mi.HasDropDownItems;
+            }
+
+            private void UpdateHoverTimer(int r)
+            {
+                bool want = r >= 0 && r < rows.Count && !rows[r].Separator && rows[r].Item.Enabled
+                    && HasSub(rows[r].Item) && child == null;
+                int target = want ? r : -1;
+                if (target == hoverArmed) return;
+                hoverArmed = target;
+                if (hwnd == IntPtr.Zero) return;
+                if (target >= 0) Win32.SetTimer(hwnd, new UIntPtr(HoverTimerId), HoverOpenMs, IntPtr.Zero);
+                else Win32.KillTimer(hwnd, new UIntPtr(HoverTimerId));
+            }
+
+            private void OpenSubmenu(int r)
+            {
+                if (r < 0 || r >= rows.Count) return;
+                Row row = rows[r];
+                if (row.Separator || !row.Item.Enabled || !HasSub(row.Item)) return;
+                ToolStripMenuItem mi = row.Item as ToolStripMenuItem;
+                if (mi == null) return;
+                List<ToolStripItem> sub = new List<ToolStripItem>();
+                foreach (ToolStripItem it in mi.DropDownItems)
+                {
+                    if (it != null && it.Visible) sub.Add(it);
+                }
+                if (sub.Count == 0) return;
+                if (hwnd != IntPtr.Zero) Win32.KillTimer(hwnd, new UIntPtr(HoverTimerId));
+                hoverArmed = -1;
+                if (child != null) CloseChild();
+                MenuPopup c = new MenuPopup(sub);
+                c.parent = this;
+                if (!c.CreateWindow(popupX + width, popupY + row.Top))
+                {
+                    c.DestroyTree();
+                    return;
+                }
+                child = c;
+                childRow = r;
+            }
+
+            private MenuPopup Deepest()
+            {
+                MenuPopup r = this;
+                while (r.child != null) r = r.child;
+                return r;
+            }
+
+            // Keyboard focus stays on the root popup (so the root never loses
+            // activation); the deepest open level is the one that reacts.
+            private IntPtr HandleKey(int vk)
+            {
+                if (vk == VK_DOWN) { MoveSelection(1); return IntPtr.Zero; }
+                if (vk == VK_UP) { MoveSelection(-1); return IntPtr.Zero; }
+                if (vk == VK_RIGHT || vk == VK_RETURN)
+                {
+                    if (selected >= 0 && selected < rows.Count && rows[selected].Item.Enabled)
+                    {
+                        if (HasSub(rows[selected].Item)) OpenSubmenu(selected);
+                        else if (vk == VK_RETURN) ChooseLeaf(rows[selected].Item);
+                    }
+                    return IntPtr.Zero;
+                }
+                if (vk == VK_LEFT)
+                {
+                    if (parent != null) parent.CloseChild();
+                    return IntPtr.Zero;
+                }
+                if (vk == VK_ESCAPE)
+                {
+                    if (parent != null) parent.CloseChild();
+                    else CloseAll();
+                    return IntPtr.Zero;
+                }
+                return IntPtr.Zero;
             }
 
             private void MoveSelection(int dir)
@@ -452,6 +593,11 @@ namespace System.Windows.Forms
                         return IntPtr.Zero;
                     case WM_ERASEBKGND:
                         return new IntPtr(1);
+                    case WM_MOUSEACTIVATE:
+                        // Clicking a submenu must not activate it (or deactivate
+                        // the root popup, which would close the whole menu).
+                        if (!isRoot) return (IntPtr)Win32.MA_NOACTIVATE;
+                        return Win32.DefWindowProcW(hwndIn, msg, wParam, lParam);
                     case WM_MOUSEMOVE:
                         {
                             int x = unchecked((short)((long)lParam & 0xFFFF));
@@ -459,52 +605,67 @@ namespace System.Windows.Forms
                             int r = RowAt(x, y);
                             if (r >= 0 && rows[r].Separator) r = -1;
                             if (r >= 0 && !rows[r].Item.Enabled) r = -1;
+                            // Hovering the row that owns the open submenu keeps it;
+                            // moving to another row (or a non-row area) closes it.
+                            if (child != null && r != childRow) CloseChild();
+                            selected = -1;
                             SetHot(r);
+                            UpdateHoverTimer(r);
                             return IntPtr.Zero;
                         }
+                    case WM_TIMER:
+                        if ((long)wParam == HoverTimerId)
+                        {
+                            hoverArmed = -1;
+                            Win32.KillTimer(hwndIn, new UIntPtr(HoverTimerId));
+                            Win32.POINT pt;
+                            if (Win32.GetCursorPos(out pt))
+                            {
+                                Win32.ScreenToClient(hwndIn, ref pt);
+                                int r = RowAt(pt.X, pt.Y);
+                                if (r >= 0 && r == hot && !rows[r].Separator && rows[r].Item.Enabled
+                                    && HasSub(rows[r].Item) && child == null)
+                                    OpenSubmenu(r);
+                            }
+                        }
+                        return IntPtr.Zero;
                     case WM_LBUTTONDOWN:
                         {
                             int x = unchecked((short)((long)lParam & 0xFFFF));
                             int y = unchecked((short)(((long)lParam >> 16) & 0xFFFF));
+                            if (child != null) CloseChild();
                             int r = RowAt(x, y);
                             if (r >= 0 && !rows[r].Separator && rows[r].Item.Enabled)
                             {
-                                CloseWith(rows[r].Item);
+                                if (HasSub(rows[r].Item)) OpenSubmenu(r);
+                                else ChooseLeaf(rows[r].Item);
                             }
                             else if (r < 0)
                             {
-                                CloseWith(null);
+                                CloseAll();
                             }
                             return IntPtr.Zero;
                         }
                     case WM_RBUTTONDOWN:
-                        CloseWith(null);
+                        CloseAll();
                         return IntPtr.Zero;
                     case WM_KEYDOWN:
-                            int vk = (int)((long)wParam & 0xFFFF);
                         {
-                            if (vk == VK_DOWN) { MoveSelection(1); return IntPtr.Zero; }
-                            if (vk == VK_UP) { MoveSelection(-1); return IntPtr.Zero; }
-                            if (vk == VK_RETURN)
-                            {
-                                if (selected >= 0 && selected < rows.Count && rows[selected].Item.Enabled) CloseWith(rows[selected].Item);
-                                return IntPtr.Zero;
-                            }
-                            if (vk == VK_ESCAPE) { CloseWith(null); return IntPtr.Zero; }
-                            return IntPtr.Zero;
+                            int vk = (int)((long)wParam & 0xFFFF);
+                            MenuPopup top = Deepest();
+                            return top != this ? top.HandleKey(vk) : HandleKey(vk);
                         }
                     case WM_ACTIVATE:
-                        {
-                            int what = (int)((long)wParam & 0xFFFF);
-                            if (what == 0) CloseWith(null);   // WA_INACTIVE
-                            return IntPtr.Zero;
-                        }
+                        // Destroying the menu itself sends WA_INACTIVE as the
+                        // foreground moves away; only a real outside click closes it.
+                        if (isRoot && !done && ((int)((long)wParam & 0xFFFF) == 0))
+                            CloseAll();
+                        return IntPtr.Zero;
                     case WM_CLOSE:
-                        CloseWith(null);
+                        CloseAll();
                         return IntPtr.Zero;
                     case WM_DESTROY:
                         ShimRawWindow.Release(hwndIn);
-                        Win32.PostQuitMessage(0);
                         return IntPtr.Zero;
                     default:
                         return Win32.DefWindowProcW(hwndIn, msg, wParam, lParam);
@@ -553,9 +714,25 @@ namespace System.Windows.Forms
                                 using (SolidBrush cb = new SolidBrush(ac)) g.FillEllipse(cb, cx, cy, d, d);
                             }
                             Color c = r.Item.Enabled ? fore : disabled;
+                            int subW = HasSub(r.Item) ? Math.Max(8, scalePct * 14 / 96) : 0;
                             TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
                             TextRenderer.DrawText(g, r.Item.Text ?? string.Empty, font,
-                                new Rectangle(textLeft, r.Top, width - textLeft - rightPad, r.Height), c, flags);
+                                new Rectangle(textLeft, r.Top, width - textLeft - rightPad - subW, r.Height), c, flags);
+                            if (HasSub(r.Item))
+                            {
+                                float cx = width - rightPad - Math.Max(3, scalePct * 4 / 96);
+                                float cy = r.Top + r.Height / 2f;
+                                float d = Math.Max(3, scalePct * 3.5f / 96);
+                                using (Pen sp = new Pen(c, Math.Max(1f, scalePct * 1.4f / 96)))
+                                {
+                                    sp.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                                    sp.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                                    g.DrawLines(sp, new PointF[] {
+                                        new PointF(cx - d * 0.5f, cy - d),
+                                        new PointF(cx + d * 0.5f, cy),
+                                        new PointF(cx - d * 0.5f, cy + d) });
+                                }
+                            }
                         }
 
                         using (Pen border = new Pen(sep)) g.DrawRectangle(border, 0, 0, width - 1, height - 1);
@@ -567,6 +744,7 @@ namespace System.Windows.Forms
                 }
             }
         }
+
     }
 
     // ---------------------------------------------------------------------

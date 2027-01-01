@@ -310,10 +310,21 @@ namespace System.Windows.Forms
         private const int WM_RBUTTONDBLCLK = 0x0206;
         private const int WM_MOUSEWHEEL = 0x020A;
 
+        private const int WM_CUT = 0x0300;
+        private const int WM_COPY = 0x0301;
+        private const int WM_PASTE = 0x0302;
+        private const int EM_SETSEL = 0x00B1;
+        private const int EM_GETSEL = 0x00B0;
+        private const int EM_UNDO = 0x00C7;
+        private const int EM_CANUNDO = 0x00C6;
         private const int EN_CHANGE = 0x0300;
         private const int EM_SETBKGNDCOLOR = 0x0443;
         private const int EM_LIMITTEXT = 0x00C5;
         private const int WM_SETFONT = 0x0030;
+        private const int VK_SHIFT = 0x10;
+        private const int VK_CONTROL = 0x11;
+        private const int VK_MENU = 0x12;
+        private const int VK_APPS = 0x5D;
         private const int WS_BORDER = 0x00800000;
         private const int ES_AUTOHSCROLL = 0x0080;
         private const int ES_MULTILINE = 0x0004;
@@ -392,9 +403,19 @@ namespace System.Windows.Forms
             }
             set
             {
-                base.Text = value;
-                if (IsHandleCreated) Win32.SetWindowTextW(Handle, value ?? string.Empty);
+                string v = value ?? string.Empty;
+                // WM_SETTEXT ignores EM_LIMITTEXT, so enforce the limit here too
+                // (programmatic fills and UIA SetValue take the same path).
+                if (maxLength > 0 && v.Length > maxLength) v = v.Substring(0, maxLength);
+                base.Text = v;
+                if (IsHandleCreated) Win32.SetWindowTextW(Handle, v);
             }
+        }
+
+        public void SelectAll()
+        {
+            if (IsHandleCreated)
+                Win32.SendMessageW(Handle, EM_SETSEL, IntPtr.Zero, new IntPtr(-1));
         }
 
         protected override CreateParams CreateParams
@@ -421,13 +442,13 @@ namespace System.Windows.Forms
         private void ApplyFont()
         {
             Font f = Font;
-            if (f != null && Handle != IntPtr.Zero)
+            if (f != null && IsHandleCreated)
                 Win32.SendMessageW(Handle, WM_SETFONT, f.ToHfont(), new IntPtr(1));
         }
 
         private void ApplyBackColor()
         {
-            if (Handle == IntPtr.Zero) return;
+            if (!IsHandleCreated) return;
             Color c = BackColor;
             if (c.IsEmpty) return;
             Win32.SendMessageW(Handle, EM_SETBKGNDCOLOR, IntPtr.Zero, (IntPtr)(long)ToColorRef(c));
@@ -436,7 +457,7 @@ namespace System.Windows.Forms
 
         private void ApplyMaxLength()
         {
-            if (Handle != IntPtr.Zero) Win32.SendMessageW(Handle, EM_LIMITTEXT, (IntPtr)maxLength, IntPtr.Zero);
+            if (IsHandleCreated) Win32.SendMessageW(Handle, EM_LIMITTEXT, (IntPtr)maxLength, IntPtr.Zero);
         }
 
         protected override void OnFontChanged(EventArgs e)
@@ -472,13 +493,119 @@ namespace System.Windows.Forms
             return brush;
         }
 
+        private bool HasSelection()
+        {
+            if (!IsHandleCreated) return false;
+            long r = (long)Win32.SendMessageW(Handle, EM_GETSEL, IntPtr.Zero, IntPtr.Zero);
+            int start = (int)(r & 0xFFFF);
+            int end = (int)((r >> 16) & 0xFFFF);
+            return start != end;
+        }
+
+        private bool HasUndo()
+        {
+            if (!IsHandleCreated) return false;
+            return Win32.SendMessageW(Handle, EM_CANUNDO, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero;
+        }
+
+        // Standard edit context menu (the classic EDIT has none of its own;
+        // every real text field offers Cut/Copy/Paste/Select all on right click).
+        private void ShowEditMenu()
+        {
+            if (!IsHandleCreated) return;
+            ContextMenuStrip menu = new ContextMenuStrip();
+            bool sel = HasSelection();
+            bool canEdit = Enabled && !ReadOnly;
+            ToolStripMenuItem undo = menu.Items.Add(WallpaperChanger.Loc.T("edit.undo"));
+            undo.Enabled = canEdit && HasUndo();
+            undo.Click += delegate { Win32.SendMessageW(Handle, EM_UNDO, IntPtr.Zero, IntPtr.Zero); };
+            menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem cut = menu.Items.Add(WallpaperChanger.Loc.T("edit.cut"));
+            cut.Enabled = canEdit && sel;
+            cut.Click += delegate { Win32.SendMessageW(Handle, WM_CUT, IntPtr.Zero, IntPtr.Zero); };
+            ToolStripMenuItem copy = menu.Items.Add(WallpaperChanger.Loc.T("edit.copy"));
+            copy.Enabled = sel;
+            copy.Click += delegate { Win32.SendMessageW(Handle, WM_COPY, IntPtr.Zero, IntPtr.Zero); };
+            ToolStripMenuItem paste = menu.Items.Add(WallpaperChanger.Loc.T("edit.paste"));
+            paste.Enabled = canEdit && Win32.IsClipboardFormatAvailable(13);
+            paste.Click += delegate { Win32.SendMessageW(Handle, WM_PASTE, IntPtr.Zero, IntPtr.Zero); };
+            menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem all = menu.Items.Add(WallpaperChanger.Loc.T("edit.selectAll"));
+            all.Enabled = Enabled;
+            all.Click += delegate { Win32.SendMessageW(Handle, EM_SETSEL, IntPtr.Zero, new IntPtr(-1)); };
+            Win32.POINT p;
+            if (Win32.GetCursorPos(out p)) menu.Show(new Point(p.X, p.Y));
+            menu.Dispose();
+        }
+
         protected override void WndProc(ref Message m)
         {
             int msg = m.Msg;
 
+            // A single-line EDIT eats Enter, Escape and Tab before the shim's
+            // dialog-key chain sees them. Route those three keys through the
+            // normal Control keyboard path so forms can handle them. The
+            // clipboard chords are dispatched here explicitly: the classic
+            // EDIT only handles some of them, never Select All, and never
+            // opens a context menu on its own.
+            if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+            {
+                int vk = (int)(m.WParam.ToInt64() & 0xFFFF);
+                bool ctrl = (Win32.GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                bool alt = (Win32.GetKeyState(VK_MENU) & 0x8000) != 0;
+                bool shift = (Win32.GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                // Classic EDIT handles Ctrl+C/X/V/Z itself in WM_CHAR; only
+                // Select All (Ctrl+A) is missing from the native accelerator set.
+                if (ctrl && !alt && vk == 0x41)
+                {
+                    Win32.SendMessageW(Handle, EM_SETSEL, IntPtr.Zero, new IntPtr(-1));
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+                if (vk == VK_APPS || (vk == 0x79 && shift))
+                {
+                    ShowEditMenu();
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+                // Single-line EDIT eats Enter, Escape and Tab before the shim's
+                // dialog-key chain sees them. Route those keys through the normal
+                // Control keyboard path so forms can handle them. Everything else
+                // (Backspace, Delete, arrows, Ctrl+C/X/V/Z) stays with the EDIT.
+                if (vk == 0x1B || vk == 0x09 || (vk == 0x0D && !multiline))
+                {
+                    base.WndProc(ref m);
+                    return;
+                }
+            }
+            if (msg == WM_CHAR)
+            {
+                int ch = (int)(m.WParam.ToInt64() & 0xFFFF);
+                // The native EDIT handles Backspace (0x08) and the clipboard/undo
+                // accelerators (0x03/0x16/0x18/0x1A) itself; those must pass through.
+                // Single-line fields also must not receive dialog keys as text;
+                // Ctrl+A was already consumed in WM_KEYDOWN, so drop its residual
+                // 0x01 char, other control characters and DEL.
+                bool pass = ch >= 0x20 && ch != 0x7F;
+                if (ch == 0x08 || ch == 0x03 || ch == 0x16 || ch == 0x18 || ch == 0x1A) pass = true;
+                if (multiline && ch == 0x0D) pass = true;
+                if (!pass)
+                {
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+            }
+            if (msg == WM_RBUTTONUP)
+            {
+                if (Enabled && CanFocus) Focus();
+                ShowEditMenu();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
             if (msg == WM_CTLCOLOREDIT)
             {
-                IntPtr hdc = m.LParam;
+                IntPtr hdc = m.WParam;
                 Color fore = ForeColor; if (fore.IsEmpty) fore = SystemColors.WindowText;
                 Color back = BackColor; if (back.IsEmpty) back = SystemColors.Window;
                 ShimGdi.SetTextColor(hdc, ToColorRef(fore));

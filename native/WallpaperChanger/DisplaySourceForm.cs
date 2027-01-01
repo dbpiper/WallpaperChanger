@@ -10,6 +10,24 @@ namespace WallpaperChanger
     // sources; each toggle binds/unbinds immediately (no OK needed, 完成 only
     // closes). Ticking nothing means "follow the global pool": every enabled
     // source, which is how the app behaved before this binding existed.
+    internal sealed class DisplaySourceOption
+    {
+        public string Token = "";
+        public string Title = "";
+        public string Description = "";
+    }
+
+    // Everything the picker needs to show and apply a monitor binding. The
+    // display page builds one against Config (writes back and saves); the
+    // scene form builds one against its snapshot draft (only updates draft).
+    internal sealed class DisplaySourceContext
+    {
+        public string MonitorLabel = "";
+        public List<DisplaySourceOption> Options = new List<DisplaySourceOption>();
+        public List<string> Bound = new List<string>();
+        public Action<List<string>> Apply;
+    }
+
     internal sealed class DisplaySourceForm : Form, IThemed
     {
         private const int DesignW = 520;
@@ -17,9 +35,7 @@ namespace WallpaperChanger
         private const int RowGap = 8;
         private const int MaxVisibleRows = 6;
 
-        private readonly string monitorId;
-        private readonly string monitorLabel;
-        private readonly Action changed;
+        private readonly DisplaySourceContext context;
         private readonly List<string> tokens = new List<string>();
         private readonly List<CloudPickRow> rows = new List<CloudPickRow>();
 
@@ -35,10 +51,47 @@ namespace WallpaperChanger
         private int scrollOffset;
 
         public DisplaySourceForm(string monitorId, string monitorLabel, Action changed)
+            : this(BuildConfigContext(monitorId, monitorLabel, changed))
         {
-            this.monitorId = monitorId ?? "";
-            this.monitorLabel = monitorLabel ?? "";
-            this.changed = changed;
+        }
+
+        internal static DisplaySourceContext BuildConfigContext(string monitorId,
+            string monitorLabel, Action changed)
+        {
+            DisplaySourceContext ctx = new DisplaySourceContext();
+            ctx.MonitorLabel = monitorLabel ?? "";
+            ctx.Bound = Config.GetMonitorSources(monitorId ?? "");
+            foreach (string folder in Config.EnabledFolders())
+            {
+                ctx.Options.Add(new DisplaySourceOption
+                {
+                    Token = folder,
+                    Title = MainForm.SourceName(folder),
+                    Description = ""
+                });
+            }
+            foreach (CloudSourceConfig cs in Config.CloudSources)
+            {
+                if (cs == null || !cs.Enabled || string.IsNullOrEmpty(cs.Id)) continue;
+                ctx.Options.Add(new DisplaySourceOption
+                {
+                    Token = Config.CloudBindingToken(cs.Id),
+                    Title = cs.DisplayName(),
+                    Description = CloudRowDescription(cs)
+                });
+            }
+            string mid = monitorId ?? "";
+            ctx.Apply = delegate (List<string> selected)
+            {
+                Config.SetMonitorSources(mid, selected);
+                if (Config.Save() && changed != null) changed();
+            };
+            return ctx;
+        }
+
+        internal DisplaySourceForm(DisplaySourceContext context)
+        {
+            this.context = context ?? new DisplaySourceContext();
             Text = Loc.T("disp.bind.title");
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -94,11 +147,12 @@ namespace WallpaperChanger
         private void BuildUi()
         {
             lblTitle = MakeLabel(LabelStyle.BodyBold, false, false);
-            lblTitle.Text = Loc.F("disp.bind.form.title", monitorLabel);
+            lblTitle.Text = Loc.F("disp.bind.form.title", context.MonitorLabel);
             Controls.Add(lblTitle);
 
             lblNote = MakeLabel(LabelStyle.CardNote, true, true);
             Controls.Add(lblNote);
+            FocusWindowDrag.Attach(this, this, lblTitle, lblNote);
 
             ruleTop = new Rule();
             Controls.Add(ruleTop);
@@ -109,46 +163,44 @@ namespace WallpaperChanger
             btnDone.Kind = BtnKind.Primary;
             btnDone.Text = Loc.T("disp.bind.form.done");
             btnDone.Click += delegate { Close(); };
+            btnDone.KeyDown += delegate (object sender, KeyEventArgs ke)
+            {
+                if (ke.KeyCode == Keys.Up || ke.KeyCode == Keys.Down)
+                {
+                    MoveFocus(ke.KeyCode == Keys.Down ? 1 : -1);
+                    ke.Handled = true;
+                }
+            };
             Controls.Add(btnDone);
 
-            List<string> bound = Config.GetMonitorSources(monitorId);
-            tokens.AddRange(Config.EnabledFolders());
-            foreach (string folder in tokens)
+            List<string> bound = context.Bound ?? new List<string>();
+            foreach (DisplaySourceOption opt in context.Options)
             {
-                CloudPickRow row = new CloudPickRow(MainForm.SourceName(folder), folder, "");
+                if (opt == null || string.IsNullOrEmpty(opt.Token)) continue;
+                CloudPickRow row = new CloudPickRow(opt.Title, opt.Description, "");
                 row.ShowCheck = true;
-                row.Checked = Contains(bound, folder);
+                row.Checked = Contains(bound, opt.Token);
                 row.Activated += delegate
                 {
                     row.Checked = !row.Checked;
                     ApplySelection();
                 };
-                rows.Add(row);
-                Controls.Add(row);
-            }
-            // Enabled cloud subscriptions follow the local folders, matching
-            // the order of the Sources page. Their binding token is
-            // "cloud:<subscription id>" so it cannot be confused with a folder.
-            foreach (CloudSourceConfig cs in Config.CloudSources)
-            {
-                if (cs == null || !cs.Enabled || string.IsNullOrEmpty(cs.Id)) continue;
-                string token = Config.CloudBindingToken(cs.Id);
-                CloudPickRow row = new CloudPickRow(cs.DisplayName(), CloudRowDescription(cs), "");
-                row.ShowCheck = true;
-                row.Checked = Contains(bound, token);
-                row.Activated += delegate
+                row.KeyDown += delegate (object sender, KeyEventArgs ke)
                 {
-                    row.Checked = !row.Checked;
-                    ApplySelection();
+                    if (ke.KeyCode == Keys.Up || ke.KeyCode == Keys.Down)
+                    {
+                        MoveFocus(ke.KeyCode == Keys.Down ? 1 : -1);
+                        ke.Handled = true;
+                    }
                 };
-                tokens.Add(token);
+                tokens.Add(opt.Token);
                 rows.Add(row);
                 Controls.Add(row);
             }
             lblNote.Text = Loc.T(rows.Count == 0 ? "disp.bind.empty" : "disp.bind.form.note");
         }
 
-        private static string CloudRowDescription(CloudSourceConfig cs)
+        internal static string CloudRowDescription(CloudSourceConfig cs)
         {
             List<string> labels = new List<string>();
             string tags = CloudTopics.Normalize(cs.Tags);
@@ -184,13 +236,13 @@ namespace WallpaperChanger
             {
                 if (rows[i].Checked) selected.Add(tokens[i]);
             }
-            foreach (string old in Config.GetMonitorSources(monitorId))
+            List<string> bound = context.Bound ?? new List<string>();
+            foreach (string old in bound)
             {
+                if (old == null) continue;
                 if (!Contains(tokens, old) && !Contains(selected, old)) selected.Add(old);
             }
-            Config.SetMonitorSources(monitorId, selected);
-            Config.Save();
-            if (changed != null) changed();
+            if (context.Apply != null) context.Apply(selected);
         }
 
         protected override void OnLoad(EventArgs e)
@@ -210,6 +262,15 @@ namespace WallpaperChanger
         {
             base.OnShown(e);
             Activate();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (rows[i].Visible && rows[i].Enabled && rows[i].CanFocus)
+                {
+                    rows[i].Focus();
+                    return;
+                }
+            }
+            if (btnDone != null && btnDone.CanFocus) btnDone.Focus();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -281,7 +342,7 @@ namespace WallpaperChanger
             List<Control> order = new List<Control>();
             for (int i = 0; i < rows.Count; i++)
             {
-                if (rows[i].Visible && rows[i].Enabled) order.Add(rows[i]);
+                if (rows[i].Enabled) order.Add(rows[i]);
             }
             if (btnDone.Visible && btnDone.Enabled) order.Add(btnDone);
             if (order.Count == 0) return;
@@ -292,7 +353,25 @@ namespace WallpaperChanger
             }
             int next = at < 0 ? (step < 0 ? order.Count - 1 : 0)
                 : (at + step + order.Count) % order.Count;
-            order[next].Focus();
+            Control target = order[next];
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (!object.ReferenceEquals(rows[i], target)) continue;
+                EnsureRowVisible(i);
+                break;
+            }
+            target.Focus();
+        }
+
+        private void EnsureRowVisible(int index)
+        {
+            if (index < 0 || index >= rows.Count) return;
+            if (rows.Count <= visibleRows) return;
+            if (index < scrollOffset) scrollOffset = index;
+            else if (index >= scrollOffset + visibleRows) scrollOffset = index - visibleRows + 1;
+            if (scrollOffset < 0) scrollOffset = 0;
+            if (scrollOffset > rows.Count - visibleRows) scrollOffset = rows.Count - visibleRows;
+            LayoutRows();
         }
 
         private void LayoutUi()

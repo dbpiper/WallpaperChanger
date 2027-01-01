@@ -84,6 +84,10 @@ namespace WallpaperChanger
                 {
                     File.WriteAllText(iniPath, BaselineIni(), new UTF8Encoding(false));
                 }
+                if (opt.SeedScenes != null)
+                {
+                    File.Copy(opt.SeedScenes, Path.Combine(sandboxDir, "scenes.json"), false);
+                }
 
                 Config.Load();
                 Loc.Init();
@@ -276,6 +280,21 @@ namespace WallpaperChanger
             return new TestSession(sandboxDir, opt.FixturesDir, dryRun);
         }
 
+        private static bool SeedFileOk(string path)
+        {
+            if (path == null) return true;
+            if (!File.Exists(path)) return false;
+            if (TestPaths.HasReparsePoint(path)) return false;
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (fi.Length > MaxSeedBytes) return false;
+                if ((fi.Attributes & FileAttributes.Directory) != 0) return false;
+            }
+            catch { return false; }
+            return true;
+        }
+
         private static bool CheckPreconditions(TestOptions opt)
         {
             if (string.IsNullOrEmpty(opt.ReadyFile)) return false;
@@ -292,18 +311,8 @@ namespace WallpaperChanger
             catch { return false; }
             if (TestPaths.HasReparsePoint(sandboxRoot)) return false;
 
-            if (opt.SeedIni != null)
-            {
-                if (!File.Exists(opt.SeedIni)) return false;
-                if (TestPaths.HasReparsePoint(opt.SeedIni)) return false;
-                try
-                {
-                    FileInfo fi = new FileInfo(opt.SeedIni);
-                    if (fi.Length > MaxSeedBytes) return false;
-                    if ((fi.Attributes & FileAttributes.Directory) != 0) return false;
-                }
-                catch { return false; }
-            }
+            if (!SeedFileOk(opt.SeedIni)) return false;
+            if (!SeedFileOk(opt.SeedScenes)) return false;
             if (opt.FixturesDir != null)
             {
                 if (!Directory.Exists(opt.FixturesDir)) return false;

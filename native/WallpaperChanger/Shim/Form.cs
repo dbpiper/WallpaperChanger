@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.InteropServices;
 
@@ -314,11 +315,19 @@ namespace System.Windows.Forms
         private static bool modalScrimRegistered;
         private static Win32.WndProcDelegate modalScrimProc;
         private static IntPtr modalScrimBrush;
+        private static readonly Dictionary<IntPtr, Form> modalScrimOwners = new Dictionary<IntPtr, Form>();
+        private bool scrimDragging;
+        private Win32.POINT scrimDragOrigin;
+        private Win32.RECT scrimDragRect;
+
+        // Design-pixel height of the owner's top drag band that the modal scrim
+        // still lets the user drag the owner by; -1 = standard title bar height.
+        public int ModalDragBandDesign { get; set; } = -1;
 
         private static void EnsureModalScrimClass()
         {
             if (modalScrimRegistered) return;
-            modalScrimProc = new Win32.WndProcDelegate(Win32.DefWindowProcW);
+            modalScrimProc = new Win32.WndProcDelegate(ModalScrimProc);
             modalScrimBrush = Win32.CreateSolidBrush(0);
             Win32.WNDCLASSEXW wc = new Win32.WNDCLASSEXW();
             wc.cbSize = (uint)Marshal.SizeOf(typeof(Win32.WNDCLASSEXW));
@@ -344,12 +353,15 @@ namespace System.Windows.Forms
             if (Win32.GetWindowRect(handle, out r))
             {
                 modalScrim = Win32.CreateWindowExW(
-                    Win32.WS_EX_LAYERED | Win32.WS_EX_TRANSPARENT | Win32.WS_EX_NOACTIVATE | Win32.WS_EX_TOOLWINDOW,
+                    Win32.WS_EX_LAYERED | Win32.WS_EX_NOACTIVATE | Win32.WS_EX_TOOLWINDOW,
                     ModalScrimClassName, "", Win32.WS_POPUP | Win32.WS_VISIBLE,
                     r.Left, r.Top, Math.Max(1, r.Right - r.Left), Math.Max(1, r.Bottom - r.Top),
                     handle, IntPtr.Zero, Win32.GetModuleHandleW(null), IntPtr.Zero);
                 if (modalScrim != IntPtr.Zero)
+                {
                     Win32.SetLayeredWindowAttributes(modalScrim, 0, ModalScrimAlpha, Win32.LWA_ALPHA);
+                    modalScrimOwners[modalScrim] = this;
+                }
             }
             modalBoundsHook = delegate { UpdateModalScrim(); };
             LocationChanged += modalBoundsHook;
@@ -403,8 +415,10 @@ namespace System.Windows.Forms
                 VisibleChanged -= modalBoundsHook;
                 modalBoundsHook = null;
             }
+            scrimDragging = false;
             if (modalScrim != IntPtr.Zero)
             {
+                modalScrimOwners.Remove(modalScrim);
                 Win32.DestroyWindow(modalScrim);
                 modalScrim = IntPtr.Zero;
             }
@@ -417,6 +431,85 @@ namespace System.Windows.Forms
                         0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
                 }
             }
+        }
+
+        // The scrim swallows every click meant for the disabled owner, except a
+        // press inside the owner's top drag band, which moves the owner while the
+        // modal stays active (the owner itself must stay Enabled=false).
+        private static IntPtr ModalScrimProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+        {
+            Form owner;
+            if (modalScrimOwners.TryGetValue(hwnd, out owner) && owner != null && !owner.IsDisposed)
+            {
+                switch (msg)
+                {
+                    case Win32.WM_MOUSEACTIVATE:
+                        return (IntPtr)Win32.MA_NOACTIVATE;
+                    case Win32.WM_LBUTTONDOWN:
+                        owner.BeginScrimDrag(hwnd, lParam);
+                        return IntPtr.Zero;
+                    case Win32.WM_MOUSEMOVE:
+                        if (owner.scrimDragging) { owner.MoveScrimDrag(); return IntPtr.Zero; }
+                        break;
+                    case Win32.WM_LBUTTONUP:
+                        if (owner.scrimDragging) { owner.EndScrimDrag(); return IntPtr.Zero; }
+                        break;
+                    case Win32.WM_CAPTURECHANGED:
+                        owner.scrimDragging = false;
+                        break;
+                    case Win32.WM_LBUTTONDBLCLK:
+                    case Win32.WM_RBUTTONDOWN:
+                    case Win32.WM_RBUTTONUP:
+                    case Win32.WM_MBUTTONDOWN:
+                        return IntPtr.Zero;
+                }
+            }
+            return Win32.DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+
+        private void BeginScrimDrag(IntPtr scrim, IntPtr lParam)
+        {
+            if (!IsHandleCreated) return;
+            int x = unchecked((short)((long)lParam & 0xFFFF));
+            int y = unchecked((short)(((long)lParam >> 16) & 0xFFFF));
+            Win32.POINT pt;
+            pt.X = x;
+            pt.Y = y;
+            Win32.ClientToScreen(scrim, ref pt);
+            Win32.ScreenToClient(handle, ref pt);
+            int bandDesign = ModalDragBandDesign >= 0 ? ModalDragBandDesign : WallpaperChanger.Theme.TitleBarH;
+            int band = (int)Math.Round(bandDesign * (DeviceDpi / 96.0));
+            if (pt.X < 0 || pt.X > ClientSize.Width || pt.Y < 0 || pt.Y > band) return;
+            Win32.POINT cur;
+            if (!Win32.GetCursorPos(out cur)) return;
+            Win32.RECT r;
+            if (!Win32.GetWindowRect(handle, out r)) return;
+            scrimDragging = true;
+            scrimDragOrigin = cur;
+            scrimDragRect = r;
+            Win32.SetCapture(scrim);
+        }
+
+        private void MoveScrimDrag()
+        {
+            Win32.POINT cur;
+            if (!Win32.GetCursorPos(out cur)) return;
+            int w = Math.Max(1, scrimDragRect.Right - scrimDragRect.Left);
+            int h = Math.Max(1, scrimDragRect.Bottom - scrimDragRect.Top);
+            int nx = scrimDragRect.Left + (cur.X - scrimDragOrigin.X);
+            int ny = scrimDragRect.Top + (cur.Y - scrimDragOrigin.Y);
+            Win32.SetWindowPos(handle, IntPtr.Zero, nx, ny, 0, 0,
+                Win32.SWP_NOSIZE | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+            if (modalScrim != IntPtr.Zero)
+                Win32.SetWindowPos(modalScrim, IntPtr.Zero, nx, ny, w, h,
+                    Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+        }
+
+        private void EndScrimDrag()
+        {
+            scrimDragging = false;
+            if (modalScrim != IntPtr.Zero && Win32.GetCapture() == modalScrim)
+                Win32.ReleaseCapture();
         }
 
         // ---- close sequence ---------------------------------------------------
