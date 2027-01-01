@@ -51,6 +51,7 @@ namespace WallpaperChanger
         public event EventHandler ExpandedChanged;
         public event Action<string> ActivateRequested;
         public event Action<string> EditRequested;
+        public event Action<string> DuplicateRequested;
         public event Action<string> DeleteRequested;
 
         public string EmptyText = "";
@@ -394,6 +395,12 @@ namespace WallpaperChanger
             menu.Add(activate);
             menu.Add(new MenuItem
             {
+                Text = Loc.T("scene.menu.duplicate"),
+                Enabled = true,
+                Chosen = delegate { Action<string> h = DuplicateRequested; if (h != null) h(r2.Id); }
+            });
+            menu.Add(new MenuItem
+            {
                 Text = Loc.T("scene.menu.edit"),
                 Enabled = true,
                 Chosen = delegate { Action<string> h = EditRequested; if (h != null) h(r2.Id); }
@@ -469,13 +476,14 @@ namespace WallpaperChanger
             base.OnMouseMove(e);
             MeasureDevice();
             int r = RowAtY(e.Y);
-            int dots = -1;
-            if (r >= 0 && DotsRectDevice(r).Contains(e.Location)) dots = r;
-            if (r != hotRow || dots != hotDots)
+            bool overHeader = InHeader(r, e.Y);
+            int hot = overHeader ? r : -1;
+            int dots = overHeader && DotsRectDevice(r).Contains(e.Location) ? r : -1;
+            if (hot != hotRow || dots != hotDots)
             {
-                hotRow = r;
+                hotRow = hot;
                 hotDots = dots;
-                Cursor = dots >= 0 ? Cursors.Hand : (r >= 0 ? Cursors.Hand : Cursors.Default);
+                Cursor = hot >= 0 ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
         }
@@ -500,12 +508,22 @@ namespace WallpaperChanger
             int r = RowAtY(e.Y);
             if (r < 0) return;
             focusRow = r;
+            // Only the 64px header (chevron/name/badges) toggles expansion;
+            // clicking the expanded detail grid must not collapse the row.
+            if (!InHeader(r, e.Y)) { Invalidate(); return; }
             if (DotsRectDevice(r).Contains(e.Location))
             {
                 OpenMenu(r);
                 return;
             }
             ToggleExpanded(rows[r].Id);
+        }
+
+        private bool InHeader(int rowIndex, int y)
+        {
+            if (rowIndex < 0 || rowIndex >= rowTops.Count) return false;
+            int headBottom = rowTops[rowIndex] + Gfx.S(this, RowH);
+            return y >= rowTops[rowIndex] && y < headBottom;
         }
 
         protected override void OnGotFocus(EventArgs e)

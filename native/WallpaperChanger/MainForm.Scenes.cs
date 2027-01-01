@@ -381,6 +381,62 @@ namespace WallpaperChanger
             return true;
         }
 
+        internal bool TryDuplicateScene(string id, out string newId, out string error)
+        {
+            newId = "";
+            error = "";
+            if (sceneDoc == null) return false;
+            SceneDef src = sceneDoc.Find(id);
+            if (src == null)
+            {
+                error = "scene_not_found";
+                return false;
+            }
+            SceneDef cand = new SceneDef
+            {
+                Id = SceneRules.NewSceneId(),
+                Name = SceneRules.NextDuplicateName(sceneDoc),
+                Snapshot = src.Snapshot == null ? SceneRules.CaptureSnapshot() : src.Snapshot.Clone(),
+                Triggers = src.IsDefault || src.Triggers == null ? new SceneTriggers() : src.Triggers.Clone()
+            };
+            SceneRules.NormalizeSnapshot(cand.Snapshot);
+            SceneRules.NormalizeAndDedupeTriggers(cand.Triggers);
+            // A verbatim copy shares its source's triggers, and further copies
+            // can share them too, so cross-scene conflict checks are skipped for
+            // duplicates; name, sources, conditions and self-contradiction are
+            // still validated.
+            SceneValidationResult r = SceneRules.Validate(cand, sceneDoc, src.Id, false);
+            if (!r.Ok)
+            {
+                error = r.Errors.Count > 0 ? r.Errors[0] : Loc.T("scene.err.save");
+                return false;
+            }
+            sceneDoc.Scenes.Add(cand);
+            if (ScenePersistence && !SceneStore.Save(sceneDoc))
+            {
+                sceneDoc.Scenes.Remove(cand);
+                error = Loc.T("scene.err.save");
+                return false;
+            }
+            newId = cand.Id;
+            RefreshSceneUi();
+            SyncTrayScenes();
+            return true;
+        }
+
+        private void DuplicateScene(string id)
+        {
+            string newId, err;
+            if (!TryDuplicateScene(id, out newId, out err))
+            {
+                if (!string.IsNullOrEmpty(err)) SetStatus(delegate { return err; }, true);
+                return;
+            }
+            SceneDef created = sceneDoc.Find(newId);
+            string createdName = created != null ? created.Name : "";
+            SetStatus(delegate { return Loc.F("scene.status.duplicated", createdName); });
+        }
+
         internal bool TryUpdateScene(string id, SceneDef input, out SceneValidationResult result)
         {
             result = new SceneValidationResult();
@@ -764,6 +820,7 @@ namespace WallpaperChanger
             sceneList.ExpandedChanged += delegate { RefreshSceneCardNote(); };
             sceneList.ActivateRequested += delegate (string id) { OnManualSceneChosen(id); };
             sceneList.EditRequested += delegate (string id) { OpenEditSceneForm(id); };
+            sceneList.DuplicateRequested += delegate (string id) { DuplicateScene(id); };
             sceneList.DeleteRequested += delegate (string id) { ConfirmDeleteScene(id); };
             RefreshSceneUi();
         }

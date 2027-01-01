@@ -583,6 +583,18 @@ namespace WallpaperChanger
             return null;
         }
 
+        public static string NextDuplicateName(SceneDoc doc)
+        {
+            string baseName = Loc.T("scene.duplicate.base");
+            if (ValidateName(baseName, null, doc) == null) return baseName;
+            for (int i = 1; i < 10000; i++)
+            {
+                string cand = baseName + Loc.F("scene.duplicate.counter", i);
+                if (ValidateName(cand, null, doc) == null) return cand;
+            }
+            return baseName;
+        }
+
         public static string NewSceneId()
         {
             byte[] bytes = new byte[4];
@@ -1009,7 +1021,7 @@ namespace WallpaperChanger
 
         // ---- validation ---------------------------------------------------
 
-        public static SceneValidationResult Validate(SceneDef candidate, SceneDoc doc, string selfId)
+        public static SceneValidationResult Validate(SceneDef candidate, SceneDoc doc, string selfId, bool checkConflicts = true)
         {
             SceneValidationResult r = new SceneValidationResult();
             if (candidate == null)
@@ -1098,9 +1110,10 @@ namespace WallpaperChanger
             }
             if (r.TriggerError || t.Conditions.Count == 0) return r;
 
-            // Conflicts against every other scene
+            // Conflicts against every other scene. Duplicating a scene skips
+            // this cross-scene check: the copy deliberately shares triggers.
             List<SceneBranch> mine = Dnf(t);
-            if (doc != null && doc.Scenes != null)
+            if (checkConflicts && doc != null && doc.Scenes != null)
             {
                 foreach (SceneDef other in doc.Scenes)
                 {

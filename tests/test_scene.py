@@ -831,6 +831,41 @@ class SceneTests(unittest.TestCase):
             self.assertEqual(j["action"]["result"], {"now": None, "exe": None, "power": None})
             self.assertEqual(j["state"]["scenes"]["env"], {"now": None, "exe": None, "power": None})
 
+    def test_duplicate_scene_copies_snapshot_and_triggers_with_numbered_names(self):
+        with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
+            self._wait_sources(tp)
+            j = self._ok(tp.action("scene.create", {
+                "name": "工作",
+                "triggers": self._trig([self._time("09:00", "18:00")])}))
+            src_id = j["action"]["result"]["id"]
+            src = self._item(self._scenes_state(tp), src_id)
+
+            j1 = self._ok(tp.action("scene.duplicate", {"id": src_id}))
+            c1 = j1["action"]["result"]
+            self.assertEqual(c1["name"], "新场景")
+            self.assertNotEqual(c1["id"], src_id)
+            j2 = self._ok(tp.action("scene.duplicate", {"id": src_id}))
+            self.assertEqual(j2["action"]["result"]["name"], "新场景（1）")
+            j3 = self._ok(tp.action("scene.duplicate", {"id": src_id}))
+            self.assertEqual(j3["action"]["result"]["name"], "新场景（2）")
+            j4 = self._ok(tp.action("scene.duplicate", {"id": "default"}))
+            self.assertEqual(j4["action"]["result"]["name"], "新场景（3）")
+
+            st = self._scenes_state(tp)
+            copied = self._item(st, c1["id"])
+            self.assertIsNotNone(copied)
+            self.assertFalse(copied["current"])
+            self.assertEqual(copied["snapshot"], src["snapshot"])
+            self.assertEqual(copied["triggers"], src["triggers"])
+            self.assertEqual(copied["triggerSummary"], src["triggerSummary"])
+            names = [it["name"] for it in st["list"]]
+            self.assertEqual(names, ["默认场景", "工作", "新场景", "新场景（1）", "新场景（2）", "新场景（3）"])
+            disk = self._scenes_json(tp)
+            self.assertEqual([x["name"] for x in disk["scenes"]],
+                             ["工作", "新场景", "新场景（1）", "新场景（2）", "新场景（3）"])
+
+            self._err(tp.action("scene.duplicate", {"id": "nope"}), 404, "not_found")
+
     # ---- 8. UI, tray, languages -----------------------------------------
 
     def test_scenes_page_tray_and_language_switch(self):

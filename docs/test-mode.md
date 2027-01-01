@@ -267,6 +267,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `scene.create` | `{"name":"...","snapshot?":{...},"triggers?":{...}}` | 走真实 `TryCreateScene`（不激活）；`snapshot` 省略时取当前配置快照，字段缺省沿用当前配置；`triggers.combine` 为 `all/any`；校验失败 422 `validation_failed`；成功返回 `id/name` |
 | `scene.update` | `{"id":"...","name?":..,"snapshot?":..,"triggers?":..}` | 编辑用户场景（省略字段保留原值；`snapshot` 内缺省字段沿用原快照）；当前场景编辑后立即重新应用；默认场景（`"default"`）只允许改快照，改名/加触发器 422 `default_protected`；未知 id 404 `not_found`；校验失败 422 `validation_failed` |
 | `scene.delete` | `{"id":"..."}` | 删除用户场景；当前场景先切回默认并应用默认快照；默认场景 409 `default_protected`；未知 id 404 `not_found` |
+| `scene.duplicate` | `{"id":"..."}` | 复制场景（走真实 `TryDuplicateScene`，含快照与触发器，不激活）：名称按本地化的「新场景」及「新场景（1）」等递增；允许与源场景触发条件相同；未知 id 404 `not_found`；失败 422 `validation_failed`；返回 `id/name` |
 | `scene.activate` | `{"id":"..."}` | 手动切换（等同托盘「场景」点击，必要时设置 `manualHold`）；未知 id 404 `not_found`；返回 `activeSceneId/lastSatisfied/manualHold` |
 | `scene.validate` | `{"id?":..,"name?":..,"snapshot?":..,"triggers?":..}` | 只校验不写入；返回 `valid/nameError/sourceError/triggerError/firstErrorCondition/errors[]/conflicts[{sceneId,sceneName,message}]`；带 `id` 时排除该场景自身 |
 | `scene.simulate` | `{"now?":ISO 或 {"date":"YYYY-MM-DD","hour":0..23,"minute":0..59,"second?":0..59} 或 null,"exe?":字符串或 null,"power?":"ac\|battery\|null"}` | 注入触发评估的时间/前台程序/电源来源（独立于色彩作息 `ColorClock`）；`null` 清空恢复真实来源；返回生效值 |

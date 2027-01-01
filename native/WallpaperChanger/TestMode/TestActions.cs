@@ -145,6 +145,8 @@ namespace WallpaperChanger
                         return SceneUpdate(form, args);
                     case "scene.delete":
                         return SceneDelete(form, args);
+                    case "scene.duplicate":
+                        return SceneDuplicate(form, args);
                     case "scene.activate":
                         return SceneActivate(form, args);
                     case "scene.validate":
@@ -1159,6 +1161,25 @@ namespace WallpaperChanger
             string newId;
             if (!form.TryCreateScene(input, out res, out newId)) return ValidationError(res);
             string finalName = name.Trim();
+            return Success(Json(delegate (Utf8JsonWriter w)
+            {
+                w.WriteString("id", newId);
+                w.WriteString("name", finalName);
+            }));
+        }
+
+        private static TestActionOutcome SceneDuplicate(MainForm form, JsonElement args)
+        {
+            string id;
+            TestError err;
+            if (!TryString(args, "id", out id, out err)) return Fail(err);
+            if (form.Test_SceneDoc == null || form.Test_SceneDoc.Find(id) == null)
+                return Error(404, "not_found", "scene not found", "id");
+            string newId, error;
+            if (!form.TryDuplicateScene(id, out newId, out error))
+                return Error(422, "validation_failed", error ?? "duplicate failed", null);
+            SceneDef created = form.Test_SceneDoc.Find(newId);
+            string finalName = created != null ? created.Name : "";
             return Success(Json(delegate (Utf8JsonWriter w)
             {
                 w.WriteString("id", newId);
