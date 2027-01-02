@@ -940,7 +940,6 @@ namespace WallpaperChanger
             MinimizeBox = false;
             ControlBox = false;
             AutoScaleMode = AutoScaleMode.None;
-            TopMost = true;
             BackColor = Theme.FormBack;
             Font = Theme.UiFont(this, Theme.FsBodySm);
             KeyPreview = true;
@@ -2631,8 +2630,14 @@ namespace WallpaperChanger
             base.OnShown(e);
             LayoutUi();
             Activate();
-            if (!isDefault && txtName != null && txtName.CanFocus) txtName.Focus();
+            // Focus the name box only when the user actually needs to type a
+            // name: a new scene or a blank draft. Editing an existing named
+            // scene keeps the field at rest instead of drawing its accent
+            // focus frame and prompting for input that is already there.
+            bool promptForName = !isDefault && (isNew || string.IsNullOrWhiteSpace(txtName != null ? txtName.Text : ""));
+            if (promptForName && txtName != null && txtName.CanFocus) txtName.Focus();
             else if (btnSave != null && btnSave.CanFocus) btnSave.Focus();
+            else if (btnClose != null && btnClose.CanFocus) btnClose.Focus();
             BeginInvoke(new Action(delegate { initialFocusDone = true; }));
         }
 
@@ -2740,7 +2745,6 @@ namespace WallpaperChanger
             MinimizeBox = false;
             ControlBox = false;
             AutoScaleMode = AutoScaleMode.None;
-            TopMost = true;
             BackColor = Theme.Surface;
             Font = Theme.UiFont(this, Theme.FsBodySm);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }

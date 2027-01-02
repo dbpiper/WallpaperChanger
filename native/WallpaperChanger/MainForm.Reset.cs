@@ -562,7 +562,6 @@ namespace WallpaperChanger
             MinimizeBox = false;
             ControlBox = false;
             AutoScaleMode = AutoScaleMode.None;
-            TopMost = true;
             BackColor = Theme.Surface;
             Font = Theme.UiFont(this, Theme.FsBodySm);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }

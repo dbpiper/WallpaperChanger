@@ -96,7 +96,6 @@ namespace WallpaperChanger
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
-            TopMost = true;
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Surface;
             Font = Theme.UiFont(this, Theme.FsBodySm);

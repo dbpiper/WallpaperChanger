@@ -25,6 +25,7 @@ namespace System.Windows.Forms
         private bool wasShownModal;
         internal bool modalRunning;
         private DialogResult dialogResult = DialogResult.None;
+        private bool closedInForeground;
         private Control acceptButton;
         private Control cancelButton;
         private Form ownerForm;
@@ -144,7 +145,11 @@ namespace System.Windows.Forms
         // Set by transient popups opened through UI Automation so showing the
         // list does not pull foreground focus away from whatever the user is doing.
         internal bool UiaPassive;
-        protected override bool ShowWithoutActivation { get { return UiaPassive; } }
+        // Set when a modal is opened while another application is in the
+        // foreground: the dialog appears without taking activation and any
+        // programmatic Activate() during its show is ignored until it closes.
+        private bool preserveBackground;
+        protected override bool ShowWithoutActivation { get { return UiaPassive || preserveBackground; } }
 
         protected override void SetVisibleCore(bool value)
         {
@@ -216,7 +221,7 @@ namespace System.Windows.Forms
 
         public void Activate()
         {
-            if (IsHandleCreated) Win32.ForceForeground(handle);
+            if (IsHandleCreated && !preserveBackground) Win32.ForceForeground(handle);
         }
 
         public void Close()
@@ -259,16 +264,17 @@ namespace System.Windows.Forms
             WallpaperChanger.HoverTip.HideAll();
 
             if (ownerF != null) ownerF.Enabled = false;
-            bool prevTopMost = TopMost;
             if (ownerF != null)
             {
-                // Focus mode: the dialog and its owner stay together above every
-                // other application window, with the owner dimmed behind a
-                // scrim, until the modal closes.
-                if (!prevTopMost) TopMost = true;
+                // Focus mode is application-modal only: the owner is dimmed
+                // behind a scrim and the dialog stays above it inside this
+                // application, while other programs remain free to come to the
+                // foreground and cover us.
                 ownerF.BeginModal();
             }
 
+            closedInForeground = false;
+            preserveBackground = !Win32.IsForegroundOwnedByCurrentProcess();
             dialogResult = DialogResult.None;
             wasShownModal = true;
             modalRunning = true;
@@ -282,15 +288,17 @@ namespace System.Windows.Forms
             {
                 modalRunning = false;
                 wasShownModal = false;
-                if (!prevTopMost) TopMost = false;
+                preserveBackground = false;
                 if (ownerF != null && !ownerF.IsDisposed)
                 {
                     ownerF.EndModal();
                     ownerF.Enabled = true;
                     // Hand foreground/activation back to the window that opened
-                    // the modal. Without this the owner stays behind whatever
-                    // application happened to be next in the z-order.
-                    if (ownerF.Visible)
+                    // the modal only if our app was still the active one; when
+                    // the user switched to another program while the dialog was
+                    // open, that program keeps the foreground.
+                    if (ownerF.Visible
+                        && (closedInForeground || Win32.IsForegroundOwnedByCurrentProcess()))
                     {
                         ownerF.BringToFront();
                         ownerF.Activate();
@@ -301,12 +309,11 @@ namespace System.Windows.Forms
         }
 
         // ---- modal focus mode ---------------------------------------------
-        // While a modal child is open the owner is raised into the topmost
-        // band and covered by a semi-transparent black scrim window owned by
-        // it; the dialog sits directly above the scrim. Other applications'
-        // windows therefore cannot slip between the dialog and the owner.
+        // While a modal child is open the owner is covered by a semi-transparent
+        // black scrim window owned by it and the owned dialog sits directly
+        // above the scrim. The stack stays in the normal z-order band: other
+        // applications keep their normal position above or below the app.
         private int modalDepth;
-        private bool modalRaised;
         private IntPtr modalScrim;
         private EventHandler modalBoundsHook;
 
@@ -345,10 +352,7 @@ namespace System.Windows.Forms
             modalDepth++;
             if (modalDepth > 1) return;
             if (!IsHandleCreated || !Visible || Win32.IsIconic(handle)) return;
-            modalRaised = true;
             EnsureModalScrimClass();
-            Win32.SetWindowPos(handle, Win32.HWND_TOPMOST, 0, 0, 0, 0,
-                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
             Win32.RECT r;
             if (Win32.GetWindowRect(handle, out r))
             {
@@ -372,20 +376,15 @@ namespace System.Windows.Forms
         private void OrderModalLayers(IntPtr dialogHandle)
         {
             if (modalDepth <= 0 || modalScrim == IntPtr.Zero) return;
-            Win32.SetWindowPos(handle, Win32.HWND_TOPMOST, 0, 0, 0, 0,
-                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+            // Put the scrim directly below the dialog, then the owner below the
+            // scrim, using normal z-order only (no topmost band).
             if (dialogHandle != IntPtr.Zero)
             {
-                Win32.SetWindowPos(dialogHandle, Win32.HWND_TOPMOST, 0, 0, 0, 0,
-                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
                 Win32.SetWindowPos(modalScrim, dialogHandle, 0, 0, 0, 0,
                     Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
             }
-            else
-            {
-                Win32.SetWindowPos(modalScrim, Win32.HWND_TOPMOST, 0, 0, 0, 0,
-                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-            }
+            Win32.SetWindowPos(handle, modalScrim, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
         }
 
         private void UpdateModalScrim()
@@ -421,15 +420,6 @@ namespace System.Windows.Forms
                 modalScrimOwners.Remove(modalScrim);
                 Win32.DestroyWindow(modalScrim);
                 modalScrim = IntPtr.Zero;
-            }
-            if (modalRaised)
-            {
-                modalRaised = false;
-                if (IsHandleCreated)
-                {
-                    Win32.SetWindowPos(handle, topMost ? Win32.HWND_TOPMOST : Win32.HWND_NOTOPMOST,
-                        0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-                }
             }
         }
 
@@ -526,6 +516,7 @@ namespace System.Windows.Forms
             closing = true;
             try
             {
+                closedInForeground = Win32.IsForegroundOwnedByCurrentProcess();
                 modalRunning = false;
                 if (IsHandleCreated) Win32.ShowWindow(handle, Win32.SW_HIDE);
                 SetVisibleRaw(false);
@@ -670,6 +661,11 @@ namespace System.Windows.Forms
                     if (formBorderStyle == FormBorderStyle.FixedToolWindow ||
                         formBorderStyle == FormBorderStyle.SizableToolWindow) ex |= Win32.WS_EX_TOOLWINDOW;
                     cp.ExStyle = ex;
+                    // Owned top-level windows stay above their owner in normal
+                    // z-order and follow it across app switches; modal dialogs
+                    // must not rely on WS_EX_TOPMOST for that.
+                    if (ownerForm != null && ownerForm.IsHandleCreated)
+                        cp.Parent = ownerForm.Handle;
 
                     // Focus window: a borderless modal dialog is created from a
                     // class that carries CS_DROPSHADOW, so Windows draws the

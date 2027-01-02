@@ -473,6 +473,21 @@ namespace System.Windows.Forms
         // just lost foreground (e.g. after its own modal window was hidden).
         // Windows only lets the foreground process call SetForegroundWindow,
         // so briefly attach our input queue to the current foreground thread.
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentProcessId();
+
+        // True when the desktop's current foreground window belongs to this
+        // process. Used so closing a modal only hands focus back to the owner
+        // while our app is still the active application.
+        public static bool IsForegroundOwnedByCurrentProcess()
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            uint pid;
+            GetWindowThreadProcessId(fg, out pid);
+            return pid != 0 && pid == GetCurrentProcessId();
+        }
+
         public static void ForceForeground(IntPtr hWnd)
         {
             if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return;

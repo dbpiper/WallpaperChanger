@@ -64,7 +64,6 @@ namespace WallpaperChanger
             MinimizeBox = false;
             ControlBox = false;
             AutoScaleMode = AutoScaleMode.None;
-            TopMost = true;
             BackColor = Theme.Surface;
             Font = new Font("Microsoft YaHei UI", 9F);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }

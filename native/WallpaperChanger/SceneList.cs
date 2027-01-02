@@ -728,7 +728,6 @@ namespace WallpaperChanger
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            TopMost = true;
             KeyPreview = true;
             AutoScaleMode = AutoScaleMode.None;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
@@ -737,6 +736,8 @@ namespace WallpaperChanger
 
         public void ShowMenu(Point at, Control dpiFrom)
         {
+            Form host = dpiFrom != null ? dpiFrom.FindForm() : null;
+            if (host != null && host.TopMost) TopMost = true;
             int dpi = dpiFrom != null && dpiFrom.DeviceDpi > 0 ? dpiFrom.DeviceDpi : 96;
             SetDeviceDpi(dpi);
             int padX = Gfx.S(this, 14);
