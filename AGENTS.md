@@ -7,7 +7,7 @@
 
 ## 1. 项目是什么
 
-Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自包含，稳态工作集 ≤50 MB（**禁止人为 trim**）。`Shim\` 手写 Win32/GDI+/WIC/COM 替代 WinForms/WPF；UI 全自绘，中/英/日三语，明暗双主题；托盘常驻（关窗只隐藏）、单实例；支持 jpg/jpeg/jfif/jpe/png/bmp/webp/gif/tif/tiff。五页：概览/来源/常规/显示器配置（单屏禁用）/场景；每屏独立壁纸与同时/依次更新；桌面场景存配置快照，托盘或时间段/前台程序/电源自动切换；设置即时生效自动保存。测试见 §5。
+Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自包含，稳态工作集 ≤50 MB（**禁止人为 trim**）。`Shim\` 手写 Win32/GDI+/WIC/COM 替代 WinForms/WPF；UI 全自绘，中/英/日三语，明暗双主题；托盘常驻（关窗只隐藏）、单实例；支持 jpg/jpeg/jfif/jpe/png/bmp/webp/gif/tif/tiff。五页固定顺序：概览/来源/显示器配置（单屏禁用）/场景/常规（永远位于最底）；每屏独立壁纸与同时/依次更新；桌面场景存配置快照，托盘或时间段/前台程序/电源自动切换；设置即时生效自动保存。测试见 §5。
 
 ## 2. 代码地图（`native\WallpaperChanger`）
 
@@ -16,7 +16,7 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 | `UiKit.cs` | 自绘控件库：`Gfx`/`IconPainter`/`CardPanel`/`FlatButton`/`SegmentedControl`/`KitDropdown`/`ToggleSwitch`/`NavRail`/`StatusBar`/`TitleBar`/`PageStack`/`KitLabel`/`HistoryList`/`PreviewBox`/`SourceList`/`HoverTip`/`ResetButton`/`ResetMenuForm` |
 | `MainForm.cs` / `MainForm.Reset.cs` | 主窗口、轮换/顺序、DPI、无边框消息、更新卡片；设置注册表、单项/全部重置与撤销、`ResetConfirmForm` |
 | `SceneRules.cs` / `SceneStore.cs` | 场景模型、快照捕获/应用、DNF 冲突校验与摘要；`scenes.json` 原子读写容错 |
-| `MainForm.Scenes.cs` / `SceneList.cs` / `SceneForm.cs` | 场景页/`ApplyScene`/默认快照/托盘子菜单/5 秒评估器与状态机；自绘列表、三点菜单、场景弹窗/触发器/删除确认/嵌套按屏源选择 |
+| `MainForm.Scenes.cs` / `SceneList.cs` / `SceneForm.cs` | 场景页/`ApplyScene`/默认快照/托盘顶部场景列表/5 秒评估器与状态机；自绘列表、三点菜单、场景弹窗/触发器/删除确认/嵌套按屏源选择 |
 | `Displays.cs` / `MainForm.Displays.cs` | 拓扑/身份、策略、每屏轨道；显示器页与拓扑刷新 |
 | `WallpaperEngine.cs` | 壁纸 API（共用/单屏）与证据判定 |
 | `Program.cs` | 入口、CLI、单实例、托盘、子进程、headless 诊断 |
@@ -42,11 +42,12 @@ Windows 托盘壁纸轮换器：C# / .NET 8 **NativeAOT**，win-x64 单文件自
 8. **线程**：耗时 `Task.Run`，回 UI 走 `SafeUi`；不绕过 `SafeUi` 碰控件；`busy`/`workList`/`lastApplied` 共享可变无锁。**壁纸写入绝不回 UI 线程**：fresh/redo/上一张/跳转成功路径全走 `ApplyOnWorkerThen`（工作线程 `Apply`→`SafeUi`；成功先 `CommitApplied` 写 `last_applied=` 再回调；失败不改游标、不消费 redo 栈）；别 `SafeUi(Apply…)`，别在回调里手写 `lastApplied`/`RememberApplied`。
 9. **应用与证据**：先 SPI，仅 Span 或失败才用 COM，再无证据 SPI fallback；`TrySetPosition` 失败只记录跳过，**绝不重放整张图**；成功只认 `EvidenceConfirms`，mtime/`S_OK`/单独 read-back 不算；高频路径别重复 `Apply`。
 10. **手工布局非 Dock**：`LayoutChrome()` 按 `GetClientRect` 摆四块；卡片坐标是 `CardPanel.Body` 设计坐标，内容宽 **684px**；固定宽用 `AddRightChild`；`AddHeaderControl` 可重复（从右往左），放了就设 `HeaderReservedWidth`。别加 AutoScroll/Dock/缩放；`PageStack` 只纵向滚动；`PreviewBox`/`HistoryList`/`SourceList`/卡片高度自算。
-11. **场景**：切换统一走 `MainForm.ApplyScene(id, source)`，只写快照字段并复用界面同步路径；真正切换场景（active 变化）成功后经 `SwitchWallpaperForSceneChange` 触发一次新的壁纸切换（清空 redo、忽略暂停、走现有 worker 管线，独立依次只推进一台），编辑当前场景/重复激活同一场景不切图，**不调用 `NextWallpaper`**；默认场景不可删/改名/设触发器，删除菜单项置灰不可点；校验与冲突检测都在 `SceneRules.Validate`（`all`/`any` 转 DNF，任意可同时成立的分支即冲突，排除自身）；`SceneRules` 不碰 Win32/UI；`DisplaySourceForm` 走 `DisplaySourceContext` 草稿上下文（场景弹窗只改草案，不写 `Config`），显示器页行为不变；评估器 5 秒，`busy`/模态/诊断中延后且不推进边沿，手动点击在自动场景满足时置 `manualHold`；漏源/停用/少屏/新屏按显示器页既有策略兜底。
+11. **场景**：切换统一走 `MainForm.ApplyScene(id, source)`，只写快照字段并复用界面同步路径；真正切换场景（active 变化）成功后经 `SwitchWallpaperForSceneChange` 触发一次新的壁纸切换（清空 redo、忽略暂停、走现有 worker 管线，独立依次只推进一台），编辑当前场景/重复激活同一场景不切图（当前场景可再次激活以重新应用快照、覆盖实时修改并清除漂移提示），**不调用 `NextWallpaper`**；默认场景不可删/改名/设触发器，删除菜单项置灰不可点；校验与冲突检测都在 `SceneRules.Validate`（`all`/`any` 转 DNF，任意可同时成立的分支即冲突，排除自身）；`SceneRules` 不碰 Win32/UI；`DisplaySourceForm` 走 `DisplaySourceContext` 草稿上下文（场景弹窗只改草案，不写 `Config`），显示器页行为不变；评估器 5 秒，`busy`/模态/诊断中延后且不推进边沿，手动点击在自动场景满足时置 `manualHold`；漏源/停用/少屏/新屏按显示器页既有策略兜底。
 12. **不越界**：不加 XAML；不顺手升级 TFM/C#/依赖；不重写自绘控件换框架；不给主窗恢复缩放/最大化，高度随历史轨道数固定加高（独立模式每多一台显示器加一行）；不写死绝对路径。
 13. **更新安全**：唯一可信源 `https://github.com/tiny-andr/WallpaperChanger/releases/latest/download/latest.json`；`version`/`notes`/`assets["windows-x64"]`（name/url/精确 size/sha256）为准，**缺 SHA-256 或有效大小直接拒绝下载**。先写 `.part`，大小与 SHA-256 校验通过才改名；失败删除换镜像（镜像只搬安装包，清单直连 GitHub）。首字节 6 秒超时；仅 `ct.IsCancellationRequested` 算取消。安装只由用户点更新/卡片触发，无后台静默安装。
 14. **git 门禁**：未经用户本轮明确同意，不 `git add/commit/push/tag`、不发 Release；改完停下，改动留工作区并问一句。不提交被忽略产物（`bin/`、`obj/`、`dist/`、日志/ini/`tmp/`/`.tmp-*`），别放宽忽略清单。
-15. **用户视角设计**：首次用户要明白「这是什么、填/选什么、为什么、去哪拿」；能点选就不让手打，缺入口旁给可点链接；同一需求只一种心智模型，互斥方案用分段切换；写清必填/可选/默认/空状态，保存后列表一眼看到结果。交付前以首次用户实机走完整路径（打开→点选/填写→报错→返回→保存/取消→关窗焦点与位置），不溢出/截断/困惑；不得只凭单测宣布完成。
+15. **导航顺序**：侧栏页面顺序固定为概览 / 壁纸源 / 显示器配置 / 场景（及以后新增的功能页）/ 常规。**常规永远排在所有功能页之后、位于最底部**；以后新增功能页只能插在常规之前，不能把常规再往上调。
+16. **用户视角设计**：首次用户要明白「这是什么、填/选什么、为什么、去哪拿」；能点选就不让手打，缺入口旁给可点链接；同一需求只一种心智模型，互斥方案用分段切换；写清必填/可选/默认/空状态，保存后列表一眼看到结果。交付前以首次用户实机走完整路径（打开→点选/填写→报错→返回→保存/取消→关窗焦点与位置），不溢出/截断/困惑；不得只凭单测宣布完成。
 
 ## 4. 关键机制
 

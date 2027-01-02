@@ -420,11 +420,13 @@ namespace WallpaperChanger
         private void BuildUi()
         {
             BuildShell();
+            // Rail order rule: feature pages come first and General stays at
+            // the bottom; new feature pages are inserted before General.
             BuildOverviewPage();
             BuildSourcesPage();
-            BuildGeneralPage();
             BuildDisplayPage();
             BuildScenesPage();
+            BuildGeneralPage();
             BuildSettingRegistry();
             pageVeil = new PageReveal();
             content.Controls.Add(pageVeil);
@@ -549,7 +551,7 @@ namespace WallpaperChanger
         private void ShowPage(int index)
         {
             if (index < 0 || index >= pages.Count) return;
-            if (index == 3 && monitors.Count < 2) index = 0;
+            if (index == 2 && monitors.Count < 2) index = 0;
             HoverTip.HideAll();
             int previous = currentPage;
             currentPage = index;
@@ -570,8 +572,8 @@ namespace WallpaperChanger
             // collapsed to their design height. The source list card came back
             // as a 80px strip with the list cut out of it.
             pages[index].RefreshLayout();
-            if (index == 3) RefreshDisplayPreviews();
-            if (index == 4)
+            if (index == 2) RefreshDisplayPreviews();
+            if (index == 3)
             {
                 RefreshSceneUi();
                 pages[index].RefreshLayout();
@@ -1348,9 +1350,9 @@ namespace WallpaperChanger
                 if (CanAutoInstall())
                 {
                     ShowWindow();
-                    ShowPage(2);
-                    pages[2].RefreshLayout();
-                    pages[2].ScrollTo(1000000);
+                    ShowPage(4);
+                    pages[4].RefreshLayout();
+                    pages[4].ScrollTo(1000000);
                     StartDownload();
                 }
                 else
@@ -1603,10 +1605,10 @@ namespace WallpaperChanger
             // ---- shell
             rail.Items = new string[] {
                 Loc.T("nav.overview"), Loc.T("nav.sources"),
-                Loc.T("nav.general"), Loc.T("nav.displays"), Loc.T("nav.scenes") };
+                Loc.T("nav.displays"), Loc.T("nav.scenes"), Loc.T("nav.general") };
             rail.Icons = new IconKind[] {
-                IconKind.Grid, IconKind.Folder, IconKind.Gear, IconKind.Monitor,
-                IconKind.Layers };
+                IconKind.Grid, IconKind.Folder, IconKind.Monitor, IconKind.Layers,
+                IconKind.Gear };
             RefreshDisplayTexts();
             SyncHistoryTracks();
             // Captions on the rotation card are not decided here:
@@ -1930,6 +1932,10 @@ namespace WallpaperChanger
         private void BuildTray()
         {
             trayMenu = new ContextMenuStrip();
+            // Scene items are inserted above this separator by SyncTrayScenes;
+            // everything after it is the original tray action block.
+            traySceneSeparator = new ToolStripSeparator();
+            trayMenu.Items.Add(traySceneSeparator);
 
             miNext = new ToolStripMenuItem();
             miNext.Click += delegate { NextWallpaper(); };
@@ -1947,10 +1953,8 @@ namespace WallpaperChanger
             miManual.Click += delegate { OpenManualPicker(); };
             trayMenu.Items.Add(miManual);
 
-            miScenes = new ToolStripMenuItem();
-            trayMenu.Items.Add(miScenes);
-            // Rebuilt every time the tray menu opens so it follows scene
-            // edits, the active mark and the UI language.
+            // Rebuilt every time the tray menu opens so scene items follow
+            // scene edits, the active mark and the UI language.
             trayMenu.Opening += delegate { SyncTrayScenes(); };
 
             miOpen = new ToolStripMenuItem();

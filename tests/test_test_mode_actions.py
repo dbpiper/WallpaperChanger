@@ -120,6 +120,11 @@ class ActionTests(unittest.TestCase):
             self._err(tp.action("page.show", {}), 422, "invalid_argument", "page")
             self._err(tp.action("page.show", {"page": "1"}), 422, "invalid_argument", "page")
             self.assertEqual(tp.state().json["ui"]["page"], 1)
+            # General is always the last rail page; it never moves above the
+            # feature pages as new destinations are added.
+            j = self._ok(tp.action("page.show", {"page": 4}))
+            self.assertEqual(j["state"]["ui"]["page"], 4)
+            self.assertEqual(j["state"]["ui"]["pageTitles"][-1], "常规")
             j = self._ok(tp.action("page.show", {"page": 0}))
             self.assertEqual(j["state"]["ui"]["page"], 0)
 
@@ -128,7 +133,7 @@ class ActionTests(unittest.TestCase):
         existed = lnk.exists()
         mtime = lnk.stat().st_mtime_ns if existed else None
         with h.TestProcess() as tp:
-            self._ok(tp.action("page.show", {"page": 2}))
+            self._ok(tp.action("page.show", {"page": 4}))
 
             # startMinimized is disabled while autoStart is off.
             self._err(
@@ -170,7 +175,7 @@ class ActionTests(unittest.TestCase):
 
     def test_theme_and_language_select_changes_labels(self):
         with h.TestProcess() as tp:
-            self._ok(tp.action("page.show", {"page": 2}))
+            self._ok(tp.action("page.show", {"page": 4}))
             s0 = tp.state().json
             self.assertEqual(s0["config"]["theme"], "light")
             self.assertEqual(s0["config"]["language"], "zh")

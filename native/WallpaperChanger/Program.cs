@@ -754,7 +754,7 @@ namespace WallpaperChanger
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
                 foreach (string f in fields) failures += DropDownCycle(form, f);
-                if (showPage != null) showPage.Invoke(form, new object[] { 2 });
+                if (showPage != null) showPage.Invoke(form, new object[] { 4 });
                 Pump(400);
                 failures += DropDownCycle(form, "cmbLang");
 
@@ -937,7 +937,7 @@ namespace WallpaperChanger
 
                 System.Reflection.MethodInfo showPage = typeof(MainForm).GetMethod("ShowPage",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                if (showPage != null) showPage.Invoke(form, new object[] { 2 });
+                if (showPage != null) showPage.Invoke(form, new object[] { 4 });
                 Pump(500);
 
                 KeyCapButton cap = Field<KeyCapButton>(form, "keyPrev");
@@ -2203,10 +2203,10 @@ namespace WallpaperChanger
                 try
                 {
                     // The overview page deliberately carries no header of its
-                    // own, so it is not in this list: pages 1 and 2 are the
-                    // sources and general pages.
-                    string[] pageKeys = { null, "nav.sources", "nav.general" };
-                    string[] noteKeys = { null, "src.page.note", "gen.page.note" };
+                    // own. Pages 1..4 follow the fixed rail order: sources,
+                    // display configuration, scenes, then General at the bottom.
+                    string[] pageKeys = { null, "nav.sources", "nav.displays", "nav.scenes", "nav.general" };
+                    string[] noteKeys = { null, "src.page.note", "disp.page.note", "scene.page.note", "gen.page.note" };
                     string[] codes = { Loc.Zh, Loc.En, Loc.Ja };
                     string prevHeader = null;
 
@@ -3872,12 +3872,12 @@ namespace WallpaperChanger
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
                 if (m != null)
                 {
-                    m.Invoke(form, new object[] { 2 });
+                    m.Invoke(form, new object[] { 4 });
                     Pump(400);
                 }
                 // The card lives at the bottom of the page, below the config
                 // card: photograph it from there, not from the page top.
-                form.Test_ScrollPageToBottom(2);
+                form.Test_ScrollPageToBottom(4);
                 Pump(500);
                 Log.Write("updatewindow: state=" + state + " size=" + form.Width + "x" + form.Height);
                 using (System.Drawing.Bitmap bmp =

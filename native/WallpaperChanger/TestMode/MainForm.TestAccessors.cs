@@ -164,10 +164,10 @@ namespace WallpaperChanger
                 case "overview.style": page = 0; combo = cmbStyle; break;
                 case "overview.interval": page = 0; combo = cmbInterval; break;
                 case "overview.order": page = 0; combo = cmbOrder; break;
-                case "general.theme": page = 2; seg = segTheme; break;
-                case "general.language": page = 2; combo = cmbLang; break;
-                case "display.mode": page = 3; seg = segDisplayMode; break;
-                case "display.update": page = 3; seg = segDisplayUpdate; break;
+                case "general.theme": page = 4; seg = segTheme; break;
+                case "general.language": page = 4; combo = cmbLang; break;
+                case "display.mode": page = 2; seg = segDisplayMode; break;
+                case "display.update": page = 2; seg = segDisplayUpdate; break;
                 default: return TestUiStatus.UnknownTarget;
             }
             if (combo == null && seg == null) return TestUiStatus.UnknownTarget;
@@ -198,7 +198,7 @@ namespace WallpaperChanger
                 case "general.colorDim": sw = swColorDim; break;
                 default: return TestUiStatus.UnknownTarget;
             }
-            if (currentPage != 2) return TestUiStatus.NotOnPage;
+            if (currentPage != 4) return TestUiStatus.NotOnPage;
             if (sw == null) return TestUiStatus.UnknownTarget;
             if (!sw.Enabled) return TestUiStatus.Disabled;
             // Flip the real property so its CheckedChanged handler runs.

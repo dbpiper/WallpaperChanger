@@ -128,7 +128,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 {"ok":true,"action":{"id":"act-000002","name":"ui.click","status":"completed","error":null,"result":{"target":"overview.next","applied":true,"path":"<fixture>\\a.png","style":"Fill"}},"state":{"...":"..."}}
 ```
 
-- `page.show` 是唯一页面切换入口（调用 `MainForm.ShowPage(index)`，同步），页面 0=概览、1=壁纸源、2=常规、3=显示器配置、4=场景。只有一台活动显示器时页面 3 会被拒绝并留在页面 0（`state.ui.page` 以实际页面为准）。
+- `page.show` 是唯一页面切换入口（调用 `MainForm.ShowPage(index)`，同步），页面 0=概览、1=壁纸源、2=显示器配置、3=场景、4=常规（常规固定最底）。只有一台活动显示器时页面 2 会被拒绝并留在页面 0（`state.ui.page` 以实际页面为准）。
 - job 动作只有 `ui.click` 的 `overview.next` / `overview.prev`。同一时刻只允许一个 job；运行期间再发 job（或 `MainForm` 自身 busy）返回 `409 busy` 并带 `activeActionId`。
 - 无 SSE/WebSocket 推送：异步任务用 `waitMs` 长轮询 + `GET /v1/actions/{id}` + `GET /v1/state?sinceRevision&waitMs`。
 - 长轮询只保证返回「截止时最新状态」，允许合并中间瞬态；`revision` 从 1 起，每次状态指纹（不含 `revision` 自身）变化才自增。
@@ -144,7 +144,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
   "capabilities": {"tray": false, "globalHotkeys": false, "updateNetwork": false, "nativeDialogs": false},
   "ui": {
     "visible": false, "page": 0,
-    "pageTitles": ["", "壁纸源", "常规", "显示器配置", "场景"],
+    "pageTitles": ["", "壁纸源", "显示器配置", "场景", "常规"],
     "labels": {"manualBadge": "关闭", "pauseMenu": "暂停轮换", "colorSlideVisible": false, "colorRhythmVisible": false, "colorDimVisible": false},
     "preview": {"hasImage": false, "caption": ""},
     "status": {"main": "...", "sub": "...", "notice": "", "isError": false}
@@ -177,11 +177,11 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 - `apply.calls` 依次记录每次 dry-run 写入（`monitor`、`path`、`ok`）；`last.monitor` 在逐显示器写入时出现。
 - `cloud` 为云壁纸核心快照：`sources[]`（`id/kind/query/categories/tags/enabled/status/freshCount/readyCount/failureCount/lastError/nextRetryAt`，`status` 为 `disabled/fetching/ready/retry/rate_limited/invalid_key/empty/cache_full`）、`cache`（`usedBytes/reservedBytes/maxBytes/freshCount/consumedCount/entryCount`）、`entries[]`（来源/作品/标题/作者/许可/页面/尺寸/字节/SHA-256/相对与绝对路径/`state=fresh|consumed`/`retired`/`pinned`/时间戳）与 `hidden[]`（`hash/kind/workId/displayName/sourceName/localPath`）。无云订阅时为空列表、字节为 0，不创建云缓存目录。
 - `cloud.ui` 为订阅界面快照：`subscribeText`、`lastOpenedUrl`（最近一次请求打开官网的 URL；测试模式只记录不外跳）、`cacheCardVisible`（有订阅时为 `true`，独立于隐藏测试窗口的 `Visible`）、`cacheUsedText`、`cacheReadyText`、`clearEnabled`、`cacheProgress`（0..1000）、`rows[]`（`id/name/status/count/enabled/warn`，与真实 `SourceList` 云行同源；`name` 只有源名称）、`formOpen`；单页订阅表单打开时 `form` 含 `submitText/selectedTags/tags[]/sources[]/errors`（`tags[]` 为 `token/label/selected`，顺序 `popular/nature/animals/astronomy/architecture/city/ocean/flowers`；`sources[]` 为 `kind/label/checked`；`errors` 含 `tags/sources`）。Wallhaven 使用公开 SFW 接口，界面与状态均无 API Key 字段。
-- `scenes` 为桌面场景快照：`activeSceneId`（当前场景 id，默认场景恒为 `default`）、`lastSatisfied`（上次自动命中的场景 id，空=无）、`manualHold`（自动场景满足期间被手动切走）、`autoBase`（进入自动场景前的基线场景 id）、`timerEnabled`（5 秒自动评估器是否运行；测试模式恒为 `false`，用 `scene.tick` 驱动）、`env`（`scene.simulate` 注入的 `now/exe/power`，`null`=读真实来源）、`list[]`（按默认场景第一行 + 文件顺序：`id/name/isDefault/current/drift/warn/canDelete/menuDeleteEnabled/menuDeleteTooltip/triggerSummary/badges[]/warnings[]/details[]/snapshot/triggers`，其中 `snapshot` 含 `style/intervalMinutes/rotateOrder/aspectAware/colorMode/colorSlide/colorRhythm/colorDim/displayMode/displayUpdate/sources[{key,on}]/displaySources[{monitorId,sources[]}]`，`triggers` 含 `combine/conditions[{type,days,start,end,exe,state}]`，`details[]` 为 `label/text/warn` 的只读详情行）、`tray[]`（托盘「场景」子菜单项 `text/checked/toolTip`）、`form`（未打开场景弹窗时为 `null`；测试模式下 `scene.formOpen` 打开非模态同一 `SceneForm`，含 `isDefault/isNew/name/combine/submitted/resultName/resultId/errorText/snapshot/conditions[]/bindOptions[{monitorId,tokens[]}]`）。`scene.formBind` 的按屏壁纸源选择器走解耦后的 `DisplaySourceForm` 草稿上下文：`bindOptions` 只含草稿中启用的源，勾选只改弹窗草稿 `snapshot.displaySources`，不改 `Config`/ini。
+- `scenes` 为桌面场景快照：`activeSceneId`（当前场景 id，默认场景恒为 `default`）、`lastSatisfied`（上次自动命中的场景 id，空=无）、`manualHold`（自动场景满足期间被手动切走）、`autoBase`（进入自动场景前的基线场景 id）、`timerEnabled`（5 秒自动评估器是否运行；测试模式恒为 `false`，用 `scene.tick` 驱动）、`env`（`scene.simulate` 注入的 `now/exe/power`，`null`=读真实来源）、`list[]`（按默认场景第一行 + 文件顺序：`id/name/isDefault/current/drift/warn/canDelete/menuActivateEnabled/menuActivateTooltip/menuDeleteEnabled/menuDeleteTooltip/triggerSummary/badges[]/warnings[]/details[]/snapshot/triggers`，其中 `snapshot` 含 `style/intervalMinutes/rotateOrder/aspectAware/colorMode/colorSlide/colorRhythm/colorDim/displayMode/displayUpdate/sources[{key,on}]/displaySources[{monitorId,sources[]}]`，`triggers` 含 `combine/conditions[{type,days,start,end,exe,state}]`，`details[]` 为 `label/text/warn` 的只读详情行）、`tray[]`（托盘一级菜单顶部平铺的场景项 `text/checked/toolTip`）、`traySeparatorIndex`（场景列表与原有托盘功能之间分隔线在托盘菜单 `Items` 中的索引；有场景时等于 `tray` 长度）、`form`（未打开场景弹窗时为 `null`；测试模式下 `scene.formOpen` 打开非模态同一 `SceneForm`，含 `isDefault/isNew/name/combine/submitted/resultName/resultId/errorText/snapshot/conditions[]/bindOptions[{monitorId,tokens[]}]`）。`scene.formBind` 的按屏壁纸源选择器走解耦后的 `DisplaySourceForm` 草稿上下文：`bindOptions` 只含草稿中启用的源，勾选只改弹窗草稿 `snapshot.displaySources`，不改 `Config`/ini。
 
 ## 语义控件 ID
 
-`ui.click` / `ui.select` / `ui.toggle` 使用以下语义 ID；`ui.*` 要求控件所属页等于当前页（overview=0、sources=1、general=2、display=3、scenes=4），否则 `409 not_on_visible_page`。切换页面用 `page.show`。场景页控件不提供通用 `ui.*` 目标，统一走 `scene.*` 领域动作。
+`ui.click` / `ui.select` / `ui.toggle` 使用以下语义 ID；`ui.*` 要求控件所属页等于当前页（overview=0、sources=1、display=2、scenes=3、general=4），否则 `409 not_on_visible_page`。切换页面用 `page.show`。场景页控件不提供通用 `ui.*` 目标，统一走 `scene.*` 领域动作。
 
 | 语义 ID | 真实控件/字段 | 允许操作 |
 |---|---|---|
@@ -224,7 +224,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 
 | 动作 | args | 行为 / 结果 |
 |---|---|---|
-| `page.show` | `{"page":0\|1\|2\|3\|4}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument`；page 3 在单显示器时留在 page 0 |
+| `page.show` | `{"page":0\|1\|2\|3\|4}` | 调用真实 `ShowPage(page)`；越界 422 `invalid_argument`；page 2（显示器配置）在单显示器时留在 page 0 |
 | `ui.click` | `{"target":"overview.prev\|overview.next\|sources.recount\|sources.allOn\|sources.allOff\|sources.subscribe\|sources.clearCache"}` | 仅接受这 7 个目标；`overview.next/prev` 是异步 job，其余同步 |
 | `ui.select` | `{"target":"overview.style\|overview.interval\|overview.order\|general.theme\|general.language\|display.mode\|display.update","index":N}` | 校验页、启用状态与索引后设置真实控件 `SelectedIndex`，真实处理器写沙箱 ini；越界 422，禁用 409 `control_disabled` |
 | `ui.toggle` | `{"target":"general.autoStart\|general.startMinimized\|general.updateCheck\|general.aspectAware\|general.colorMode\|general.colorSlide\|general.colorRhythm\|general.colorDim"}` | 翻转真实 `Checked` 并触发处理器；禁用 409 `control_disabled` |
@@ -268,7 +268,7 @@ job 完成后 `GET /v1/actions/act-000002` 示例：
 | `scene.update` | `{"id":"...","name?":..,"snapshot?":..,"triggers?":..}` | 编辑用户场景（省略字段保留原值；`snapshot` 内缺省字段沿用原快照）；当前场景编辑后立即重新应用；默认场景（`"default"`）只允许改快照，改名/加触发器 422 `default_protected`；未知 id 404 `not_found`；校验失败 422 `validation_failed` |
 | `scene.delete` | `{"id":"..."}` | 删除用户场景；当前场景先切回默认并应用默认快照；默认场景 409 `default_protected`；未知 id 404 `not_found` |
 | `scene.duplicate` | `{"id":"..."}` | 复制场景（走真实 `TryDuplicateScene`，含快照与触发器，不激活）：名称按本地化的「新场景」及「新场景（1）」等递增；允许与源场景触发条件相同；未知 id 404 `not_found`；失败 422 `validation_failed`；返回 `id/name` |
-| `scene.activate` | `{"id":"..."}` | 手动切换（等同托盘「场景」点击，必要时设置 `manualHold`；active 改变成功后触发一次新的壁纸切换并等到完成）；未知 id 404 `not_found`；返回 `activeSceneId/lastSatisfied/manualHold` |
+| `scene.activate` | `{"id":"..."}` | 手动切换（等同托盘/场景菜单点击，必要时设置 `manualHold`；active 改变成功后触发一次新的壁纸切换并等到完成；对当前场景再次激活会重新应用其快照、覆盖实时修改并清除漂移提示，不额外切换壁纸）；未知 id 404 `not_found`；返回 `activeSceneId/lastSatisfied/manualHold` |
 | `scene.validate` | `{"id?":..,"name?":..,"snapshot?":..,"triggers?":..}` | 只校验不写入；返回 `valid/nameError/sourceError/triggerError/firstErrorCondition/errors[]/conflicts[{sceneId,sceneName,message}]`；带 `id` 时排除该场景自身 |
 | `scene.simulate` | `{"now?":ISO 或 {"date":"YYYY-MM-DD","hour":0..23,"minute":0..59,"second?":0..59} 或 null,"exe?":字符串或 null,"power?":"ac\|battery\|null"}` | 注入触发评估的时间/前台程序/电源来源（独立于色彩作息 `ColorClock`）；`null` 清空恢复真实来源；返回生效值 |
 | `scene.tick` | `{}` | 跑一次自动触发评估器（`MainForm` 忙碌、场景弹窗打开、诊断模式下本轮延后）；触发切换场景时换一次壁纸并等到完成；返回 `activeSceneId/lastSatisfied/manualHold/autoBase` |
@@ -347,7 +347,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:$($info.port)/v1/state" -Headers $heade
 
 ```powershell
 $base = "http://127.0.0.1:$($info.port)"
-$body = @{ name = "page.show"; args = @{ page = 2 } } | ConvertTo-Json -Depth 5
+$body = @{ name = "page.show"; args = @{ page = 4 } } | ConvertTo-Json -Depth 5
 Invoke-RestMethod -Method Post -Uri "$base/v1/actions" -Headers $headers -ContentType "application/json" -Body $body
 
 $body = @{ name = "ui.select"; args = @{ target = "general.theme"; index = 1 } } | ConvertTo-Json -Depth 5

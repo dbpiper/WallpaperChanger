@@ -384,15 +384,13 @@ namespace WallpaperChanger
             if (row == null) return menu;
             SceneRowView r2 = row;
             bool isCurrent = r2.Current;
-            MenuItem activate = new MenuItem
+            menu.Add(new MenuItem
             {
                 Text = Loc.T("scene.menu.activate"),
-                Enabled = !isCurrent,
-                Tooltip = isCurrent ? Loc.T("scene.menu.activate.currentHint") : ""
-            };
-            if (!isCurrent)
-                activate.Chosen = delegate { Action<string> h = ActivateRequested; if (h != null) h(r2.Id); };
-            menu.Add(activate);
+                Enabled = true,
+                Tooltip = isCurrent ? Loc.T("scene.menu.activate.currentHint") : "",
+                Chosen = delegate { Action<string> h = ActivateRequested; if (h != null) h(r2.Id); }
+            });
             menu.Add(new MenuItem
             {
                 Text = Loc.T("scene.menu.duplicate"),

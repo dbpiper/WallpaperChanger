@@ -335,6 +335,45 @@ class SceneTests(unittest.TestCase):
 
     # ---- 4. sources boundary -------------------------------------------
 
+    def test_current_scene_can_be_reactivated_to_clear_drift(self):
+        with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
+            self._wait_sources(tp)
+            j = self._ok(tp.action("scene.create", {"name": "工作", "snapshot": {
+                "intervalMinutes": 30,
+                "sources": [{"key": str(self.a), "on": True}, {"key": str(self.b), "on": False}],
+            }}))
+            sid = j["action"]["result"]["id"]
+            j = self._ok(tp.action("scene.activate", {"id": sid}))
+            item = self._item(j["state"]["scenes"], sid)
+            self.assertIs(item["current"], True)
+            self.assertIs(item["drift"], False)
+            self.assertIs(item["menuActivateEnabled"], True)
+            self.assertTrue(item["menuActivateTooltip"])
+            self.assertEqual([self._norm(x) for x in j["state"]["config"]["disabledFolders"]],
+                             [self._norm(self.b)])
+
+            # Changing settings after the scene was applied marks drift, and
+            # the activate menu item stays clickable on the current row.
+            self._ok(tp.action("sources.setEnabled", {"path": str(self.a), "enabled": False}))
+            self._ok(tp.action("sources.setEnabled", {"path": str(self.b), "enabled": True}))
+            item = self._item(self._scenes_state(tp), sid)
+            self.assertIs(item["drift"], True)
+            self.assertIn("应用该场景设置", " ".join(item["badges"]))
+            self.assertIs(item["menuActivateEnabled"], True)
+            self.assertTrue(item["menuActivateTooltip"])
+
+            # Re-activating the current scene reapplies its snapshot over the
+            # live edits and clears the drift badge without changing active.
+            j = self._ok(tp.action("scene.activate", {"id": sid}))
+            item = self._item(j["state"]["scenes"], sid)
+            self.assertEqual(j["state"]["scenes"]["activeSceneId"], sid)
+            self.assertIs(item["drift"], False)
+            self.assertFalse(any("应用该场景设置" in b for b in item["badges"]))
+            self.assertEqual([self._norm(x) for x in j["state"]["config"]["disabledFolders"]],
+                             [self._norm(self.b)])
+            self.assertEqual(j["state"]["config"]["intervalMinutes"], 30)
+
+
     def test_source_states_manual_picked_and_missing_source_warnings(self):
         with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
             self._wait_sources(tp)
@@ -991,15 +1030,18 @@ class SceneTests(unittest.TestCase):
             self._wait_sources(tp)
             j = self._ok(tp.action("scene.create", {"name": "Scene A"}))
             sid = j["action"]["result"]["id"]
-            j = self._ok(tp.action("page.show", {"page": 4}))
-            self.assertEqual(j["state"]["ui"]["page"], 4)
+            j = self._ok(tp.action("page.show", {"page": 3}))
+            self.assertEqual(j["state"]["ui"]["page"], 3)
             titles = j["state"]["ui"]["pageTitles"]
             self.assertEqual(len(titles), 5)
-            self.assertTrue(titles[4])
+            self.assertTrue(titles[3])
             tray = j["state"]["scenes"]["tray"]
             self.assertEqual([t["text"] for t in tray], ["默认场景", "Scene A"])
             self.assertEqual([t["checked"] for t in tray], [True, False])
             self.assertTrue(all(t["toolTip"] for t in tray))
+            # Scene items are flat at the top of the tray menu; the separator
+            # directly after them splits the original action block.
+            self.assertEqual(j["state"]["scenes"]["traySeparatorIndex"], 2)
 
             # activation updates tray check marks
             j = self._ok(tp.action("scene.activate", {"id": sid}))
@@ -1007,17 +1049,17 @@ class SceneTests(unittest.TestCase):
             self.assertEqual([t["checked"] for t in tray], [False, True])
 
             # English / Japanese localize page title, list rows and tray
-            self._ok(tp.action("page.show", {"page": 2}))
+            self._ok(tp.action("page.show", {"page": 4}))
             j = self._ok(tp.action("ui.select", {"target": "general.language", "index": 1}))
             en_titles = j["state"]["ui"]["pageTitles"]
-            self.assertNotEqual(en_titles[4], titles[4])
+            self.assertNotEqual(en_titles[3], titles[3])
             en = j["state"]["scenes"]
             self.assertEqual(en["list"][0]["name"], "Default")
             self.assertEqual(en["tray"][0]["text"], "Default")
             self.assertEqual(en["tray"][1]["text"], "Scene A")
             j = self._ok(tp.action("ui.select", {"target": "general.language", "index": 2}))
             ja_titles = j["state"]["ui"]["pageTitles"]
-            self.assertNotEqual(ja_titles[4], en_titles[4])
+            self.assertNotEqual(ja_titles[3], en_titles[3])
             ja = j["state"]["scenes"]
             self.assertNotEqual(ja["list"][0]["name"], en["list"][0]["name"])
             self.assertNotEqual(ja["tray"][0]["text"], en["tray"][0]["text"])
@@ -1080,7 +1122,7 @@ class SceneTests(unittest.TestCase):
         with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
             self._wait_sources(tp)
             self._ok(tp.action("simulate.monitors", {"count": 2}))
-            self._ok(tp.action("page.show", {"page": 3}))
+            self._ok(tp.action("page.show", {"page": 2}))
             self._ok(tp.action("ui.select", {"target": "display.mode", "index": 1}))
             self._ok(tp.action("ui.select", {"target": "display.update", "index": 1}))
             j = self._ok(tp.action("display.setSources", {

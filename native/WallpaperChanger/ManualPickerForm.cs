@@ -32,6 +32,7 @@ namespace WallpaperChanger
         private PickerCanvas canvas;
         private Label lblGridInfo;
         private Label lblBottomHint;
+        private Label lblBottomLocalOnly;
         private Button btnDisableAll;
         private Button btnSave;
         private Button escButton;   // invisible Esc target; see the constructor
@@ -265,6 +266,13 @@ namespace WallpaperChanger
             lblBottomHint.SetBounds(16, 0, 600, 22);
             Controls.Add(lblBottomHint);
 
+            lblBottomLocalOnly = new Label();
+            lblBottomLocalOnly.Text = Loc.T("picker.bottom.localonly");
+            lblBottomLocalOnly.Tag = Theme.RoleMuted;
+            lblBottomLocalOnly.AutoEllipsis = true;
+            lblBottomLocalOnly.SetBounds(16, 22, 600, 22);
+            Controls.Add(lblBottomLocalOnly);
+
             // Save and close in one step: normal flow is "curate, then leave".
             btnSave = new Button();
             btnSave.Text = Loc.T("picker.saveclose");
@@ -413,7 +421,7 @@ namespace WallpaperChanger
             lblPlaceholder.SetBounds(6, 4, filterW - 12, 22);
 
             int top = Math.Max(btnAll.Bottom, filterFrame.Bottom) + (int)(10 * sf);
-            int bottomBarH = (int)(54 * sf);
+            int bottomBarH = (int)(66 * sf);
             canvas.SetBounds((int)(14 * sf), top,
                 ClientSize.Width - (int)(28 * sf),
                 Math.Max(120, ClientSize.Height - top - bottomBarH));
@@ -429,8 +437,9 @@ namespace WallpaperChanger
             btnDisableAll.Location = new Point(btnSave.Left - btnDisableAll.Width - (int)(10 * sf), barTop);
             if (btnDisableAll.Left < (int)(14 * sf))
                 btnDisableAll.Left = (int)(14 * sf);
-            lblBottomHint.SetBounds((int)(16 * sf), btnSave.Top + (int)(4 * sf),
-                Math.Max(100, btnDisableAll.Left - (int)(16 * sf) - (int)(10 * sf)), 22);
+            int hintW = Math.Max(100, btnDisableAll.Left - (int)(16 * sf) - (int)(10 * sf));
+            lblBottomHint.SetBounds((int)(16 * sf), btnSave.Top - (int)(10 * sf), hintW, 22);
+            lblBottomLocalOnly.SetBounds((int)(16 * sf), btnSave.Top + (int)(12 * sf), hintW, 22);
         }
 
         private void StartScan()

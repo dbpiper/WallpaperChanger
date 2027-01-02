@@ -249,7 +249,7 @@ namespace WallpaperChanger
             }
             if (!string.Equals(oldPrimaryId, primaryTrack.MonitorId, StringComparison.OrdinalIgnoreCase))
                 historySweep = false;
-            if (monitors.Count < 2 && currentPage == 3) ShowPage(0);
+            if (monitors.Count < 2 && currentPage == 2) ShowPage(0);
             SeedStartupDisplayWallpapers();
             SyncSequentialCursorFromConfig();
             RebuildDisplayCards();
@@ -354,7 +354,7 @@ namespace WallpaperChanger
         {
             if (rail == null) return;
             rail.DisabledHint = Loc.T("disp.disabled.hint");
-            rail.SetItemEnabled(3, monitors.Count >= 2);
+            rail.SetItemEnabled(2, monitors.Count >= 2);
         }
 
         private bool DisplayNavEnabled

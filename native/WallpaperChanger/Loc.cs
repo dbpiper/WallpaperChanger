@@ -205,6 +205,7 @@ namespace WallpaperChanger
             m["picker.saved.off"] = "已保存：没有勾选壁纸，手动壁纸选择已关闭（恢复全部壁纸切换）";
             m["picker.confirm.close"] = "有未保存的勾选更改，关闭前要保存吗？";
             m["picker.bottom.hint"] = "未勾选的壁纸不参与自动 / 手动切换；随机顺序开关不受影响，仍在勾选池内打乱";
+            m["picker.bottom.localonly"] = "本功能只适用于启用状态的本地壁纸源。";
             m["picker.src.label"] = "壁纸源:";
             m["picker.src.all"] = "全部壁纸";
             m["picker.src.picked"] = "已选中的壁纸 ({0})";
@@ -535,11 +536,11 @@ namespace WallpaperChanger
             m["scene.err.save"] = "场景保存失败：无法写入 scenes.json";
             m["scene.badge.default"] = "默认";
             m["scene.badge.current"] = "当前";
-            m["scene.badge.drift"] = "当前设置有改动";
+            m["scene.badge.drift"] = "在应用该场景设置之后你又修改了其他设置";
             m["scene.badge.warn"] = "有提醒";
             m["scene.row.menu"] = "场景操作菜单";
             m["scene.menu.activate"] = "激活此场景";
-            m["scene.menu.activate.currentHint"] = "当前正在使用此场景";
+            m["scene.menu.activate.currentHint"] = "重新应用此场景设置，覆盖当前修改";
             m["scene.menu.duplicate"] = "复制";
             m["scene.menu.edit"] = "编辑";
             m["scene.menu.delete"] = "删除";
@@ -636,7 +637,6 @@ namespace WallpaperChanger
             m["scene.delete.title"] = "删除场景";
             m["scene.delete.body"] = "确定删除场景「{0}」？删除后无法恢复；若它是当前场景，将切回默认场景并应用默认快照；触发条件一并删除。";
             m["scene.delete.confirm"] = "删除";
-            m["tray.scenes"] = "场景";
             m["scene.status.applied"] = "已切换到场景：{0}";
             return m;
         }
@@ -745,6 +745,7 @@ namespace WallpaperChanger
             m["picker.saved.off"] = "Saved: no wallpapers checked, manual selection off (all wallpapers rotate)";
             m["picker.confirm.close"] = "There are unsaved changes. Save before closing?";
             m["picker.bottom.hint"] = "Unchecked wallpapers never rotate; the random-order option keeps working inside the checked set";
+            m["picker.bottom.localonly"] = "This feature only applies to enabled local wallpaper sources.";
             m["picker.src.label"] = "Source:";
             m["picker.src.all"] = "All wallpapers";
             m["picker.src.picked"] = "Checked wallpapers ({0})";
@@ -1075,11 +1076,11 @@ namespace WallpaperChanger
             m["scene.err.save"] = "Could not save scenes: failed to write scenes.json";
             m["scene.badge.default"] = "Default";
             m["scene.badge.current"] = "Current";
-            m["scene.badge.drift"] = "Settings changed";
+            m["scene.badge.drift"] = "You changed other settings after this scene was applied";
             m["scene.badge.warn"] = "Warning";
             m["scene.row.menu"] = "Scene actions";
             m["scene.menu.activate"] = "Activate scene";
-            m["scene.menu.activate.currentHint"] = "This scene is already active";
+            m["scene.menu.activate.currentHint"] = "Re-apply this scene's settings and overwrite current changes";
             m["scene.menu.duplicate"] = "Duplicate";
             m["scene.menu.edit"] = "Edit";
             m["scene.menu.delete"] = "Delete";
@@ -1176,7 +1177,6 @@ namespace WallpaperChanger
             m["scene.delete.title"] = "Delete scene";
             m["scene.delete.body"] = "Delete scene \"{0}\"? This cannot be undone. If it is the current scene, the app switches back to the default scene and applies its snapshot. Its triggers are removed too.";
             m["scene.delete.confirm"] = "Delete";
-            m["tray.scenes"] = "Scenes";
             m["scene.status.applied"] = "Switched to scene: {0}";
             return m;
         }
@@ -1285,6 +1285,7 @@ namespace WallpaperChanger
             m["picker.saved.off"] = "保存しました：壁紙がチェックされていないため、手動壁紙選択は無効です（すべての壁紙が対象）";
             m["picker.confirm.close"] = "未保存の変更があります。閉じる前に保存しますか？";
             m["picker.bottom.hint"] = "未チェックの壁紙は切り替え対象外です。ランダム順序の設定はそのまま動作します";
+            m["picker.bottom.localonly"] = "この機能は有効なローカル壁紙ソースにのみ適用されます。";
             m["picker.src.label"] = "壁紙ソース:";
             m["picker.src.all"] = "すべての壁紙";
             m["picker.src.picked"] = "選択済みの壁紙 ({0})";
@@ -1618,11 +1619,11 @@ namespace WallpaperChanger
             m["scene.err.save"] = "シーンの保存に失敗しました：scenes.json に書き込めません";
             m["scene.badge.default"] = "デフォルト";
             m["scene.badge.current"] = "現在";
-            m["scene.badge.drift"] = "設定が変更されています";
+            m["scene.badge.drift"] = "このシーンの設定を適用後に他の設定も変更しました";
             m["scene.badge.warn"] = "注意";
             m["scene.row.menu"] = "シーンメニュー";
             m["scene.menu.activate"] = "このシーンを有効化";
-            m["scene.menu.activate.currentHint"] = "このシーンは現在使用中です";
+            m["scene.menu.activate.currentHint"] = "このシーンの設定を再適用し、現在の変更を上書きします";
             m["scene.menu.duplicate"] = "複製";
             m["scene.menu.edit"] = "編集";
             m["scene.menu.delete"] = "削除";
@@ -1719,7 +1720,6 @@ namespace WallpaperChanger
             m["scene.delete.title"] = "シーンを削除";
             m["scene.delete.body"] = "シーン「{0}」を削除しますか？元に戻せません。現在のシーンの場合はデフォルトシーンに切り替えてそのスナップショットを適用します。トリガー条件も一緒に削除されます。";
             m["scene.delete.confirm"] = "削除";
-            m["tray.scenes"] = "シーン";
             m["scene.status.applied"] = "シーンを切り替えました：{0}";
             return m;
         }

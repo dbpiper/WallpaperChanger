@@ -159,7 +159,8 @@ namespace WallpaperChanger
         private string sceneLastSatisfied = "";
         private string sceneAutoBase = SceneDoc.DefaultId;
         private bool sceneManualHold;
-        private ToolStripMenuItem miScenes;
+        private ToolStripSeparator traySceneSeparator;
+        private readonly List<ToolStripMenuItem> traySceneItems = new List<ToolStripMenuItem>();
         private PageStack scenePage;
         private CardPanel cardScenes;
         private SceneList sceneList;
@@ -623,11 +624,15 @@ namespace WallpaperChanger
 
         private void SyncTrayScenes()
         {
-            if (miScenes == null) return;
-            miScenes.Text = Loc.T("tray.scenes");
-            miScenes.DropDownItems.Clear();
-            if (sceneDoc == null) return;
-            List<SceneDef> all = sceneDoc.AllInOrder();
+            if (trayMenu == null || traySceneSeparator == null) return;
+            // Scene items live flat at the top of the first-level tray menu,
+            // above traySceneSeparator, followed by the original action block.
+            int sepIndex = trayMenu.Items.IndexOf(traySceneSeparator);
+            if (sepIndex < 0) return;
+            for (int i = sepIndex - 1; i >= 0; i--)
+                trayMenu.Items.RemoveAt(i);
+            traySceneItems.Clear();
+            List<SceneDef> all = sceneDoc == null ? new List<SceneDef>() : sceneDoc.AllInOrder();
             for (int i = 0; i < all.Count; i++)
             {
                 SceneDef s = all[i];
@@ -636,12 +641,17 @@ namespace WallpaperChanger
                 item.ToolTipText = SceneRules.DescribeTriggers(s.Triggers);
                 string id = s.Id;
                 item.Click += delegate { OnManualSceneChosen(id); };
-                miScenes.DropDownItems.Add(item);
-                if (s.IsDefault && all.Count > 1) miScenes.DropDownItems.Add(new ToolStripSeparator());
+                traySceneItems.Add(item);
+                trayMenu.Items.Insert(i, item);
             }
+            traySceneSeparator.Visible = traySceneItems.Count > 0;
         }
 
-        internal ToolStripMenuItem Test_TrayScenesItem { get { return miScenes; } }
+        internal List<ToolStripMenuItem> Test_TraySceneItems { get { return traySceneItems; } }
+        internal int Test_TraySceneSeparatorIndex
+        {
+            get { return trayMenu == null || traySceneSeparator == null ? -1 : trayMenu.Items.IndexOf(traySceneSeparator); }
+        }
 
         // Manual pick from the tray. Sets manual hold when an auto scene is
         // currently satisfied, otherwise clears the auto edge state.
@@ -1058,6 +1068,24 @@ namespace WallpaperChanger
             List<SceneList.MenuItem> items = sceneList.BuildMenu(id);
             foreach (SceneList.MenuItem it in items)
                 if (it.Text == Loc.T("scene.menu.delete")) return it.Tooltip ?? "";
+            return "";
+        }
+
+        internal bool Test_SceneRowMenuActivateEnabled(string id)
+        {
+            if (sceneList == null) return false;
+            List<SceneList.MenuItem> items = sceneList.BuildMenu(id);
+            foreach (SceneList.MenuItem it in items)
+                if (it.Text == Loc.T("scene.menu.activate")) return it.Enabled;
+            return false;
+        }
+
+        internal string Test_SceneRowMenuActivateTooltip(string id)
+        {
+            if (sceneList == null) return "";
+            List<SceneList.MenuItem> items = sceneList.BuildMenu(id);
+            foreach (SceneList.MenuItem it in items)
+                if (it.Text == Loc.T("scene.menu.activate")) return it.Tooltip ?? "";
             return "";
         }
 

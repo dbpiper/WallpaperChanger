@@ -433,6 +433,8 @@ namespace WallpaperChanger
                 w.WriteBoolean("drift", drift);
                 w.WriteBoolean("warn", warnings.Count > 0);
                 w.WriteBoolean("canDelete", !s.IsDefault);
+                w.WriteBoolean("menuActivateEnabled", form.Test_SceneRowMenuActivateEnabled(s.Id));
+                w.WriteString("menuActivateTooltip", form.Test_SceneRowMenuActivateTooltip(s.Id));
                 w.WriteBoolean("menuDeleteEnabled", form.Test_SceneRowMenuDeleteEnabled(s.Id));
                 w.WriteString("menuDeleteTooltip", form.Test_SceneRowMenuDeleteTooltip(s.Id));
                 w.WriteString("triggerSummary", SceneRules.DescribeTriggers(s.Triggers));
@@ -464,21 +466,16 @@ namespace WallpaperChanger
             w.WriteEndArray();
 
             w.WriteStartArray("tray");
-            ToolStripMenuItem tray = form.Test_TrayScenesItem;
-            if (tray != null)
+            foreach (ToolStripMenuItem mi in form.Test_TraySceneItems)
             {
-                foreach (ToolStripItem item in tray.DropDownItems)
-                {
-                    ToolStripMenuItem mi = item as ToolStripMenuItem;
-                    if (mi == null) continue;
-                    w.WriteStartObject();
-                    w.WriteString("text", mi.Text ?? "");
-                    w.WriteBoolean("checked", mi.Checked);
-                    w.WriteString("toolTip", mi.ToolTipText ?? "");
-                    w.WriteEndObject();
-                }
+                w.WriteStartObject();
+                w.WriteString("text", mi.Text ?? "");
+                w.WriteBoolean("checked", mi.Checked);
+                w.WriteString("toolTip", mi.ToolTipText ?? "");
+                w.WriteEndObject();
             }
             w.WriteEndArray();
+            w.WriteNumber("traySeparatorIndex", form.Test_TraySceneSeparatorIndex);
 
             SceneForm sf = form.Test_SceneForm;
             if (sf == null)

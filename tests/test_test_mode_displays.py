@@ -56,7 +56,7 @@ class DisplayTests(unittest.TestCase):
             self.assertEqual(s["displays"]["count"], 1)
             self.assertIs(s["displays"]["available"], False)
             self.assertIs(s["displays"]["navEnabled"], False)
-            j = self._ok(tp.action("page.show", {"page": 3}))
+            j = self._ok(tp.action("page.show", {"page": 2}))
             self.assertEqual(j["state"]["ui"]["page"], 0)
             self._err(
                 tp.action("ui.select", {"target": "display.mode", "index": 1}),
@@ -75,7 +75,7 @@ class DisplayTests(unittest.TestCase):
             self.assertEqual(st["displays"]["cards"], 2)
             self.assertEqual(st["displays"]["historyTracks"], 1)
 
-            self._ok(tp.action("page.show", {"page": 3}))
+            self._ok(tp.action("page.show", {"page": 2}))
             j = self._ok(tp.action("ui.select", {"target": "display.mode", "index": 1}))
             st = j["state"]
             self.assertEqual(st["config"]["displayMode"], 1)
@@ -133,7 +133,7 @@ class DisplayTests(unittest.TestCase):
             self.assertEqual(st["displays"]["items"][1]["current"], second[1])
             self.assertEqual(st["displays"]["items"][0]["forward"], [])
 
-            self._ok(tp.action("page.show", {"page": 3}))
+            self._ok(tp.action("page.show", {"page": 2}))
             j = self._ok(tp.action("ui.select", {"target": "display.mode", "index": 0}))
             st = j["state"]
             self.assertEqual(st["config"]["displayMode"], 0)
@@ -171,7 +171,7 @@ class DisplayTests(unittest.TestCase):
             # One shared-mode Next first: this fills the primary's deck and
             # mirrors it onto every other track.
             self._ok(tp.action("ui.click", {"target": "overview.next"}, wait_ms=5000))
-            self._ok(tp.action("page.show", {"page": 3}))
+            self._ok(tp.action("page.show", {"page": 2}))
             j = self._ok(tp.action("ui.select", {"target": "display.mode", "index": 1}))
             self.assertEqual(j["state"]["displays"]["historyTracks"], 2)
             self._ok(tp.action("page.show", {"page": 0}))
@@ -207,7 +207,7 @@ class DisplayTests(unittest.TestCase):
         with h.TestProcess(seed_text=self._seed(fixtures), fixtures_dir=fixtures) as tp:
             self._wait_counts(tp, 3)
             self._ok(tp.action("simulate.monitors", {"count": 2}))
-            self._ok(tp.action("page.show", {"page": 3}))
+            self._ok(tp.action("page.show", {"page": 2}))
             self._ok(tp.action("ui.select", {"target": "display.mode", "index": 1}))
             j = self._ok(tp.action("ui.select", {"target": "display.update", "index": 1}))
             self.assertEqual(j["state"]["config"]["displayUpdate"], 1)
@@ -294,7 +294,7 @@ class DisplayTests(unittest.TestCase):
         fixtures = self._fixture_dir(2)
         with h.TestProcess(seed_text=self._seed(fixtures), fixtures_dir=fixtures) as tp:
             self._ok(tp.action("simulate.monitors", {"count": 2}))
-            self._ok(tp.action("page.show", {"page": 3}))
+            self._ok(tp.action("page.show", {"page": 2}))
             self._ok(tp.action("ui.select", {"target": "display.mode", "index": 1}))
             self._ok(tp.action("ui.select", {"target": "display.update", "index": 1}))
             self._ok(tp.action("page.show", {"page": 0}))

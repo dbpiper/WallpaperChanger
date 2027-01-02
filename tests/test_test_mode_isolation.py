@@ -302,7 +302,7 @@ class IsolationTests(unittest.TestCase):
             self.assertEqual(r.status, 200, r.raw)
             self.assertEqual(r.json["action"]["status"], "completed")
 
-            r = tp.action("page.show", {"page": 2})
+            r = tp.action("page.show", {"page": 4})
             self.assertEqual(r.status, 200)
             r = tp.action("ui.toggle", {"target": "general.autoStart"})
             self.assertEqual(r.status, 200)

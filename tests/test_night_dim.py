@@ -113,13 +113,13 @@ class NightDimTests(unittest.TestCase):
             self.assertEqual(Path(j["state"]["apply"]["last"]["path"]).name, "white.png")
 
             self._ok(tp.action("time.set", {"hour": 23}))
-            self._ok(tp.action("page.show", {"page": 2}))
+            self._ok(tp.action("page.show", {"page": 4}))
             self._ok(tp.action("ui.toggle", {"target": "general.colorDim"}))
             self._ok(tp.action("page.show", {"page": 0}))
             j = self._next(tp)
             self.assertEqual(Path(j["state"]["apply"]["last"]["path"]).name, "white.png")
 
-            self._ok(tp.action("page.show", {"page": 2}))
+            self._ok(tp.action("page.show", {"page": 4}))
             self._ok(tp.action("ui.toggle", {"target": "general.colorDim"}))
             self._ok(tp.action("ui.toggle", {"target": "general.colorMode"}))
             self._ok(tp.action("page.show", {"page": 0}))

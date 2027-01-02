@@ -227,7 +227,7 @@ class ColorSlideTests(unittest.TestCase):
             self.assertIn("color_rhythm=1", tp.read_ini())
             self.assertIn("color_dim=1", tp.read_ini())
 
-            self._ok(tp.action("page.show", {"page": 2}))
+            self._ok(tp.action("page.show", {"page": 4}))
             j = self._ok(tp.action("ui.toggle", {"target": "general.colorMode"}))
             self.assertIs(j["state"]["config"]["colorMode"], True)
             self.assertIs(j["state"]["ui"]["labels"]["colorSlideVisible"], True)

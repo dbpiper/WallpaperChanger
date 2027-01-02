@@ -156,7 +156,7 @@ class AspectAwareTests(unittest.TestCase):
             st = tp.state().json
             self.assertIs(st["config"]["aspectAware"], False)
             self.assertIn("aspect_aware=0", tp.read_ini())
-            self._ok(tp.action("page.show", {"page": 2}))
+            self._ok(tp.action("page.show", {"page": 4}))
             j = self._ok(tp.action("ui.toggle", {"target": "general.aspectAware"}))
             self.assertIs(j["state"]["config"]["aspectAware"], True)
             self.assertIn("aspect_aware=1", tp.read_ini())
@@ -178,7 +178,7 @@ class AspectAwareTests(unittest.TestCase):
                 "count": 2,
                 "sizes": [{"width": 1080, "height": 1920}, {"width": 1920, "height": 1080}],
             }))
-            self._ok(tp.action("page.show", {"page": 3}))
+            self._ok(tp.action("page.show", {"page": 2}))
             self._ok(tp.action("ui.select", {"target": "display.mode", "index": 1}))
             self._ok(tp.action("page.show", {"page": 0}))
 
