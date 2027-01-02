@@ -812,7 +812,7 @@ namespace WallpaperChanger
     // semibold title hierarchy, 8px cards, 36px controls, Cancel left of the
     // accent action — and is deliberately as wide as the main window instead
     // of being squeezed into a narrow phone-shaped sheet.
-    internal sealed class SceneForm : Form, IThemed
+    internal sealed class SceneForm : Form, IThemed, IMotionHost
     {
         private const int DesignW = 920;
         private const int DesignH = 780;
@@ -904,6 +904,13 @@ namespace WallpaperChanger
         private int scrollY;
         private int contentH;
         private int wallCardTopContent;
+        private readonly Dictionary<Control, Rectangle> topLayout = new Dictionary<Control, Rectangle>();
+        private bool topLayoutValid;
+        private double wheelAccumDesign;
+        private bool wheelScrolling;
+        private double wheelPos;
+        private double wheelTarget;
+        private double lastWheelTick;
 
         internal SceneForm(MainForm host, SceneDef existing, bool isDefault, bool isNew)
         {
@@ -1302,9 +1309,37 @@ namespace WallpaperChanger
         private void SetScrollDesign(int designY)
         {
             int next = Math.Max(0, Math.Min(MaxScrollY(), designY));
+            wheelScrolling = false;
+            wheelPos = wheelTarget = next;
             if (next == scrollY) return;
             scrollY = next;
-            RelayoutContent();
+            ApplyContentScroll();
+        }
+
+        public bool StepMotion(double now)
+        {
+            if (!wheelScrolling) return false;
+            double dt = now - lastWheelTick;
+            lastWheelTick = now;
+            if (dt <= 0) dt = 0.016;
+            else if (dt > 0.08) dt = 0.08;
+            double diff = wheelTarget - wheelPos;
+            if (Math.Abs(diff) < 0.35)
+            {
+                wheelPos = wheelTarget;
+                wheelScrolling = false;
+            }
+            else
+            {
+                wheelPos += diff * (1.0 - Math.Exp(-26.0 * dt));
+            }
+            int next = (int)Math.Round(Math.Max(0, Math.Min(MaxScrollY(), wheelPos)));
+            if (next != scrollY)
+            {
+                scrollY = next;
+                ApplyContentScroll();
+            }
+            return wheelScrolling;
         }
 
         // The name box is sized to hold the longest allowed name (worst case:
@@ -2053,8 +2088,31 @@ namespace WallpaperChanger
 
         private void PlaceTop(Control c, int xDesign, int yDesignContent, int wDesign, int hDesign)
         {
-            int scrollPx = Gfx.S(this, scrollY);
-            c.SetBounds(Gfx.S(this, PadX + xDesign), Gfx.S(this, yDesignContent) - scrollPx, Gfx.S(this, wDesign), Gfx.S(this, hDesign));
+            topLayout[c] = new Rectangle(PadX + xDesign, yDesignContent, wDesign, hDesign);
+            ApplyTopBounds(c);
+        }
+
+        private void ApplyTopBounds(Control c)
+        {
+            Rectangle r;
+            if (!topLayout.TryGetValue(c, out r)) return;
+            int x = Gfx.S(this, r.X);
+            int y = Gfx.S(this, r.Y) - Gfx.S(this, scrollY);
+            int w = Gfx.S(this, r.Width);
+            int h = Gfx.S(this, r.Height);
+            if (c.Left != x || c.Top != y || c.Width != w || c.Height != h)
+                c.SetBounds(x, y, w, h);
+        }
+
+        private void ApplyContentScroll()
+        {
+            if (!laidOut || contentHost == null) return;
+            if (!topLayoutValid) { RelayoutContent(); return; }
+            foreach (KeyValuePair<Control, Rectangle> kv in topLayout)
+            {
+                if (object.ReferenceEquals(kv.Key.Parent, contentHost)) ApplyTopBounds(kv.Key);
+            }
+            contentHost.Invalidate();
         }
 
         private static void PutInCard(Control c, int lx, int ly, int w, int h)
@@ -2173,6 +2231,7 @@ namespace WallpaperChanger
         private void RelayoutContent()
         {
             if (!laidOut || contentHost == null) return;
+            topLayoutValid = false;
             int contentTopStart = scrollY;
 
             // ---- name block (direct children of contentHost)
@@ -2488,15 +2547,38 @@ namespace WallpaperChanger
             if (contentTopStart != scrollY) { RelayoutContent(); return; }
             for (int i = divPoolUsed; i < divPool.Count; i++) divPool[i].Visible = false;
             for (int i = 0; i < divPoolUsed; i++) divPool[i].BringToFront();
+            wheelScrolling = false;
+            wheelPos = wheelTarget = scrollY;
+            topLayoutValid = true;
             contentHost.Invalidate();
         }
 
         protected internal override bool HandleMouseWheel(int delta)
         {
             int maxScroll = MaxScrollY();
-            if (maxScroll <= 0) return false;
-            int step = delta < 0 ? 72 : -72;
-            SetScrollDesign(scrollY + step);
+            if (maxScroll <= 0) { wheelScrolling = false; wheelAccumDesign = 0; return false; }
+            if (delta == 0) return true;
+            double step = -delta / 120.0 * 72.0;
+            if (Motion.Reduced || !Motion.CanAnimate(this))
+            {
+                wheelScrolling = false;
+                wheelAccumDesign += step;
+                int move = (int)wheelAccumDesign;
+                if (move == 0) return true;
+                wheelAccumDesign -= move;
+                SetScrollDesign(scrollY + move);
+                return true;
+            }
+            if (!wheelScrolling)
+            {
+                wheelPos = scrollY;
+                wheelTarget = scrollY;
+            }
+            wheelTarget = Math.Max(0, Math.Min(maxScroll, wheelTarget + step));
+            if (wheelTarget == wheelPos) return true;
+            wheelScrolling = true;
+            lastWheelTick = Motion.Now;
+            Motion.Pump(this);
             return true;
         }
 

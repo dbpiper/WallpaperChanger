@@ -54,6 +54,13 @@ namespace WallpaperChanger
         private readonly List<int> rowHeights = new List<int>();
         private readonly List<int> designTops = new List<int>();
         private readonly List<int> designHeights = new List<int>();
+        private readonly List<List<int>> designLineHeights = new List<List<int>>();
+        private readonly List<int> nameWidths = new List<int>();
+        private readonly List<List<int>> badgeWidths = new List<List<int>>();
+        private bool designDirty = true;
+        private bool deviceDirty = true;
+        private int cachedDpi;
+        private int cachedWidth = -1;
         private int totalDesignH = 1;
         private int hotRow = -1;
         private int hotDots = -1;
@@ -82,7 +89,7 @@ namespace WallpaperChanger
         {
             get
             {
-                MeasureDesign();
+                EnsureDesign();
                 return Math.Max(1, totalDesignH);
             }
         }
@@ -100,7 +107,14 @@ namespace WallpaperChanger
             expanded.Clear();
             foreach (string id in keep) expanded.Add(id);
             if (focusRow >= rows.Count) focusRow = rows.Count - 1;
+            InvalidateLayout();
             SyncHeight();
+        }
+
+        private void InvalidateLayout()
+        {
+            designDirty = true;
+            deviceDirty = true;
         }
 
         public bool IsExpanded(string id)
@@ -112,6 +126,7 @@ namespace WallpaperChanger
         {
             if (string.IsNullOrEmpty(id)) return;
             if (!expanded.Remove(id)) expanded.Add(id);
+            InvalidateLayout();
             SyncHeight();
             EventHandler h = ExpandedChanged;
             if (h != null) h(this, EventArgs.Empty);
@@ -153,24 +168,39 @@ namespace WallpaperChanger
         // All layout arithmetic is done in design pixels at 96 DPI so the
         // card's ContentHeight (which scales PreferredHeight by Gfx.S) agrees
         // with what OnPaint draws at the live DPI.
+        private void EnsureDesign()
+        {
+            if (!designDirty) return;
+            MeasureDesign();
+            designDirty = false;
+            deviceDirty = true;
+        }
+
         private void MeasureDesign()
         {
             designTops.Clear();
             designHeights.Clear();
+            designLineHeights.Clear();
             int y = 0;
             int designW = 684;
             foreach (SceneRowView r in rows)
             {
                 int h = RowH;
+                List<int> lineHs = new List<int>();
                 if (expanded.Contains(r.Id))
                 {
                     h += 10;
                     foreach (SceneDetailLine line in r.Details)
-                        h += MeasureLineHDesign(line, designW);
+                    {
+                        int lh = MeasureLineHDesign(line, designW);
+                        lineHs.Add(lh);
+                        h += lh;
+                    }
                     h += 12;
                 }
                 designTops.Add(y);
                 designHeights.Add(h);
+                designLineHeights.Add(lineHs);
                 y += h;
             }
             totalDesignH = Math.Max(1, y + 4);
@@ -180,7 +210,9 @@ namespace WallpaperChanger
         {
             // Derive every device coordinate from the single design layout so
             // hit testing, painting and the control height always agree.
-            MeasureDesign();
+            EnsureDesign();
+            int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+            if (!deviceDirty && cachedDpi == dpi && cachedWidth == Width) return;
             rowTops.Clear();
             rowHeights.Clear();
             for (int i = 0; i < designTops.Count; i++)
@@ -188,6 +220,22 @@ namespace WallpaperChanger
                 rowTops.Add(Gfx.S(this, designTops[i]));
                 rowHeights.Add(Gfx.S(this, designHeights[i]));
             }
+            nameWidths.Clear();
+            badgeWidths.Clear();
+            Font nameFont = Theme.UiFont(Theme.FsBodySm, Theme.WeightSemiBold, dpi);
+            foreach (SceneRowView r in rows)
+            {
+                Size ns = TextRenderer.MeasureText(r.Name ?? "", nameFont, new Size(10000, 0),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                nameWidths.Add(ns.Width);
+                List<int> ws = new List<int>();
+                foreach (SceneBadge badge in r.Badges)
+                    ws.Add(BadgeWidth(this, badge.Text, badge.Kind != SceneBadgeKind.Normal));
+                badgeWidths.Add(ws);
+            }
+            cachedDpi = dpi;
+            cachedWidth = Width;
+            deviceDirty = false;
         }
 
         private Rectangle DotsRectDevice(int i)
@@ -211,6 +259,14 @@ namespace WallpaperChanger
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            deviceDirty = true;
+            Invalidate();
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            deviceDirty = true;
             Invalidate();
         }
 
@@ -372,6 +428,7 @@ namespace WallpaperChanger
             if (cur != on)
             {
                 if (on) expanded.Add(id); else expanded.Remove(id);
+                InvalidateLayout();
                 SyncHeight();
                 EventHandler h = ExpandedChanged;
                 if (h != null) h(this, EventArgs.Empty);
@@ -551,14 +608,21 @@ namespace WallpaperChanger
             return sz.Width + Gfx.S(c, 8) * 2;
         }
 
-        private static float DrawBadge(Graphics g, Control c, string text, int x, int y, Color back, Color fore, bool bold)
+        private int CachedBadgeWidth(int rowIndex, int badgeIndex, SceneBadge badge)
         {
-            if (string.IsNullOrEmpty(text)) return 0;
+            if (rowIndex >= 0 && rowIndex < badgeWidths.Count)
+            {
+                List<int> ws = badgeWidths[rowIndex];
+                if (badgeIndex >= 0 && badgeIndex < ws.Count) return ws[badgeIndex];
+            }
+            return BadgeWidth(this, badge.Text, badge.Kind != SceneBadgeKind.Normal);
+        }
+
+        private static float DrawBadge(Graphics g, Control c, string text, int w, int x, int y, Color back, Color fore, bool bold)
+        {
+            if (string.IsNullOrEmpty(text) || w <= 0) return 0;
             Font f = Theme.UiFont(Theme.FsCap, bold ? Theme.WeightSemiBold : Theme.WeightRegular, c.DeviceDpi > 0 ? c.DeviceDpi : 96);
-            Size sz = TextRenderer.MeasureText(text, f, new Size(10000, 0), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-            int padX = Gfx.S(c, 8);
             int h = Gfx.S(c, 20);
-            int w = sz.Width + padX * 2;
             RectangleF r = new RectangleF(x, y, w, h);
             Gfx.FillRound(g, r, h / 2f, back);
             Gfx.Text(g, text, f, fore, new Rectangle(x, y, w, h), Gfx.CenterMid);
@@ -619,13 +683,11 @@ namespace WallpaperChanger
                 int badgeRight = DotsRectDevice(i).X - Gfx.S(this, 8);
                 int minName = Gfx.S(this, 56);
                 Rectangle nameRect = new Rectangle(nameX, head.Top + Gfx.S(this, 9), nameW, Gfx.S(this, 22));
-                Size nameSize = TextRenderer.MeasureText(r.Name ?? "", nameFont, new Size(10000, 0),
-                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                int nameWidth = i < nameWidths.Count ? nameWidths[i] : 0;
                 int totalBadge = 0;
-                foreach (SceneBadge badge in r.Badges)
+                for (int bi = 0; bi < r.Badges.Count; bi++)
                 {
-                    bool emphasize = badge.Kind != SceneBadgeKind.Normal;
-                    int bwOnly = BadgeWidth(this, badge.Text, emphasize);
+                    int bwOnly = CachedBadgeWidth(i, bi, r.Badges[bi]);
                     if (bwOnly <= 0) continue;
                     if (totalBadge > 0) totalBadge += Gfx.S(this, 6);
                     totalBadge += bwOnly;
@@ -633,24 +695,25 @@ namespace WallpaperChanger
                 int avail = Math.Max(0, badgeRight - nameX);
                 int reserve = totalBadge > 0
                     ? Math.Min(totalBadge, Math.Max(0, avail - minName - Gfx.S(this, 8))) : 0;
-                int maxName = Math.Min(nameW, Math.Max(0, Math.Min(nameSize.Width + 2,
+                int maxName = Math.Min(nameW, Math.Max(0, Math.Min(nameWidth + 2,
                     avail - reserve - (reserve > 0 ? Gfx.S(this, 8) : 0))));
                 maxName = Math.Max(0, maxName);
                 Gfx.Text(g, r.Name ?? "", nameFont, Theme.Fore, new Rectangle(nameX, nameRect.Y, maxName, nameRect.Height),
                     Gfx.Ellipsis(Gfx.LeftMid));
                 int bx = nameX + maxName + Gfx.S(this, 8);
                 int by = head.Top + Gfx.S(this, 10);
-                foreach (SceneBadge badge in r.Badges)
+                for (int bi = 0; bi < r.Badges.Count; bi++)
                 {
+                    SceneBadge badge = r.Badges[bi];
                     bool warn = badge.Kind == SceneBadgeKind.Warn;
                     bool cur = badge.Kind == SceneBadgeKind.Current;
                     bool emphasize = warn || cur;
-                    int bwOnly = BadgeWidth(this, badge.Text, emphasize);
+                    int bwOnly = CachedBadgeWidth(i, bi, badge);
                     if (bwOnly <= 0) continue;
                     if (bx + bwOnly > badgeRight) break;
                     Color back = warn ? Theme.WarnSoft : (cur ? Theme.AccentSoft : Theme.Subtle);
                     Color fore = warn ? Theme.Warn : (cur ? Theme.AccentText : Theme.ForeMuted);
-                    int drawn = (int)DrawBadge(g, this, badge.Text, bx, by, back, fore, emphasize);
+                    int drawn = (int)DrawBadge(g, this, badge.Text, bwOnly, bx, by, back, fore, emphasize);
                     bx += drawn;
                 }
 
@@ -683,9 +746,13 @@ namespace WallpaperChanger
                     int textX = Gfx.S(this, DetailPadX) + labelW + Gfx.S(this, 8);
                     int textW = Math.Max(Gfx.S(this, 40), Width - textX - Gfx.S(this, 16));
                     Font lf = Theme.UiFont(Theme.FsSub, Theme.WeightRegular, dpi);
-                    foreach (SceneDetailLine line in r.Details)
+                    List<int> lineHs = i < designLineHeights.Count ? designLineHeights[i] : null;
+                    for (int li = 0; li < r.Details.Count; li++)
                     {
-                        int lh = Gfx.S(this, MeasureLineHDesign(line, 684));
+                        SceneDetailLine line = r.Details[li];
+                        int lhDesign = lineHs != null && li < lineHs.Count
+                            ? lineHs[li] : MeasureLineHDesign(line, 684);
+                        int lh = Gfx.S(this, lhDesign);
                         Color lc = line.Warn ? Theme.Warn : Theme.ForeMuted;
                         Color tc = line.Warn ? Theme.Warn : Theme.Fore;
                         Gfx.Text(g, line.Label ?? "", lf, lc,

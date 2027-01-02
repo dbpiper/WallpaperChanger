@@ -6,7 +6,9 @@ A lightweight Windows desktop wallpaper rotation tool that lives in the system t
 
 Built with C# / .NET 8 NativeAOT as a single self-contained executable, no runtime needed. Designed for Windows 8 and later.
 
-![WallpaperChanger overview](docs/screenshot-overview.png)
+| ![WallpaperChanger overview](docs/screenshot-overview.png) | ![WallpaperChanger general settings](docs/screenshot-general.png) |
+|---|---|
+| ![WallpaperChanger scenes](docs/screenshot-scenes.png) | ![WallpaperChanger display setup](docs/screenshot-displays.png) |
 
 ## The window
 

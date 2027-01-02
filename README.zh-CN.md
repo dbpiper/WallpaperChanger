@@ -4,7 +4,9 @@
 
 技术栈：C# / .NET 8 NativeAOT，自包含单文件，无需安装 .NET 运行库。支持 Windows 8 及以上系统（推荐 Windows 10/11 x64）。
 
-![WallpaperChanger 概览页](docs/screenshot-overview.png)
+| ![WallpaperChanger 概览页](docs/screenshot-overview.png) | ![WallpaperChanger 常规页](docs/screenshot-general.png) |
+|---|---|
+| ![WallpaperChanger 场景页](docs/screenshot-scenes.png) | ![WallpaperChanger 显示器配置页](docs/screenshot-displays.png) |
 
 ## 界面
 

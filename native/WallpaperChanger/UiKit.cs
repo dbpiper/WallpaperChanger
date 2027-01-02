@@ -4424,7 +4424,7 @@ namespace WallpaperChanger
     // Stacks cards down a page using the design's page padding and card gap.
     // Cards are added by design height and laid out on every resize, so a
     // caller can build a page before the page has ever been sized.
-    internal class PageStack : Panel, IThemed
+    internal class PageStack : Panel, IThemed, IMotionHost
     {
         private readonly List<CardPanel> cards = new List<CardPanel>();
         private readonly List<int> heights = new List<int>();
@@ -4437,6 +4437,16 @@ namespace WallpaperChanger
         // page sideways. Only Y ever moves now.
         private int scrollY;
         private int maxScroll;
+        private readonly List<Rectangle> cardLayout = new List<Rectangle>();
+        private Rectangle headLayout;
+        private bool layoutValid;
+        private int layoutDpi;
+        private Size layoutSize;
+        private double wheelAccum;
+        private bool wheelScrolling;
+        private double wheelPos;
+        private double wheelTarget;
+        private double lastWheelTick;
 
         public PageStack()
         {
@@ -4551,12 +4561,61 @@ namespace WallpaperChanger
 
         protected internal override bool HandleMouseWheel(int delta)
         {
-            if (maxScroll <= 0) return false;
-            // One notch = three card-gap units, the same speed class as a
-            // browser page.
-            int step = Gfx.S(this, Theme.GapCard) * 3 * Math.Sign(-delta);
-            ScrollTo(scrollY + step);
+            EnsureLayout();
+            if (maxScroll <= 0) { wheelScrolling = false; wheelAccum = 0; return false; }
+            if (delta == 0) return true;
+            // One 120-unit notch = three card-gap units. Instead of jumping a
+            // whole notch at once, ease the viewport towards the accumulated
+            // target (same exponential glide as PickerCanvas); a second notch
+            // mid-flight joins the glide instead of restarting it.
+            double stepPx = Gfx.S(this, Theme.GapCard) * 3.0 * (-delta / 120.0);
+            if (Motion.Reduced || !Motion.CanAnimate(this))
+            {
+                wheelScrolling = false;
+                wheelAccum += stepPx;
+                int move = (int)wheelAccum;
+                if (move == 0) return true;
+                wheelAccum -= move;
+                ScrollTo(scrollY + move);
+                return true;
+            }
+            if (!wheelScrolling)
+            {
+                wheelPos = scrollY;
+                wheelTarget = scrollY;
+            }
+            wheelTarget = Math.Max(0, Math.Min(maxScroll, wheelTarget + stepPx));
+            if (wheelTarget == wheelPos) return true;
+            wheelScrolling = true;
+            lastWheelTick = Motion.Now;
+            Motion.Pump(this);
             return true;
+        }
+
+        public bool StepMotion(double now)
+        {
+            if (!wheelScrolling) return false;
+            double dt = now - lastWheelTick;
+            lastWheelTick = now;
+            if (dt <= 0) dt = 0.016;
+            else if (dt > 0.08) dt = 0.08;
+            double diff = wheelTarget - wheelPos;
+            if (Math.Abs(diff) < 0.35)
+            {
+                wheelPos = wheelTarget;
+                wheelScrolling = false;
+            }
+            else
+            {
+                wheelPos += diff * (1.0 - Math.Exp(-26.0 * dt));
+            }
+            int next = (int)Math.Round(Math.Max(0, Math.Min(maxScroll, wheelPos)));
+            if (next != scrollY)
+            {
+                scrollY = next;
+                ApplyScroll();
+            }
+            return wheelScrolling;
         }
 
         // Public because a card may have to grow after its own children
@@ -4568,8 +4627,42 @@ namespace WallpaperChanger
 
         public void ScrollTo(int y)
         {
-            scrollY = Math.Max(0, Math.Min(maxScroll, y));
-            Relayout();
+            EnsureLayout();
+            int next = Math.Max(0, Math.Min(maxScroll, y));
+            wheelScrolling = false;
+            wheelPos = wheelTarget = next;
+            if (next == scrollY) return;
+            scrollY = next;
+            ApplyScroll();
+        }
+
+        private void EnsureLayout()
+        {
+            if (!layoutValid || layoutDpi != DeviceDpi || layoutSize != ClientSize)
+                Relayout();
+        }
+
+        private static void Place(Control c, int x, int y, int w, int h)
+        {
+            if (c == null) return;
+            if (c.Left == x && c.Top == y && c.Width == w && c.Height == h) return;
+            c.SetBounds(x, y, w, h);
+        }
+
+        // Reposition only: reads the cached card rectangles and moves them by
+        // the scroll offset without recomputing sizes, content heights or text.
+        private void ApplyScroll()
+        {
+            if (!layoutValid) { Relayout(); return; }
+            if (head != null && headLayout.Width > 0)
+                Place(head, headLayout.X, headLayout.Y - scrollY, headLayout.Width, headLayout.Height);
+            for (int i = 0; i < cards.Count && i < cardLayout.Count; i++)
+            {
+                if (!cards[i].Visible) continue;
+                Rectangle r = cardLayout[i];
+                Place(cards[i], r.X, r.Y - scrollY, r.Width, r.Height);
+            }
+            Invalidate();
         }
 
         // Re-run the whole stack against the live DPI. A DPI change resizes
@@ -4591,35 +4684,48 @@ namespace WallpaperChanger
             int w = Math.Max(0, ClientSize.Width - padX * 2);
             int y = top;
 
+            headLayout = Rectangle.Empty;
             if (head != null)
             {
                 int hh = head.PreferredHeight;
-                head.SetBounds(padX, y - scrollY, w, hh);
+                headLayout = new Rectangle(padX, y, w, hh);
+                Place(head, padX, y - scrollY, w, hh);
                 y += hh + Gfx.S(this, 4);
             }
 
+            cardLayout.Clear();
             for (int i = 0; i < cards.Count; i++)
             {
-                if (!cards[i].Visible) continue;
+                if (!cards[i].Visible)
+                {
+                    cardLayout.Add(Rectangle.Empty);
+                    continue;
+                }
                 int h = Gfx.S(this, heights[i]);
                 // Size at the design height first: that resize is what applies
                 // the card's placements, and the wrapped height of anything
                 // inside is only known once they have run.
-                cards[i].SetBounds(padX, y - scrollY, w, h);
-                h = Math.Max(h, cards[i].ContentHeight);
-                cards[i].SetBounds(padX, y - scrollY, w, h);
+                Place(cards[i], padX, y - scrollY, w, h);
+                int wanted = cards[i].ContentHeight;
+                if (wanted > h)
+                {
+                    h = wanted;
+                    Place(cards[i], padX, y - scrollY, w, h);
+                }
+                cardLayout.Add(new Rectangle(padX, y, w, h));
                 y += h + gap;
             }
 
             int contentBottom = y - gap + Gfx.S(this, Theme.PadBottom);
             maxScroll = Math.Max(0, contentBottom - ClientSize.Height);
-            if (scrollY > maxScroll)
-            {
-                scrollY = maxScroll;
-                Relayout();
-                return;
-            }
-            Invalidate();
+            if (scrollY > maxScroll) scrollY = maxScroll;
+            if (scrollY < 0) scrollY = 0;
+            layoutValid = true;
+            layoutDpi = DeviceDpi;
+            layoutSize = ClientSize;
+            wheelScrolling = false;
+            wheelPos = wheelTarget = scrollY;
+            ApplyScroll();
         }
 
         protected override void OnPaint(PaintEventArgs e)
