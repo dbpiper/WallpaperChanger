@@ -997,12 +997,6 @@ namespace WallpaperChanger
             return true;
         }
 
-        private int S(float v)
-        {
-            int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
-            return (int)Math.Round(v * dpi / 96f);
-        }
-
         public void ApplyTheme()
         {
             BackColor = Theme.FormBack;
@@ -1197,8 +1191,7 @@ namespace WallpaperChanger
             cmbInterval.Items = Loc.IntervalNames();
             cmbInterval.SelectedIndexChanged += delegate { if (!loading) OnSnapshotEdited(); };
             cmbOrder = new KitDropdown();
-            cmbOrder.Items = new string[] {
-                Loc.T("ov.order.random"), Loc.T("ov.order.newest"), Loc.T("ov.order.oldest") };
+            cmbOrder.Items = MainForm.OrderNames();
             cmbOrder.SelectedIndexChanged += delegate { if (!loading) OnSnapshotEdited(); };
             cardWall.Controls.Add(cmbStyle);
             cardWall.Controls.Add(cmbInterval);
@@ -1341,23 +1334,12 @@ namespace WallpaperChanger
             sourceTokens.Clear();
             if (host != null && cardWall != null)
             {
-                List<string> choices = host.SceneSourceChoices(draft);
+                List<string> choices = host.SceneSourceChoices();
                 foreach (string token in choices)
                 {
                     string title = MainForm.SceneSourceLabel(token);
-                    bool on;
-                    if (Config.IsCloudBindingToken(token))
-                        on = SnapshotHasToken(token) ? host.SnapshotSourceOn(draft, token) : CloudCurrentEnabled(token);
-                    else
-                        on = SnapshotHasToken(token) ? host.SnapshotSourceOn(draft, token) : Config.IsSourceEnabled(token);
-                    if (!SnapshotHasToken(token))
-                    {
-                        on = Config.IsCloudBindingToken(token)
-                            ? CloudCurrentEnabled(token)
-                            : Config.IsSourceEnabled(token);
-                    }
                     SceneSourceChip chip = new SceneSourceChip(title, token, Config.IsCloudBindingToken(token));
-                    chip.Checked = on;
+                    chip.Checked = SourceRowOn(token);
                     chip.AccessibleName = Loc.T("scene.form.sources") + " · " + title;
                     chip.Toggled += delegate { OnSnapshotEdited(); };
                     sourceRows.Add(chip);
@@ -1384,6 +1366,12 @@ namespace WallpaperChanger
         {
             CloudSourceConfig cs = Config.FindCloudSource(Config.CloudBindingId(token));
             return cs != null && cs.Enabled;
+        }
+
+        private bool SourceRowOn(string token)
+        {
+            if (SnapshotHasToken(token)) return host != null && host.SnapshotSourceOn(draft, token);
+            return Config.IsCloudBindingToken(token) ? CloudCurrentEnabled(token) : Config.IsSourceEnabled(token);
         }
 
         private void BuildMonitorRows()
@@ -1426,9 +1414,9 @@ namespace WallpaperChanger
             ctx.Bound = DraftBinding(monitorId);
             if (host != null)
             {
-                foreach (string token in host.SceneSourceChoices(draft))
+                foreach (string token in host.SceneSourceChoices())
                 {
-                    if (!DraftSourceEnabled(token)) continue;
+                    if (!host.SnapshotSourceOn(draft, token)) continue;
                     ctx.Options.Add(new DisplaySourceOption
                     {
                         Token = token,
@@ -1499,17 +1487,6 @@ namespace WallpaperChanger
             found.Sources = new List<string>(tokens);
         }
 
-        private bool DraftSourceEnabled(string token)
-        {
-            if (draft == null || draft.Sources == null) return false;
-            foreach (SceneSourceState s in draft.Sources)
-            {
-                if (s == null || string.IsNullOrEmpty(s.Key)) continue;
-                if (string.Equals(s.Key.Trim(), token, StringComparison.OrdinalIgnoreCase)) return s.On;
-            }
-            return false;
-        }
-
         // ---- snapshot draft sync ------------------------------------------
 
         private void SyncSnapshotControls()
@@ -1521,10 +1498,7 @@ namespace WallpaperChanger
                 int si = Math.Min(Math.Max((int)draft.Style, 0), styles.Length - 1);
                 cmbStyle.SelectedIndex = si;
                 draft.IntervalMinutes = SceneRules.NearestPresetInterval(draft.IntervalMinutes);
-                int ii = 0;
-                for (int i = 0; i < SceneRules.IntervalPresets.Length; i++)
-                    if (SceneRules.IntervalPresets[i] == draft.IntervalMinutes) { ii = i; break; }
-                cmbInterval.SelectedIndex = ii;
+                cmbInterval.SelectedIndex = Math.Max(0, SceneRules.IntervalIndex(draft.IntervalMinutes));
                 cmbOrder.SelectedIndex = Math.Max(0, Math.Min(2, draft.RotateOrder));
                 swAspect.Checked = draft.AspectAware;
                 swColorMode.Checked = draft.ColorMode;
@@ -1534,12 +1508,7 @@ namespace WallpaperChanger
                 segDispMode.SelectedIndex = draft.DisplayMode == DisplayPolicy.Independent ? 1 : 0;
                 segDispUpdate.SelectedIndex = draft.DisplayUpdate == DisplayPolicy.Sequential ? 1 : 0;
                 for (int i = 0; i < sourceRows.Count && i < sourceTokens.Count; i++)
-                {
-                    string tok = sourceTokens[i];
-                    bool on = SnapshotHasToken(tok) ? host.SnapshotSourceOn(draft, tok)
-                        : (Config.IsCloudBindingToken(tok) ? CloudCurrentEnabled(tok) : Config.IsSourceEnabled(tok));
-                    sourceRows[i].Checked = on;
-                }
+                    sourceRows[i].Checked = SourceRowOn(sourceTokens[i]);
             }
             finally { loading = false; }
             SyncColorEnabled();
@@ -1622,7 +1591,7 @@ namespace WallpaperChanger
                 {
                     bool exists = host != null && host.SnapshotSourceExists(tok);
                     if (!exists) { disabled++; continue; }
-                    if (DraftSourceEnabled(tok)) n++;
+                    if (host != null && host.SnapshotSourceOn(draft, tok)) n++;
                     else disabled++;
                 }
                 b.Text = n == 0 ? Loc.T("scene.form.display.bindAll") : Loc.F("scene.form.display.boundN", n);
@@ -1639,7 +1608,7 @@ namespace WallpaperChanger
         private void FillFromCurrent()
         {
             if (host == null) return;
-            draft = host.Test_CaptureSnapshot();
+            draft = SceneRules.CaptureSnapshot();
             loading = true;
             try { RebuildSourceRows(); }
             finally { loading = false; }
@@ -1916,29 +1885,21 @@ namespace WallpaperChanger
             if (host == null) return;
             SceneDef cand = BuildCandidate();
             string self = isNew ? null : editId;
-            SceneValidationResult r = SceneRules.Validate(cand, host.Test_SceneDoc, self);
-            lastValidation = r;
+            SceneValidationResult r = SceneRules.Validate(cand, host.SceneDoc, self);
             if (lblNameErr != null)
                 lblNameErr.Text = (showErrors || nameTouched) && r.NameError && r.Errors.Count > 0 ? r.Errors[0] : "";
             if (lblNameCount != null)
                 lblNameCount.Text = Loc.F("scene.form.name.count",
                     txtName == null ? 0 : (txtName.Text ?? "").Length, SceneRules.MaxNameLength);
             if (!showErrors) { LayoutUi(); return; }
-            List<string> rest = new List<string>();
-            foreach (string e in r.Errors)
-            {
-                if (e == lblNameErr.Text) continue;
-                rest.Add(e);
-            }
+            int start = r.NameError && r.Errors.Count > 0 ? 1 : 0;
             List<string> msgs = new List<string>();
-            for (int i = 0; i < rest.Count && i < 3; i++) msgs.Add(rest[i]);
-            if (rest.Count > 3) msgs.Add(Loc.F("scene.form.errMore", rest.Count - 3));
+            for (int i = start; i < r.Errors.Count && msgs.Count < 3; i++) msgs.Add(r.Errors[i]);
+            if (r.Errors.Count - start > 3) msgs.Add(Loc.F("scene.form.errMore", r.Errors.Count - start - 3));
             lblErr.Text = string.Join("\n", msgs.ToArray());
             lblErr.Invalidate();
             LayoutUi();
         }
-
-        private SceneValidationResult lastValidation;
 
         private bool Save()
         {
@@ -1981,7 +1942,6 @@ namespace WallpaperChanger
 
         private void ShowSaveErrors(SceneValidationResult r)
         {
-            lastValidation = r;
             List<string> msgs = new List<string>();
             if (r != null && r.Errors != null)
             {
@@ -2054,7 +2014,7 @@ namespace WallpaperChanger
         {
             if (contentHost == null) return 0;
             int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
-            int over = S(contentH) - contentHost.Height;
+            int over = Gfx.S(this, contentH) - contentHost.Height;
             if (over <= 0) return 0;
             return (int)Math.Ceiling(over * 96.0 / dpi);
         }
@@ -2079,7 +2039,7 @@ namespace WallpaperChanger
                 p = p.Parent;
             }
             if (p == null) return;
-            int pad = S(8);
+            int pad = Gfx.S(this, 8);
             int view = contentHost.Height;
             int bottom = top + c.Height;
             int deltaPx = 0;
@@ -2093,8 +2053,8 @@ namespace WallpaperChanger
 
         private void PlaceTop(Control c, int xDesign, int yDesignContent, int wDesign, int hDesign)
         {
-            int scrollPx = S(scrollY);
-            c.SetBounds(S(PadX + xDesign), S(yDesignContent) - scrollPx, S(wDesign), S(hDesign));
+            int scrollPx = Gfx.S(this, scrollY);
+            c.SetBounds(Gfx.S(this, PadX + xDesign), Gfx.S(this, yDesignContent) - scrollPx, Gfx.S(this, wDesign), Gfx.S(this, hDesign));
         }
 
         private static void PutInCard(Control c, int lx, int ly, int w, int h)
@@ -2191,7 +2151,7 @@ namespace WallpaperChanger
                 }
                 row.Height = py + 16;
             }
-            row.Plate.SetBounds(row.Plate.Left, row.Plate.Top, S(InW), S(row.Height));
+            row.Plate.SetBounds(row.Plate.Left, row.Plate.Top, Gfx.S(this, InW), Gfx.S(this, row.Height));
         }
 
         private void AddDiv(ScenePanel card, int localY)
@@ -2206,7 +2166,7 @@ namespace WallpaperChanger
                 card.Controls.Add(r);
             }
             r.Visible = true;
-            r.SetBounds(S(CardPad), S(localY), S(InW), S(1));
+            r.SetBounds(Gfx.S(this, CardPad), Gfx.S(this, localY), Gfx.S(this, InW), Gfx.S(this, 1));
             r.BringToFront();
         }
 
@@ -2337,7 +2297,7 @@ namespace WallpaperChanger
                     CondRow row = condRows[i];
                     LayoutConditionPlate(row, InW - PlatePad * 2);
                     cy += (i == 0 && !showCombine) ? 16 : 12;
-                    row.Plate.SetBounds(S(CardPad), S(cy), S(InW), S(row.Height));
+                    row.Plate.SetBounds(Gfx.S(this, CardPad), Gfx.S(this, cy), Gfx.S(this, InW), Gfx.S(this, row.Height));
                     row.TopY = trigCardY + cy;
                     row.BottomY = row.TopY + row.Height;
                     cy += row.Height;
@@ -2393,7 +2353,7 @@ namespace WallpaperChanger
                     chip.Visible = true;
                     int cw = Math.Min(InW, SceneSourceChip.MeasureDesignWidth(chip.Text));
                     if (cx > 0 && cx + cw > InW) { cx = 0; cy += chipH + chipGap; }
-                    chip.SetBounds(S(CardPad + cx), S(cy), S(cw), S(chipH));
+                    chip.SetBounds(Gfx.S(this, CardPad + cx), Gfx.S(this, cy), Gfx.S(this, cw), Gfx.S(this, chipH));
                     cx += cw + chipGap;
                 }
                 cy += chipH;
@@ -2415,18 +2375,6 @@ namespace WallpaperChanger
             PutInCard(cmbStyle, 0, cy, colW, CtlH);
             PutInCard(cmbInterval, colW + colGap, cy, colW, CtlH);
             PutInCard(cmbOrder, 2 * (colW + colGap), cy, InW - 2 * (colW + colGap), CtlH);
-            if (!loading)
-            {
-                loading = true;
-                try
-                {
-                    ReloadCombo(cmbStyle, Loc.StyleNames());
-                    ReloadCombo(cmbInterval, Loc.IntervalNames());
-                    ReloadCombo(cmbOrder, new string[] {
-                        Loc.T("ov.order.random"), Loc.T("ov.order.newest"), Loc.T("ov.order.oldest") });
-                }
-                finally { loading = false; }
-            }
             cy += CtlH + 20;
             AddDiv(cardWall, cy);
             cy += 16;
@@ -2543,14 +2491,6 @@ namespace WallpaperChanger
             contentHost.Invalidate();
         }
 
-        private static void ReloadCombo(KitDropdown box, string[] items)
-        {
-            if (box == null) return;
-            int sel = box.SelectedIndex;
-            box.Items = items;
-            if (sel >= 0 && sel < items.Length) box.SelectedIndex = sel;
-        }
-
         protected internal override bool HandleMouseWheel(int delta)
         {
             int maxScroll = MaxScrollY();
@@ -2570,39 +2510,39 @@ namespace WallpaperChanger
         {
             if (!IsHandleCreated) return;
             laidOut = true;
-            int w = S(DesignW);
-            int maxH = S(DesignH);
+            int w = Gfx.S(this, DesignW);
+            int maxH = Gfx.S(this, DesignH);
             Rectangle wa = Screen.FromControl(Owner != null ? Owner : this).WorkingArea;
-            if (maxH > wa.Height - S(20)) maxH = Math.Max(S(420), wa.Height - S(20));
+            if (maxH > wa.Height - Gfx.S(this, 20)) maxH = Math.Max(Gfx.S(this, 420), wa.Height - Gfx.S(this, 20));
 
             lblTitle.Text = Text;
             lblSubtitle.Text = Loc.T("scene.form.subtitle");
-            lblTitle.SetBounds(S(PadX), S(22), w - S(2 * PadX + 56), S(32));
-            lblSubtitle.SetBounds(S(PadX), S(58), w - S(2 * PadX + 56), S(20));
-            btnClose.SetBounds(w - S(PadX + 32), S(24), S(32), S(32));
-            ruleHeader.SetBounds(S(PadX), S(HeaderH - 1), S(ContentW), S(1));
+            lblTitle.SetBounds(Gfx.S(this, PadX), Gfx.S(this, 22), w - Gfx.S(this, 2 * PadX + 56), Gfx.S(this, 32));
+            lblSubtitle.SetBounds(Gfx.S(this, PadX), Gfx.S(this, 58), w - Gfx.S(this, 2 * PadX + 56), Gfx.S(this, 20));
+            btnClose.SetBounds(w - Gfx.S(this, PadX + 32), Gfx.S(this, 24), Gfx.S(this, 32), Gfx.S(this, 32));
+            ruleHeader.SetBounds(Gfx.S(this, PadX), Gfx.S(this, HeaderH - 1), Gfx.S(this, ContentW), Gfx.S(this, 1));
 
-            int footY = maxH - S(FooterH);
-            ruleFooter.SetBounds(S(PadX), footY, S(ContentW), S(1));
-            int bwSave = Math.Max(S(88), TextRenderer.MeasureText(btnSave.Text ?? "", Theme.UiFont(this, Theme.FsBodySm)).Width + S(48));
-            int bwCancel = Math.Max(S(88), TextRenderer.MeasureText(btnCancel.Text ?? "", Theme.UiFont(this, Theme.FsBodySm)).Width + S(48));
-            btnSave.SetBounds(w - S(PadX) - bwSave, footY + S(20), bwSave, S(CtlH));
-            btnCancel.SetBounds(w - S(PadX) - bwSave - S(12) - bwCancel, footY + S(20), bwCancel, S(CtlH));
+            int footY = maxH - Gfx.S(this, FooterH);
+            ruleFooter.SetBounds(Gfx.S(this, PadX), footY, Gfx.S(this, ContentW), Gfx.S(this, 1));
+            int bwSave = Math.Max(Gfx.S(this, 88), TextRenderer.MeasureText(btnSave.Text ?? "", Theme.UiFont(this, Theme.FsBodySm)).Width + Gfx.S(this, 48));
+            int bwCancel = Math.Max(Gfx.S(this, 88), TextRenderer.MeasureText(btnCancel.Text ?? "", Theme.UiFont(this, Theme.FsBodySm)).Width + Gfx.S(this, 48));
+            btnSave.SetBounds(w - Gfx.S(this, PadX) - bwSave, footY + Gfx.S(this, 20), bwSave, Gfx.S(this, CtlH));
+            btnCancel.SetBounds(w - Gfx.S(this, PadX) - bwSave - Gfx.S(this, 12) - bwCancel, footY + Gfx.S(this, 20), bwCancel, Gfx.S(this, CtlH));
 
             bool hasErr = !string.IsNullOrEmpty(lblErr.Text);
             errPanel.Visible = hasErr;
             lblErr.Visible = hasErr;
-            int viewBottom = footY - S(12);
+            int viewBottom = footY - Gfx.S(this, 12);
             if (hasErr)
             {
                 int textH = WrappedH(lblErr.Text, ContentW - 52, Theme.FsCap, false);
-                int bh = S(textH + 20);
-                int bTop = footY - S(12) - bh;
-                errPanel.SetBounds(S(PadX), bTop, S(ContentW), bh);
-                lblErr.SetBounds(S(38), S(10), Math.Max(1, S(ContentW - 52)), Math.Max(1, bh - S(20)));
-                viewBottom = bTop - S(12);
+                int bh = Gfx.S(this, textH + 20);
+                int bTop = footY - Gfx.S(this, 12) - bh;
+                errPanel.SetBounds(Gfx.S(this, PadX), bTop, Gfx.S(this, ContentW), bh);
+                lblErr.SetBounds(Gfx.S(this, 38), Gfx.S(this, 10), Math.Max(1, Gfx.S(this, ContentW - 52)), Math.Max(1, bh - Gfx.S(this, 20)));
+                viewBottom = bTop - Gfx.S(this, 12);
             }
-            contentHost.SetBounds(0, S(HeaderH), w, Math.Max(S(120), viewBottom - S(HeaderH)));
+            contentHost.SetBounds(0, Gfx.S(this, HeaderH), w, Math.Max(Gfx.S(this, 120), viewBottom - Gfx.S(this, HeaderH)));
             if (Width != w || Height != maxH) Size = new Size(w, maxH);
             RelayoutContent();
         }
@@ -2793,26 +2733,20 @@ namespace WallpaperChanger
             Invalidate();
         }
 
-        private int S(float v)
-        {
-            int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
-            return (int)Math.Round(v * dpi / 96f);
-        }
-
         private void LayoutUi()
         {
             if (!IsHandleCreated) return;
             laidOut = true;
-            int w = S(DesignW), h = S(DesignH);
+            int w = Gfx.S(this, DesignW), h = Gfx.S(this, DesignH);
             if (Width != w || Height != h) Size = new Size(w, h);
-            lblTitle.SetBounds(S(24), S(16), w - S(94), S(32));
-            btnClose.SetBounds(w - S(58), S(15), S(34), S(30));
-            rule.SetBounds(S(24), S(58), Math.Max(0, w - S(48)), S(1));
-            lblBody.SetBounds(S(24), S(74), Math.Max(0, w - S(48)), S(84));
-            int delW = S(104), cancelW = S(92), gap = S(10);
-            int delX = w - S(24) - delW;
-            btnDelete.SetBounds(delX, S(170), delW, S(38));
-            btnCancel.SetBounds(delX - gap - cancelW, S(170), cancelW, S(38));
+            lblTitle.SetBounds(Gfx.S(this, 24), Gfx.S(this, 16), w - Gfx.S(this, 94), Gfx.S(this, 32));
+            btnClose.SetBounds(w - Gfx.S(this, 58), Gfx.S(this, 15), Gfx.S(this, 34), Gfx.S(this, 30));
+            rule.SetBounds(Gfx.S(this, 24), Gfx.S(this, 58), Math.Max(0, w - Gfx.S(this, 48)), Gfx.S(this, 1));
+            lblBody.SetBounds(Gfx.S(this, 24), Gfx.S(this, 74), Math.Max(0, w - Gfx.S(this, 48)), Gfx.S(this, 84));
+            int delW = Gfx.S(this, 104), cancelW = Gfx.S(this, 92), gap = Gfx.S(this, 10);
+            int delX = w - Gfx.S(this, 24) - delW;
+            btnDelete.SetBounds(delX, Gfx.S(this, 170), delW, Gfx.S(this, 38));
+            btnCancel.SetBounds(delX - gap - cancelW, Gfx.S(this, 170), cancelW, Gfx.S(this, 38));
         }
 
         protected override void OnLoad(EventArgs e) { base.OnLoad(e); LayoutUi(); }

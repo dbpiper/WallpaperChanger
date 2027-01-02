@@ -2140,9 +2140,8 @@ namespace WallpaperChanger
             }
             if (at.X + w > wa.Right) at.X = wa.Right - w;
             f.SetBounds(at.X, at.Y, w, h);
-            // A drop-down opened from a topmost focus window (scene form, update
-            // prompt, ...) must stay above that dialog; a plain popup renders
-            // behind the topmost owner and looks like the list never opened.
+            // A drop-down opened from a topmost host (diagnostic windows) must
+            // stay above it; a plain popup renders behind and looks unopened.
             Form hostForm = FindForm();
             if (hostForm != null && hostForm.TopMost) f.TopMost = true;
             open = f;

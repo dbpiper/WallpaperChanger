@@ -8,8 +8,7 @@ namespace WallpaperChanger
     // so test seams for colour rhythm do not leak into scene scheduling.
     internal static class SceneClock
     {
-        public static DateTime? FixedNow;
-        public static DateTime Now { get { return FixedNow ?? DateTime.Now; } }
+        public static DateTime Now { get { return DateTime.Now; } }
     }
 
     internal sealed class SceneSourceState
@@ -215,6 +214,30 @@ namespace WallpaperChanger
         public List<SceneCondition> Conditions = new List<SceneCondition>();
 
         public bool HasAny { get { return Conditions != null && Conditions.Count > 0; } }
+
+        public bool SameAs(SceneTriggers o)
+        {
+            if (o == null) return false;
+            bool any = string.Equals(Combine, "any", StringComparison.OrdinalIgnoreCase);
+            if (any != string.Equals(o.Combine, "any", StringComparison.OrdinalIgnoreCase)) return false;
+            int ac = Conditions == null ? 0 : Conditions.Count;
+            int bc = o.Conditions == null ? 0 : o.Conditions.Count;
+            if (ac != bc) return false;
+            if (Conditions == null) return true;
+            bool[] used = new bool[bc];
+            foreach (SceneCondition c in Conditions)
+            {
+                if (c == null) return false;
+                bool found = false;
+                for (int j = 0; j < bc; j++)
+                {
+                    if (used[j] || o.Conditions[j] == null) continue;
+                    if (c.SameAs(o.Conditions[j])) { used[j] = true; found = true; break; }
+                }
+                if (!found) return false;
+            }
+            return true;
+        }
 
         public SceneTriggers Clone()
         {
@@ -531,11 +554,16 @@ namespace WallpaperChanger
             return false;
         }
 
-        public static bool IsPresetInterval(int minutes)
+        public static int IntervalIndex(int minutes)
         {
             for (int i = 0; i < IntervalPresets.Length; i++)
-                if (IntervalPresets[i] == minutes) return true;
-            return false;
+                if (IntervalPresets[i] == minutes) return i;
+            return -1;
+        }
+
+        public static bool IsPresetInterval(int minutes)
+        {
+            return IntervalIndex(minutes) >= 0;
         }
 
         public static int NearestPresetInterval(int minutes)
@@ -1059,16 +1087,10 @@ namespace WallpaperChanger
             if (candidate.Triggers == null) candidate.Triggers = new SceneTriggers();
             NormalizeAndDedupeTriggers(candidate.Triggers);
             SceneTriggers t = candidate.Triggers;
-            if (t.Combine != "all" && t.Combine != "any")
+            if (t.Conditions.Count > MaxConditions)
             {
                 r.TriggerError = true;
-                r.Errors.Add(Loc.T("scene.err.cond.combine"));
-                return r;
-            }
-            if (t.Conditions.Count > 8)
-            {
-                r.TriggerError = true;
-                r.Errors.Add(Loc.F("scene.err.cond.toomany", 8));
+                r.Errors.Add(Loc.F("scene.err.cond.toomany", MaxConditions));
             }
             for (int i = 0; i < t.Conditions.Count; i++)
             {
@@ -1212,7 +1234,7 @@ namespace WallpaperChanger
                 ? Loc.F("scene.err.cond.quote", DescribeCondition(a.Conditions[0]))
                 : Loc.F("scene.err.branch.quote", DescribeBranch(a));
             string descB = b.SourceIndex >= 0 && b.Conditions.Count > 0
-                ? Loc.F("scene.err.branch.quote", DescribeBranch(b))
+                ? Loc.F("scene.err.cond.quote", DescribeCondition(b.Conditions[0]))
                 : Loc.F("scene.err.branch.quote", DescribeBranch(b));
             if (a.SourceIndex >= 0 && a.Conditions.Count > 0)
                 return Loc.F("scene.err.conflict.any", otherName, descA, descB);

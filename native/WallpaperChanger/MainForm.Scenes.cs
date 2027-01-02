@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
@@ -21,12 +20,6 @@ namespace WallpaperChanger
             public int BatteryLifeTime;
             public int BatteryFullLifeTime;
         }
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetForegroundWindow();
-
-        [DllImport("user32.dll")]
-        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -52,10 +45,10 @@ namespace WallpaperChanger
             if (TestHooks.SceneExeOverride != null) return TestHooks.SceneExeOverride;
             try
             {
-                IntPtr hwnd = GetForegroundWindow();
+                IntPtr hwnd = Win32.GetForegroundWindow();
                 if (hwnd == IntPtr.Zero) return "";
                 uint pid;
-                GetWindowThreadProcessId(hwnd, out pid);
+                Win32.GetWindowThreadProcessId(hwnd, out pid);
                 if (pid == 0) return "";
                 return ProcessExeName(pid);
             }
@@ -101,53 +94,6 @@ namespace WallpaperChanger
             return "";
         }
 
-        // Foreground candidates for the condition editor: processes that own a
-        // visible top-level window with a title, de-duplicated and sorted.
-        public static List<string> ListVisiblePrograms()
-        {
-            List<string> names = new List<string>();
-            try
-            {
-                HashSet<uint> pids = new HashSet<uint>();
-                EnumVisibleWindowPids(delegate (IntPtr hwnd)
-                {
-                    uint pid;
-                    GetWindowThreadProcessId(hwnd, out pid);
-                    if (pid != 0) pids.Add(pid);
-                });
-                foreach (uint pid in pids)
-                {
-                    string exe = ProcessExeName(pid);
-                    if (exe.Length == 0) continue;
-                    if (!names.Contains(exe)) names.Add(exe);
-                }
-                names.Sort(StringComparer.OrdinalIgnoreCase);
-            }
-            catch { }
-            return names;
-        }
-
-        private static void EnumVisibleWindowPids(Action<IntPtr> visit)
-        {
-            try
-            {
-                Process[] procs = Process.GetProcesses();
-                foreach (Process p in procs)
-                {
-                    try
-                    {
-                        if (p.MainWindowHandle == IntPtr.Zero) continue;
-                        visit(p.MainWindowHandle);
-                    }
-                    catch { }
-                    finally
-                    {
-                        try { p.Dispose(); } catch { }
-                    }
-                }
-            }
-            catch { }
-        }
     }
 
     public partial class MainForm
@@ -220,6 +166,7 @@ namespace WallpaperChanger
             EvaluateScenesAt(SceneEnv.Now(), SceneEnv.ForegroundExe(), SceneEnv.PowerState());
         }
 
+        internal SceneDoc SceneDoc { get { return sceneDoc; } }
         internal SceneDoc Test_SceneDoc { get { return sceneDoc; } }
         internal string Test_ActiveSceneId { get { return activeSceneId; } }
         internal bool Test_SceneTimerEnabled { get { return sceneTimer != null && sceneTimer.Enabled; } }
@@ -379,7 +326,6 @@ namespace WallpaperChanger
             SyncOverviewFacts();
             RefreshStatusLine();
             RefreshResetUi();
-            RefreshSceneUi();
         }
 
         // ---- CRUD ----------------------------------------------------------
@@ -439,11 +385,11 @@ namespace WallpaperChanger
             };
             SceneRules.NormalizeSnapshot(cand.Snapshot);
             SceneRules.NormalizeAndDedupeTriggers(cand.Triggers);
-            // A verbatim copy shares its source's triggers, and further copies
-            // can share them too, so cross-scene conflict checks are skipped for
-            // duplicates; name, sources, conditions and self-contradiction are
-            // still validated.
-            SceneValidationResult r = SceneRules.Validate(cand, sceneDoc, src.Id, false);
+            // A duplicate goes through the same validation as creation,
+            // including cross-scene trigger conflicts: copying a scene with
+            // triggers collides with its source and is rejected with the
+            // existing conflict message.
+            SceneValidationResult r = SceneRules.Validate(cand, sceneDoc, null);
             if (!r.Ok)
             {
                 error = r.Errors.Count > 0 ? r.Errors[0] : Loc.T("scene.err.save");
@@ -508,17 +454,15 @@ namespace WallpaperChanger
                     result.Errors.Add(Loc.T("status.savefail"));
                     return false;
                 }
+                return true;
             }
-            else if (ScenePersistence)
+            if (ScenePersistence && !SceneStore.Save(sceneDoc))
             {
-                if (!SceneStore.Save(sceneDoc))
-                {
-                    existing.Name = old.Name;
-                    existing.Snapshot = old.Snapshot;
-                    existing.Triggers = old.Triggers;
-                    result.Errors.Add(Loc.T("scene.err.save"));
-                    return false;
-                }
+                existing.Name = old.Name;
+                existing.Snapshot = old.Snapshot;
+                existing.Triggers = old.Triggers;
+                result.Errors.Add(Loc.T("scene.err.save"));
+                return false;
             }
             RefreshSceneUi();
             SyncTrayScenes();
@@ -551,15 +495,13 @@ namespace WallpaperChanger
                     result.Errors.Add(Loc.T("status.savefail"));
                     return false;
                 }
+                return true;
             }
-            else if (ScenePersistence)
+            if (ScenePersistence && !SceneStore.Save(sceneDoc))
             {
-                if (!SceneStore.Save(sceneDoc))
-                {
-                    sceneDoc.DefaultSnapshot = old;
-                    result.Errors.Add(Loc.T("scene.err.save"));
-                    return false;
-                }
+                sceneDoc.DefaultSnapshot = old;
+                result.Errors.Add(Loc.T("scene.err.save"));
+                return false;
             }
             RefreshSceneUi();
             SyncTrayScenes();
@@ -613,10 +555,11 @@ namespace WallpaperChanger
                 sceneLastSatisfied = "";
             if (string.Equals(sceneAutoBase, s.Id, StringComparison.OrdinalIgnoreCase))
                 sceneAutoBase = SceneDoc.DefaultId;
-            if (string.Equals(sceneDoc.Active, s.Id, StringComparison.OrdinalIgnoreCase))
-                sceneDoc.Active = SceneDoc.DefaultId;
-            RefreshSceneUi();
-            SyncTrayScenes();
+            if (!wasActive)
+            {
+                RefreshSceneUi();
+                SyncTrayScenes();
+            }
             return true;
         }
 
@@ -720,9 +663,10 @@ namespace WallpaperChanger
                         else
                             sceneAutoBase = sceneDoc.Find(cur) == null ? SceneDoc.DefaultId : cur;
                     }
-                    sceneLastSatisfied = satisfied;
-                    if (!string.Equals(cur, satisfied, StringComparison.OrdinalIgnoreCase))
-                        ApplyScene(satisfied, "auto");
+                    if (string.Equals(cur, satisfied, StringComparison.OrdinalIgnoreCase))
+                        sceneLastSatisfied = satisfied;
+                    else if (ApplyScene(satisfied, "auto"))
+                        sceneLastSatisfied = satisfied;
                 }
                 // X stays X: nothing, so manual edits or picks are not forced back.
                 return;
@@ -730,9 +674,9 @@ namespace WallpaperChanger
 
             if (prev.Length > 0)
             {
-                sceneLastSatisfied = "";
                 if (sceneManualHold)
                 {
+                    sceneLastSatisfied = "";
                     sceneManualHold = false;
                     return;
                 }
@@ -740,8 +684,9 @@ namespace WallpaperChanger
                 {
                     string baseId = string.IsNullOrEmpty(sceneAutoBase) ? SceneDoc.DefaultId : sceneAutoBase;
                     if (sceneDoc.Find(baseId) == null) baseId = SceneDoc.DefaultId;
-                    ApplyScene(baseId, "auto-restore");
+                    if (!ApplyScene(baseId, "auto-restore")) return;
                 }
+                sceneLastSatisfied = "";
             }
         }
 
@@ -819,6 +764,21 @@ namespace WallpaperChanger
                 list.Add(Loc.T("scene.warn.noSource"));
             if (BindingFallbackWarning(s.Snapshot))
                 list.Add(Loc.T("scene.detail.bind.fallback"));
+            foreach (string conflict in SceneConflictWarnings(s)) list.Add(conflict);
+            return list;
+        }
+
+        // Older builds allowed duplicating a triggered scene, leaving a
+        // conflicting pair in scenes.json. Keep loading them but surface the
+        // same conflict text the validation reports.
+        private List<string> SceneConflictWarnings(SceneDef s)
+        {
+            List<string> list = new List<string>();
+            if (s == null || s.IsDefault || sceneDoc == null
+                || s.Triggers == null || !s.Triggers.HasAny) return list;
+            SceneValidationResult r = SceneRules.Validate(s.Clone(), sceneDoc, s.Id);
+            foreach (SceneConflict c in r.Conflicts)
+                if (!string.IsNullOrEmpty(c.Message)) list.Add(c.Message);
             return list;
         }
 
@@ -833,10 +793,9 @@ namespace WallpaperChanger
             return SourceName(token);
         }
 
-        internal List<string> SceneSourceChoices(SceneSnapshot snap)
+        internal List<string> SceneSourceChoices()
         {
             List<string> list = new List<string>();
-            if (snap == null) return list;
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string f in Config.Folders)
             {
@@ -887,8 +846,7 @@ namespace WallpaperChanger
 
         private string SceneOrderName(int order)
         {
-            string[] names = new string[] {
-                Loc.T("ov.order.random"), Loc.T("ov.order.newest"), Loc.T("ov.order.oldest") };
+            string[] names = OrderNames();
             return names[Math.Max(0, Math.Min(2, order))];
         }
 
@@ -998,6 +956,8 @@ namespace WallpaperChanger
             lines.Add(new SceneDetailLine { Label = Loc.T("scene.detail.display"), Text = dispText });
             if (BindingFallbackWarning(snap))
                 lines.Add(new SceneDetailLine { Label = Loc.T("scene.badge.warn"), Text = Loc.T("scene.detail.bind.fallback"), Warn = true });
+            foreach (string conflict in SceneConflictWarnings(scene))
+                lines.Add(new SceneDetailLine { Label = Loc.T("scene.badge.warn"), Text = conflict, Warn = true });
 
             lines.Add(new SceneDetailLine { Label = Loc.T("scene.detail.triggers"),
                 Text = SceneRules.DescribeTriggers(scene.Triggers) });
@@ -1038,14 +998,13 @@ namespace WallpaperChanger
                 v.Current = string.Equals(s.Id, activeSceneId, StringComparison.OrdinalIgnoreCase);
                 v.Name = SceneDisplayName(s);
                 v.TriggerSummary = SceneRules.DescribeTriggers(s.Triggers);
-                v.CanDelete = !s.IsDefault;
-                if (s.IsDefault) v.Badges.Add(Loc.T("scene.badge.default"));
-                if (v.Current) v.Badges.Add(Loc.T("scene.badge.current"));
+                if (s.IsDefault) v.Badges.Add(new SceneBadge(Loc.T("scene.badge.default"), SceneBadgeKind.Normal));
+                if (v.Current) v.Badges.Add(new SceneBadge(Loc.T("scene.badge.current"), SceneBadgeKind.Current));
                 if (v.Current && !s.IsDefault && !s.Snapshot.SameAs(live))
-                    v.Badges.Add(Loc.T("scene.badge.drift"));
+                    v.Badges.Add(new SceneBadge(Loc.T("scene.badge.drift"), SceneBadgeKind.Normal));
                 List<string> warnings = SceneWarnings(s);
-                v.HasWarn = warnings.Count > 0;
-                if (v.HasWarn) v.Badges.Add(Loc.T("scene.badge.warn"));
+                if (warnings.Count > 0)
+                    v.Badges.Add(new SceneBadge(Loc.T("scene.badge.warn"), SceneBadgeKind.Warn));
                 v.Details = BuildSceneDetails(s);
                 rows.Add(v);
             }
@@ -1111,8 +1070,6 @@ namespace WallpaperChanger
                 form.Owner = this;
                 form.ShowDialog(this);
             }
-            RefreshSceneUi();
-            SyncTrayScenes();
         }
 
         private void OpenEditSceneForm(string id)
@@ -1146,8 +1103,6 @@ namespace WallpaperChanger
                 form.Owner = this;
                 form.ShowDialog(this);
             }
-            RefreshSceneUi();
-            SyncTrayScenes();
         }
 
         internal void Test_CloseSceneForm()
@@ -1176,7 +1131,6 @@ namespace WallpaperChanger
                 if (!string.IsNullOrEmpty(err) && err != "scene_not_found" && err != "default_protected")
                     SetStatus(delegate { return err; }, true);
             }
-            RefreshSceneUi();
         }
     }
 }

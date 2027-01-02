@@ -13,6 +13,20 @@ namespace WallpaperChanger
         public bool Warn;
     }
 
+    internal enum SceneBadgeKind { Normal, Current, Warn }
+
+    internal sealed class SceneBadge
+    {
+        public readonly string Text;
+        public readonly SceneBadgeKind Kind;
+
+        public SceneBadge(string text, SceneBadgeKind kind)
+        {
+            Text = text ?? "";
+            Kind = kind;
+        }
+    }
+
     internal sealed class SceneRowView
     {
         public string Id = "";
@@ -20,10 +34,8 @@ namespace WallpaperChanger
         public bool Current;
         public string Name = "";
         public string TriggerSummary = "";
-        public List<string> Badges = new List<string>();
-        public bool HasWarn;
+        public List<SceneBadge> Badges = new List<SceneBadge>();
         public List<SceneDetailLine> Details = new List<SceneDetailLine>();
-        public bool CanDelete = true;
     }
 
     // Self-drawn scene list: one row per scene, click to expand a compact
@@ -91,8 +103,6 @@ namespace WallpaperChanger
             SyncHeight();
         }
 
-        public IList<SceneRowView> Rows { get { return rows; } }
-
         public bool IsExpanded(string id)
         {
             return expanded.Contains(id ?? "");
@@ -110,8 +120,10 @@ namespace WallpaperChanger
         private void SyncHeight()
         {
             int want = Gfx.S(this, PreferredHeight);
-            if (Height != want) Height = want;
+            bool changed = Height != want;
+            if (changed) Height = want;
             Invalidate();
+            if (!changed) return;
             Control p = Parent;
             while (p != null)
             {
@@ -418,14 +430,6 @@ namespace WallpaperChanger
             return menu;
         }
 
-        public void RefreshLook()
-        {
-            if (locTextChanged != null) locTextChanged();
-            SyncHeight();
-        }
-
-        private Action locTextChanged;
-
         private void OpenMenu(int rowIndex)
         {
             if (rowIndex < 0 || rowIndex >= rows.Count) return;
@@ -618,11 +622,10 @@ namespace WallpaperChanger
                 Size nameSize = TextRenderer.MeasureText(r.Name ?? "", nameFont, new Size(10000, 0),
                     TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 int totalBadge = 0;
-                foreach (string badge in r.Badges)
+                foreach (SceneBadge badge in r.Badges)
                 {
-                    bool warn = string.Equals(badge, Loc.T("scene.badge.warn"), StringComparison.Ordinal);
-                    bool cur = string.Equals(badge, Loc.T("scene.badge.current"), StringComparison.Ordinal);
-                    int bwOnly = BadgeWidth(this, badge, cur || warn);
+                    bool emphasize = badge.Kind != SceneBadgeKind.Normal;
+                    int bwOnly = BadgeWidth(this, badge.Text, emphasize);
                     if (bwOnly <= 0) continue;
                     if (totalBadge > 0) totalBadge += Gfx.S(this, 6);
                     totalBadge += bwOnly;
@@ -637,16 +640,17 @@ namespace WallpaperChanger
                     Gfx.Ellipsis(Gfx.LeftMid));
                 int bx = nameX + maxName + Gfx.S(this, 8);
                 int by = head.Top + Gfx.S(this, 10);
-                foreach (string badge in r.Badges)
+                foreach (SceneBadge badge in r.Badges)
                 {
-                    bool warn = string.Equals(badge, Loc.T("scene.badge.warn"), StringComparison.Ordinal);
-                    bool cur = string.Equals(badge, Loc.T("scene.badge.current"), StringComparison.Ordinal);
-                    int bwOnly = BadgeWidth(this, badge, cur || warn);
+                    bool warn = badge.Kind == SceneBadgeKind.Warn;
+                    bool cur = badge.Kind == SceneBadgeKind.Current;
+                    bool emphasize = warn || cur;
+                    int bwOnly = BadgeWidth(this, badge.Text, emphasize);
                     if (bwOnly <= 0) continue;
                     if (bx + bwOnly > badgeRight) break;
                     Color back = warn ? Theme.WarnSoft : (cur ? Theme.AccentSoft : Theme.Subtle);
                     Color fore = warn ? Theme.Warn : (cur ? Theme.AccentText : Theme.ForeMuted);
-                    int drawn = (int)DrawBadge(g, this, badge, bx, by, back, fore, cur || warn);
+                    int drawn = (int)DrawBadge(g, this, badge.Text, bx, by, back, fore, emphasize);
                     bx += drawn;
                 }
 
@@ -816,6 +820,16 @@ namespace WallpaperChanger
         private void HideItemTip()
         {
             if (tip != null) tip.HideHint();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && tip != null)
+            {
+                try { tip.Dispose(); } catch { }
+                tip = null;
+            }
+            base.Dispose(disposing);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)

@@ -707,7 +707,7 @@ namespace WallpaperChanger
         // modified first, 2 oldest modified first - the same encoding as
         // Config.RotateOrder. One place, so the dropdown, the language reload
         // and the config index can never drift apart.
-        private static string[] OrderNames()
+        internal static string[] OrderNames()
         {
             return new string[] {
                 Loc.T("ov.order.random"),
@@ -1704,7 +1704,6 @@ namespace WallpaperChanger
             miPrev.Text = Loc.T("tray.prev");
             SyncPauseMenuText();
             miManual.Text = Loc.T("tray.manual");
-            SyncTrayScenes();
             miOpen.Text = Loc.T("tray.open");
             miExit.Text = Loc.T("tray.exit");
             notifyIcon.Text = Loc.T("tray.tip");
@@ -2559,15 +2558,13 @@ namespace WallpaperChanger
 
         private int IndexOfInterval(int minutes)
         {
-            int[] vals = { 1, 5, 10, 30, 60, 360, 720, 1440 };
-            for (int i = 0; i < vals.Length; i++) if (vals[i] == minutes) return i;
-            return -1;
+            return SceneRules.IntervalIndex(minutes);
         }
 
         private int IntervalFromIndex(int idx)
         {
-            int[] vals = { 1, 5, 10, 30, 60, 360, 720, 1440 };
-            if (idx < 0 || idx >= vals.Length) return 10;
+            int[] vals = SceneRules.IntervalPresets;
+            if (idx < 0 || idx >= vals.Length) return ConfigDefaults.IntervalMinutes;
             return vals[idx];
         }
 

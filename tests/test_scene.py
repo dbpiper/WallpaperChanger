@@ -988,12 +988,11 @@ class SceneTests(unittest.TestCase):
             self.assertEqual(j["action"]["result"], {"now": None, "exe": None, "power": None})
             self.assertEqual(j["state"]["scenes"]["env"], {"now": None, "exe": None, "power": None})
 
-    def test_duplicate_scene_copies_snapshot_and_triggers_with_numbered_names(self):
+    def test_duplicate_scene_copies_snapshot_names_and_rejects_trigger_conflicts(self):
         with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
             self._wait_sources(tp)
             j = self._ok(tp.action("scene.create", {
-                "name": "工作",
-                "triggers": self._trig([self._time("09:00", "18:00")])}))
+                "name": "工作", "snapshot": {"style": "Fit", "intervalMinutes": 30}}))
             src_id = j["action"]["result"]["id"]
             src = self._item(self._scenes_state(tp), src_id)
 
@@ -1021,7 +1020,45 @@ class SceneTests(unittest.TestCase):
             self.assertEqual([x["name"] for x in disk["scenes"]],
                              ["工作", "新场景", "新场景（1）", "新场景（2）", "新场景（3）"])
 
+            # A triggered scene conflicts with its own copy, so duplication is
+            # rejected by the existing cross-scene validation with its message.
+            j = self._ok(tp.action("scene.create", {
+                "name": "定时", "triggers": self._trig([self._time("09:00", "18:00")])}))
+            timed_id = j["action"]["result"]["id"]
+            before = self._scenes_json(tp)
+            r = self._err(tp.action("scene.duplicate", {"id": timed_id}), 422, "validation_failed")
+            msg = r["error"]["message"]
+            self.assertIn("定时", msg)
+            self.assertIn("冲突", msg)
+            after = self._scenes_json(tp)
+            self.assertEqual(after["scenes"], before["scenes"])
+
             self._err(tp.action("scene.duplicate", {"id": "nope"}), 404, "not_found")
+
+    def test_conflicting_scenes_on_disk_are_marked_with_conflict_text(self):
+        with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root) as tp:
+            self._wait_sources(tp)
+            j = self._ok(tp.action("scene.create", {
+                "name": "定时", "triggers": self._trig([self._time("09:00", "18:00")])}))
+            timed_id = j["action"]["result"]["id"]
+            data = self._scenes_json(tp)
+            dup = json.loads(json.dumps(data["scenes"][0], ensure_ascii=False))
+            dup["id"] = "s-legacy"
+            dup["name"] = "旧副本"
+            data["scenes"].append(dup)
+            seed_scenes = self.root / "scenes-legacy-conflict.json"
+            seed_scenes.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        with h.TestProcess(seed_text=self._seed(), fixtures_dir=self.root,
+                           scenes_seed=seed_scenes) as tp:
+            self._wait_sources(tp)
+            sc = self._scenes_state(tp)
+            items = [it for it in sc["list"] if it["id"] in (timed_id, "s-legacy")]
+            self.assertEqual(len(items), 2)
+            for it in items:
+                self.assertIs(it["warn"], True)
+                self.assertTrue(any("冲突" in w for w in it["warnings"]))
+                self.assertTrue(any(d["warn"] and "冲突" in d["text"] for d in it["details"]))
 
     # ---- 8. UI, tray, languages -----------------------------------------
 

@@ -173,12 +173,7 @@ namespace WallpaperChanger
                 }
             }
             SceneRules.NormalizeAndDedupeTriggers(trig);
-            if (trig.Combine != "all" && trig.Combine != "any")
-            {
-                Log.Write("scenes: skip scene " + id + " invalid combine");
-                return null;
-            }
-            if (trig.Conditions.Count > 8)
+            if (trig.Conditions.Count > SceneRules.MaxConditions)
             {
                 Log.Write("scenes: skip scene " + id + " too many conditions");
                 return null;
@@ -226,6 +221,9 @@ namespace WallpaperChanger
                     }
                     if (clash)
                     {
+                        // A duplicate scene deliberately copies its source's
+                        // triggers, so identical trigger sets may coexist.
+                        if (trig.SameAs(other.Triggers)) continue;
                         Log.Write("scenes: skip scene " + id + " conflicting with " + other.Id);
                         return null;
                     }

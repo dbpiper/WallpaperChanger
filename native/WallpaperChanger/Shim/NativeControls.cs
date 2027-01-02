@@ -508,6 +508,8 @@ namespace System.Windows.Forms
             return Win32.SendMessageW(Handle, EM_CANUNDO, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero;
         }
 
+        private const uint CF_UNICODETEXT = 13;
+
         // Standard edit context menu (the classic EDIT has none of its own;
         // every real text field offers Cut/Copy/Paste/Select all on right click).
         private void ShowEditMenu()
@@ -527,7 +529,7 @@ namespace System.Windows.Forms
             copy.Enabled = sel;
             copy.Click += delegate { Win32.SendMessageW(Handle, WM_COPY, IntPtr.Zero, IntPtr.Zero); };
             ToolStripMenuItem paste = menu.Items.Add(WallpaperChanger.Loc.T("edit.paste"));
-            paste.Enabled = canEdit && Win32.IsClipboardFormatAvailable(13);
+            paste.Enabled = canEdit && Win32.IsClipboardFormatAvailable(CF_UNICODETEXT);
             paste.Click += delegate { Win32.SendMessageW(Handle, WM_PASTE, IntPtr.Zero, IntPtr.Zero); };
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem all = menu.Items.Add(WallpaperChanger.Loc.T("edit.selectAll"));
@@ -542,20 +544,15 @@ namespace System.Windows.Forms
         {
             int msg = m.Msg;
 
-            // A single-line EDIT eats Enter, Escape and Tab before the shim's
-            // dialog-key chain sees them. Route those three keys through the
-            // normal Control keyboard path so forms can handle them. The
-            // clipboard chords are dispatched here explicitly: the classic
-            // EDIT only handles some of them, never Select All, and never
-            // opens a context menu on its own.
+            // Classic EDIT handles Ctrl+C/X/V/Z itself in WM_CHAR. Handle
+            // Select All (Ctrl+A), the context menu keys and the single-line
+            // dialog keys (Enter/Esc/Tab) here; everything else stays with EDIT.
             if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
             {
                 int vk = (int)(m.WParam.ToInt64() & 0xFFFF);
                 bool ctrl = (Win32.GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 bool alt = (Win32.GetKeyState(VK_MENU) & 0x8000) != 0;
                 bool shift = (Win32.GetKeyState(VK_SHIFT) & 0x8000) != 0;
-                // Classic EDIT handles Ctrl+C/X/V/Z itself in WM_CHAR; only
-                // Select All (Ctrl+A) is missing from the native accelerator set.
                 if (ctrl && !alt && vk == 0x41)
                 {
                     Win32.SendMessageW(Handle, EM_SETSEL, IntPtr.Zero, new IntPtr(-1));
@@ -568,10 +565,6 @@ namespace System.Windows.Forms
                     m.Result = IntPtr.Zero;
                     return;
                 }
-                // Single-line EDIT eats Enter, Escape and Tab before the shim's
-                // dialog-key chain sees them. Route those keys through the normal
-                // Control keyboard path so forms can handle them. Everything else
-                // (Backspace, Delete, arrows, Ctrl+C/X/V/Z) stays with the EDIT.
                 if (vk == 0x1B || vk == 0x09 || (vk == 0x0D && !multiline))
                 {
                     base.WndProc(ref m);
